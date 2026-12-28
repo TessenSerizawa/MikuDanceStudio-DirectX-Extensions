@@ -71,6 +71,8 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
+#include "mikudancestudio/mme_bridge.hpp"
 
 namespace mikudancestudio {
 
@@ -124,6 +126,34 @@ bool DirMenuChecked(MMDApp* app) {
 // original sub_408960 writes at `this + 512` wchars and returns that
 // pointer.  Passing app+652088+512 reproduces the exact in-object write
 // (the +512 slot at byte 653112, 0x9F738).
+wchar_t* DirOf(MMDApp* app, const wchar_t* szFile);
+
+bool HasExtension(const wchar_t* path, const wchar_t* extension) {
+    const wchar_t* dot = wcsrchr(path, L'.');
+    return dot != nullptr && _wcsicmp(dot, extension) == 0;
+}
+
+// MikuDanceStudio extension: an effect or a .emd mapping dropped on the window
+// is assigned to the selected model.  False when the file is neither.
+bool DropEffectFile(MMDApp* app, const wchar_t* path) {
+    if (!HasExtension(path, L".fx") && !HasExtension(path, L".fxsub") && !HasExtension(path, L".emd"))
+        return false;
+    mdl::ModelRecord* model = app->CameraMode() == 0 ? app->SelectedModel() : nullptr;
+    if (model == nullptr) {
+        MessageBoxW(MainHwnd(app),
+                    app->EnglishUI() != 0
+                        ? L"Select the model the effect is for, then drop the file again."
+                        : L"\x30A8\x30D5\x30A7\x30AF\x30C8\x3092\x5272\x308A\x5F53\x3066\x308B\x30E2\x30C7\x30EB\x3092\x9078\x629E\x3057\x3066\x304B\x3089\x3001"
+                          L"\x3082\x3046\x4E00\x5EA6\x30C9\x30ED\x30C3\x30D7\x3057\x3066\x304F\x3060\x3055\x3044\x3002",
+                    L"MMEffect", MB_OK | MB_ICONINFORMATION);
+        return true;
+    }
+    mme::AssignEffectFile(model, path);
+    app->state.messageSeen = 1; // draw a frame
+    app->SceneModified() = 1;
+    return true;
+}
+
 wchar_t* DirOf(MMDApp* app, const wchar_t* szFile) {
     return ExtractDirFromPath(app->PathWorkspace().executableDirectory, szFile);
 }
@@ -138,7 +168,13 @@ void HandleDropFiles(HDROP hDrop) {
         // 0x461360: the original passes cch = 0x200 for a 256-wchar buffer
         // (harmless for real paths); replicated verbatim.
         wchar_t szFile[256];
-        DragQueryFileW(hDrop, iFile, szFile, static_cast<UINT>(sizeof(szFile) / sizeof(szFile[0])));
+        // Longer paths are replaced by a shorter one to the same file.
+        const std::wstring dropped = DroppedPath(hDrop, static_cast<UINT>(iFile), MainHwnd(app));
+        if (dropped.empty())
+            continue;
+        wcscpy_s(szFile, dropped.c_str());
+        if (DropEffectFile(app, szFile))
+            continue;
 
         // ---- .pmm - project file -----------------------------------------
         if (wcsstr(szFile, L".pmm") || wcsstr(szFile, L".PMM") || wcsstr(szFile, L".Pmm")) {
@@ -235,7 +271,8 @@ void HandleDropFiles(HDROP hDrop) {
                 wcscpy_s(app->DirBg(), 0x3E8, DirOf(app, szFile));
             }
         } else {
-            if (!(wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") || wcsstr(szFile, L".Jpg"))) {
+            if (!(wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") || wcsstr(szFile, L".Jpg") ||
+                  HasExtension(szFile, L".png"))) { // .png: MikuDanceStudio extension
                 // ---- .wav - wave audio ----
                 if (wcsstr(szFile, L".wav") || wcsstr(szFile, L".WAV") || wcsstr(szFile, L".Wav")) {
                     wcscpy_s(app->state.wavPath, 0x100, szFile); // 0xD0

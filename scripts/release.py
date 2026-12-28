@@ -30,6 +30,9 @@ def package(build_dir, arch, output):
         "res/README.md": ROOT / "res/README.md",
         "licenses/Bullet.txt": ROOT / "recipes/bullet275/LICENSE.txt",
     }
+    if arch == "x64":
+        files["mikudancestudio.sh"] = ROOT / "linux/mikudancestudio.sh"
+        files["LINUX.md"] = ROOT / "docs/LINUX.md"
     for source in files.values():
         if not source.is_file():
             raise FileNotFoundError(source)
@@ -45,7 +48,14 @@ def package(build_dir, arch, output):
     archive = output / f"{stem}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         for name, source in files.items():
-            bundle.write(source, f"{stem}/{name}")
+            info = zipfile.ZipInfo.from_file(source, f"{stem}/{name}")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            data = source.read_bytes()
+            if name.endswith(".sh"): # runnable after unzip, whatever Git did to the checkout
+                info.create_system = 3
+                info.external_attr = 0o100755 << 16
+                data = data.replace(b"\r\n", b"\n")
+            bundle.writestr(info, data)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
     print(archive)

@@ -120,6 +120,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -467,7 +468,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
         ofn.lpstrFileTitle = ofnTitle;
         ofn.lpstrTitle =
             s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-        if (!GetOpenFileNameW(&ofn)) { // 0x459B09
+        if (!OpenFileNameLong(&ofn)) { // 0x459B09
             AbortV1Load(s, fd);        // 0x45A7C5
             return false;
         }
@@ -953,7 +954,7 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
             ofn.lpstrFileTitle = ofnTitle;
             ofn.lpstrTitle = s->EnglishUI() != 0 ? L"open file" // 0x52DA00
                                                  : reinterpret_cast<LPCWSTR>(kWOpenFile);
-            if (!GetOpenFileNameW(&ofn)) { // 0x45BB0D
+            if (!OpenFileNameLong(&ofn)) { // 0x45BB0D
                 AbortV1Load(s, fd);        // 0x45A7C5
                 return false;
             }
@@ -1626,7 +1627,6 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
     D3DRenderer* const wrap = ctx.wrap;
     mdl::ModelRecord** const slots = ctx.slots;
     char* const lbText = ctx.lbText;
-    wchar_t* const wndText = ctx.wndText;
 
     // ---- success tail (0x45E149..0x45E7F7) --------------------------------
     if (wrap->postProcessEnabled != 0) {
@@ -1657,10 +1657,8 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
         }
     }
     // Title brand: the port ships as MikuDanceStudio (About-box rename);
-    // the same kAppTitleFormat constant serves the v2 load and pmm_save.cpp.
-    swprintf_s(wndText, 0x100, kAppTitleFormat, // 0x45E2A4
-               reinterpret_cast<const wchar_t*>(s->state.envFileName));
-    SetWindowTextW(main, wndText);
+    // SetSceneTitle also serves the v2 load and pmm_save.cpp.
+    SetSceneTitle(s); // 0x45E2A4
 
     // Display/IK key-chain integrity (x86 model+0x26E8, 0x1C stride)
     // (0x45E2C2..0x45E3C0)

@@ -19,6 +19,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/view_preset_angles.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
@@ -1074,7 +1075,7 @@ static void OpenModelFile(MMDApp* app, HWND hwnd) {
     ofn.nMaxFileTitle = 0x100;
     ofn.lpstrFileTitle = nullptr;
     ofn.lpstrTitle = app->state.englishUI != 0 ? kTitleLoadModel : kTitleOpenFileJp;
-    if (GetOpenFileNameW(&ofn) != 0) {
+    if (OpenFileNameLong(&ofn) != 0) {
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
             wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, fileBuf);
             CopyDirPathW(app->DirModel(), dir);

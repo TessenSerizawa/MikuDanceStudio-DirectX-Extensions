@@ -83,6 +83,10 @@ struct LoadedEffect {
 // Shared with the post-effect error reporter (pass_planner).
 const char* MmeDxErrDescription(unsigned long hr);
 
+// MikuDanceStudio extension: "file.fx  Technique/Pass" of the effect's
+// current technique, for the GPU-time-per-pass window (native DX9 timing).
+std::string MmePassTimingLabel(ID3DXEffect* effect, int passIndex);
+
 // [0x18000a8e0] FUN_18000a8e0: tear the engine down, (re)create the effect pool
 // and the 16x16 offscreen target, latch the mip-filter flag. Called by
 // Initialize with the GetSamplerState(1,7) query result.

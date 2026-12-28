@@ -29,6 +29,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -402,9 +403,7 @@ void ResetAppState(MMDApp* app) {
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, 0u);
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_IMAGE, 0u);
     {
-        char title[0x100];
-        sprintf_s(title, 0x100, "MikuDanceStudio");
-        SetWindowTextA(hwnd, title);
+        SetWindowTextW(hwnd, AppTitleName());
     }
     app->state.envFileName[0] = 0;
     app->PanelExpanded(UiPanel::Camera) = 1;

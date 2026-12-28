@@ -17,6 +17,7 @@
 // which is unaffected by this IAT hook). The embedded version consequently needs no
 // Ctrl+Shift+E suppression and should not add any. This project's polling table matches the original (frame_modes.
 // cpp / model_query_helpers.cpp) and likewise never queries 'E'.
+#include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 
@@ -226,6 +227,7 @@ HRESULT Present(MMDApp* app, IDirect3DDevice9* device, const RECT* source, const
         MmeHostSetDrawnWindow(destinationWindow != nullptr ? destinationWindow
                                                            : static_cast<HWND>(app->Hwnd()));
     }
+    mikudancestudio::RenderBackendBeforePresent(); // File > Render settings > frame rate limit
     return device->Present(source, destination, destinationWindow, dirtyRegion);
 }
 
@@ -316,6 +318,16 @@ void NotifyPmmSaved(MMDApp* app) {
     if (!g_deviceRegistered)
         return;
     MmeHostNotifyPmmSaved(app->EnvFileName());
+}
+
+void NotifyPmmCopied(const wchar_t* path) {
+    if (g_deviceRegistered)
+        MmeHostNotifyPmmSaved(path);
+}
+
+void AssignEffectFile(mdl::ModelRecord* model, const wchar_t* path) {
+    if (g_deviceRegistered && model != nullptr && path != nullptr)
+        MmeHostAssignEffectFile(reinterpret_cast<unsigned long long>(model), path);
 }
 
 void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture) {

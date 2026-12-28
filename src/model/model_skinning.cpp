@@ -30,6 +30,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "parallel_for.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -546,12 +547,7 @@ void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex*
     // the same default static OpenMP schedule as PMX. Inputs are read-only;
     // each iteration owns its main/edge output pair. MSVC OpenMP requires
     // a signed induction variable. Keep the unverified x86 schedule intact.
-#if defined(_M_X64)
-#pragma omp parallel for
-    for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
-#else
-    for (std::uint32_t i = 0; i < vertexCount; ++i) {
-#endif
+    const auto skinVertex = [&](std::uint32_t i) {
         const mdl::PmdVertex& src = vertices[i];
         mdl::SkinnedVertexBase& main = mainVertices[i];
         mdl::EdgeVertex& edge = edgeVertices[i];
@@ -582,7 +578,16 @@ void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex*
         edge.position[1] = EdgeComponent(main.position[1], main.normal[1], amount);
         edge.position[2] = EdgeComponent(main.position[2], main.normal[2], amount);
         // edge.diffuse is the load-time 0xFF000000 and is intentionally retained.
-    }
+    };
+#if defined(_M_X64)
+    // Same static partition as the original's parallel region, on the
+    // thread pool (see parallel_for.hpp for why not OpenMP).
+    ParallelFor(static_cast<int>(vertexCount),
+                [&](int i) { skinVertex(static_cast<std::uint32_t>(i)); });
+#else
+    for (std::uint32_t i = 0; i < vertexCount; ++i)
+        skinVertex(i);
+#endif
 }
 
 // The x64 stride workers share one per-vertex shape: dispatch on the weight
@@ -608,8 +613,7 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
     // init/end): the per-vertex loop is the original's default-schedule
     // parallel region. MSVC /openmp (OpenMP 2.0) only accepts signed loop
     // indexes, so this is one signed index where the port kept unsigned.
-#pragma omp parallel for
-    for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
+    const auto skinVertex = [&](int i) {
         const mdl::PmxVertex& source = vertices[i];
         mdl::SkinnedVertex<AdditionalUvCount>& main = mainVertices[i];
         mdl::EdgeVertex& edge = edgeVertices[i];
@@ -645,7 +649,17 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
                                      edgeDistance, source.edgeScale, material.edgeSize);
             }
         }
-    }
+    };
+#if defined(_M_X64)
+    // Thread pool instead of OpenMP: identical results, but idle workers
+    // sleep instead of spinning between frames (see parallel_for.hpp).
+    ParallelFor(static_cast<int>(vertexCount), skinVertex);
+#else
+    // x86 keeps the OpenMP team (its x87 precision coverage relies on it).
+#pragma omp parallel for
+    for (int i = 0; i < static_cast<int>(vertexCount); ++i)
+        skinVertex(i);
+#endif
 }
 
 // x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with

@@ -27,6 +27,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -363,7 +364,7 @@ bool LoadOneTexture(D3DRenderer* sub, mdl::AccessoryRecord* accessory, DWORD mat
     wchar_t* directory = accessory->directory;
 
     ConvertMaterialName(sub, name, converted, 0x100, directory);
-    swprintf_s(destination, 0x200, L"%s%s", directory, converted);
+    JoinTexturePath(destination, 0x200, directory, converted);
     if (LoadTextureShared(sub, destination))
         return true;
     char fallback[256] = {};
@@ -371,7 +372,7 @@ bool LoadOneTexture(D3DRenderer* sub, mdl::AccessoryRecord* accessory, DWORD mat
     if (!ExtractXTexture(xFile, static_cast<int>(material), fallback))
         return false;
     ConvertMaterialName(sub, fallback, converted, 0x100, directory);
-    swprintf_s(destination, 0x200, L"%s%s", directory, converted);
+    JoinTexturePath(destination, 0x200, directory, converted);
     return LoadTextureShared(sub, destination) != 0;
 }
 

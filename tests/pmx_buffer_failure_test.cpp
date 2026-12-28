@@ -105,8 +105,11 @@ LRESULT CALLBACK CloseErrorBox(int code, WPARAM window, LPARAM data) {
             char buffer[256]{};
             GetWindowTextA(dialog, buffer, sizeof(buffer));
             caption = buffer;
-            HWND label = FindWindowExA(dialog, nullptr, "Static", nullptr);
-            if (label != nullptr) {
+            // The icon can be the first static control.
+            message.clear();
+            for (HWND label = nullptr; message.empty() &&
+                 (label = FindWindowExA(dialog, label, "Static", nullptr)) != nullptr;) {
+                buffer[0] = '\0';
                 GetWindowTextA(label, buffer, sizeof(buffer));
                 message = buffer;
             }
@@ -148,6 +151,25 @@ std::vector<unsigned char> PmxPrefix(std::uint8_t indexWidth) {
     else
         Append(bytes, std::uint16_t{0});
     return bytes;
+}
+
+// ModelLoadPMD checks the whole file before loading it, so a fixture that goes
+// through it must be a complete model: no textures or materials, one bone, no
+// morphs or display frames.
+void CompletePmx(std::vector<unsigned char>& bytes) {
+    Append(bytes, std::int32_t{0}); // textures
+    Append(bytes, std::int32_t{0}); // materials
+    Append(bytes, std::int32_t{1}); // bones
+    Append(bytes, std::uint32_t{0});
+    Append(bytes, std::uint32_t{0});
+    const float zero[3]{};
+    Append(bytes, zero); // position
+    Append(bytes, std::int8_t{-1});
+    Append(bytes, std::int32_t{0});
+    Append(bytes, std::uint16_t{0});
+    Append(bytes, zero); // tail offset
+    Append(bytes, std::int32_t{0}); // morphs
+    Append(bytes, std::int32_t{0}); // display frames
 }
 
 void RunFailure(PmxDeviceFixture& device, const char* expectedCaption,
@@ -220,7 +242,8 @@ void RunModelSlotFailure() {
           "temporary model file");
     FILE* file = nullptr;
     Check(_wfopen_s(&file, path, L"wb") == 0 && file != nullptr, "open slot failure fixture");
-    const auto bytes = PmxPrefix(2);
+    auto bytes = PmxPrefix(2);
+    CompletePmx(bytes);
     Check(std::fwrite("PMX", 1, 3, file) == 3 &&
               std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size(),
           "write PMD-to-PMX dispatch fixture");

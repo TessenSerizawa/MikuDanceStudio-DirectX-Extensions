@@ -21,6 +21,25 @@
 #include "model_data.h"
 #include "sas_interpreter.h"   // [PHASE3 wiring] host callbacks
 #include "sas_exec.h"          // [PHASE3 wiring] SasEffect full definition
+#if defined(_M_X64)
+#include "mikudancestudio/render_backend.hpp" // GPU time per pass on native DX9
+#endif
+
+// MikuDanceStudio extension: names the GPU timing section of an effect pass
+// while the "GPU time per pass" window is open on native DX9 (the emulated
+// DX11 / DX12 devices time per draw themselves).
+static void MmeTimingSection(ID3DXEffect* effect, int passIndex)
+{
+#if defined(_M_X64)
+    if (mikudancestudio::RenderBackendNativeTimingActive()) {
+        mikudancestudio::RenderBackendNativeTimingSection(
+            effect != nullptr ? mme::MmePassTimingLabel(effect, passIndex).c_str() : nullptr);
+    }
+#else
+    (void)effect;
+    (void)passIndex;
+#endif
+}
 
 namespace mme {
 
@@ -181,6 +200,7 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
     // [0x18005accd] SetFVF(274) = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1
     // (32 bytes/vertex), set BEFORE BeginPass - not an XYZRHW/POSITIONT quad.
     device->SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
+    MmeTimingSection(effect, passIndex);
     hr = effect->BeginPass(static_cast<UINT>(passIndex));
     if (FAILED(hr)) {
         static int logged = 0;
@@ -209,6 +229,7 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
         return hr;   // no EndPass/End after a failed draw [0x18005ad38]
     }
     hr = effect->EndPass();                          // [0x18005ad65]
+    MmeTimingSection(nullptr, 0);
     if (FAILED(hr)) {
         releaseSavedRefs();
         return hr;
@@ -323,6 +344,7 @@ long SasHostRunPass(void* /*ctx*/, SasEffect* sas, int kind, int passIndex)
                                       walkCarrier->snapshot());
         }
     }
+    MmeTimingSection(effect, passIndex);
     hr = effect->BeginPass(static_cast<UINT>(passIndex));
     if (FAILED(hr)) {
         // [FUN_18005a740 failure chain] the original skips EndPass/End after
@@ -339,6 +361,7 @@ long SasHostRunPass(void* /*ctx*/, SasEffect* sas, int kind, int passIndex)
         return hr;   // no EndPass/End after a failed draw, like the original
     }
     hr = effect->EndPass();
+    MmeTimingSection(nullptr, 0);
     if (FAILED(hr)) {
         return hr;
     }

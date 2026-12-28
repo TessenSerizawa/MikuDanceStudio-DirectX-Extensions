@@ -113,6 +113,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <cstdlib>
 #include <io.h>
 
@@ -123,6 +124,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 // Shared PMM IO constants (window-title format; the loader record readers
@@ -938,7 +940,10 @@ void WritePmmModelTail(int fd, mdl::ModelRecord* const* const slots) {
 
 } // namespace
 
-void SaveSceneFile(MMDApp* app) {
+namespace {
+
+// Sections 1..11 of the project file, into an open descriptor.
+void WriteSceneSections(int fd, MMDApp* app) {
     auto* s = app;
 
     // The scratch CHAR buffer (stack "Text").  The original leaves this
@@ -951,11 +956,52 @@ void SaveSceneFile(MMDApp* app) {
     // path cannot inherit the previous field's contents.
     char text[0x100] = {};
     char hdr[0x100]; // sprintf buffer at stack -0x34
-    wchar_t title[0x100];
-
     mdl::ModelRecord* const* const slots = s->ModelSlots();
     mdl::AccessoryRecord** const accessories = s->AccessorySlots();
     mdl::AccessoryKey** const accTracks = s->AccessoryKeyTracks();
+    HWND const main = reinterpret_cast<HWND>(s->Hwnd());
+
+    WritePmmFileHeader(fd, s, main, hdr);                        // 1. 0x41B1B3..0x41B355
+    pmm_io::WritePmmModelBlocks(fd, s->Renderer(), slots, text); // 2. 0x41B355..0x41C981
+    WritePmmCameraSection(fd, s);                                // 3. 0x41C9AE..0x41CF3E
+    WritePmmLightSection(fd, s);                                 // 4. 0x41CF51..0x41D28F
+    WritePmmAccessoryShadowList(fd, main, text);                 // 5. 0x41D2AF..0x41D310
+    WritePmmAccessoryBlocks(fd, s->Renderer(), accessories, accTracks,
+                            text);               // 6. 0x41D310..0x41DB42
+    WritePmmConfigBlock(fd, s, main, text);      // 7. 0x41DB42..0x41DF7C
+    WritePmmSelectionSection(fd, s);             // 8. 0x41DF7C..0x41E25E
+    WritePmmShadowAndConfig2(fd, s, main, text); // 9+10. 0x41E284..0x41E6E5
+    WritePmmModelTail(fd, slots);                // 11. 0x41E70D
+}
+
+} // namespace
+
+// MikuDanceStudio extension (auto save): the project as it is now, into another
+// file.  Leaves the project's name, title and unsaved-changes flag alone.
+bool WriteSceneCopy(MMDApp* app, const wchar_t* path) {
+    int fd = -1;
+    if (_wsopen_s(&fd, path, 0x8301, 0x40, 0x80) != 0)
+        return false;
+    WriteSceneSections(fd, app);
+    const bool written = _lseeki64(fd, 0, SEEK_CUR) > 0;
+    return _close(fd) == 0 && written;
+}
+
+// Window title for the project name in EnvFileName ("" = untitled).
+void SetSceneTitle(MMDApp* app) {
+    HWND const main = reinterpret_cast<HWND>(app->Hwnd());
+    if (app->EnvFileName()[0] == L'\0') {
+        SetWindowTextW(main, AppTitleName());
+        return;
+    }
+    SetWindowTextW(main, (std::wstring(AppTitleName()) + L" [" + app->EnvFileName() + L"]").c_str());
+}
+
+void SaveSceneFile(MMDApp* app) {
+    auto* s = app;
+
+    char hdr[0x100]; // sprintf buffer at stack -0x34
+
     HWND const main = reinterpret_cast<HWND>(s->Hwnd());
 
     if (s->EnvFileName()[0] == L'\\') { // 0x41B097
@@ -976,22 +1022,11 @@ void SaveSceneFile(MMDApp* app) {
         return;
     }
 
-    WritePmmFileHeader(fd, s, main, hdr);                        // 1. 0x41B1B3..0x41B355
-    pmm_io::WritePmmModelBlocks(fd, s->Renderer(), slots, text); // 2. 0x41B355..0x41C981
-    WritePmmCameraSection(fd, s);                                // 3. 0x41C9AE..0x41CF3E
-    WritePmmLightSection(fd, s);                                 // 4. 0x41CF51..0x41D28F
-    WritePmmAccessoryShadowList(fd, main, text);                 // 5. 0x41D2AF..0x41D310
-    WritePmmAccessoryBlocks(fd, s->Renderer(), accessories, accTracks,
-                            text);               // 6. 0x41D310..0x41DB42
-    WritePmmConfigBlock(fd, s, main, text);      // 7. 0x41DB42..0x41DF7C
-    WritePmmSelectionSection(fd, s);             // 8. 0x41DF7C..0x41E25E
-    WritePmmShadowAndConfig2(fd, s, main, text); // 9+10. 0x41E284..0x41E6E5
-    WritePmmModelTail(fd, slots);                // 11. 0x41E70D
+    WriteSceneSections(fd, s);
 
     // ---- 12. success tail (0x41E747) --------------------------------------
     _close(fd);
-    swprintf_s(title, 0x100, pmm_io::kAppTitleFormat, s->EnvFileName());
-    SetWindowTextW(main, title);
+    SetSceneTitle(s);
     MessageBeep(0x40);
     s->state.windowLayoutReady = 1;
 

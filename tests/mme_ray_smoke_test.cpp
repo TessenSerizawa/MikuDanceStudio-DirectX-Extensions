@@ -1,4 +1,5 @@
 #include "effect_engine.h"
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include "mme_context.h"
 #include "mme_globals.h"
 #include "pass_planner.h"
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     }
     Window window;
     Com<IDirect3D9> d3d;
-    d3d.p = Direct3DCreate9(D3D_SDK_VERSION);
+    d3d.p = mikudancestudio::CreateDirect3D9ForTest();
     if (!window.handle || !d3d.p) return 77;
     D3DPRESENT_PARAMETERS pp = {};
     pp.BackBufferWidth = pp.BackBufferHeight = 128;

@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include <d3d9.h>
 
 #include <cstdio>
@@ -12,7 +13,7 @@ int main() {
     HWND window = CreateWindowW(L"STATIC", L"Physics gizmo reset", WS_OVERLAPPED,
                                 0, 0, 128, 128, nullptr, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
-    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3D9* d3d = mikudancestudio::CreateDirect3D9ForTest();
     if (window == nullptr || d3d == nullptr) return 77;
 
     D3DPRESENT_PARAMETERS pp{};

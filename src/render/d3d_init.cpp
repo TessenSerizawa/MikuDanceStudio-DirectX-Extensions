@@ -29,6 +29,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/render_backend.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -110,7 +111,7 @@ bool CreateRenderDevice(D3DRenderer& renderer) {
     HRESULT attempts[8];
     int attemptCount = 0;
     const auto tryDevice = [&](D3DDEVTYPE type, DWORD vertexProcessing) {
-        const HRESULT hr = renderer.d3d9->CreateDevice(D3DADAPTER_DEFAULT, type, renderer.hwnd,
+        const HRESULT hr = renderer.d3d9->CreateDevice(mikudancestudio::RenderBackendD3D9Adapter(), type, renderer.hwnd,
                                                        vertexProcessing, &pp, &renderer.device);
         attempts[attemptCount++] = hr;
         return SUCCEEDED(hr);
@@ -156,7 +157,10 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     r->hwnd = hwnd;
     EnumDisplayMonitors(nullptr, nullptr, EnumMonitorsMax, reinterpret_cast<LPARAM>(r));
 
-    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION /*0x20*/);
+    // Original: Direct3DCreate9(D3D_SDK_VERSION /*0x20*/).  The selected
+    // backend may route the same D3D9 API onto Direct3D 12 (D3D9On12); plain
+    // DX9 still calls Direct3DCreate9 exactly as before.
+    IDirect3D9* d3d = CreateDirect3D9ForSelectedBackend();
     r->d3d9 = d3d;
     if (d3d == nullptr) {
         MessageBoxA(hwnd,
@@ -179,7 +183,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     auto& pp = r->presentParameters;
     pp = {};
     r->backbufferFormat = D3DFMT_A8R8G8B8;
-    if (d3d->CheckDeviceType(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
+    if (d3d->CheckDeviceType(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
                              TRUE) != D3D_OK)
         r->backbufferFormat = D3DFMT_X8R8G8B8;
 
@@ -191,23 +195,31 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     pp.hDeviceWindow = hwnd;
     pp.Windowed = TRUE;
     pp.EnableAutoDepthStencil = TRUE;
-    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    // File > Render settings > Vertical sync
+    pp.PresentationInterval = mikudancestudio::RenderBackendVSync() ? D3DPRESENT_INTERVAL_ONE
+                                                                    : D3DPRESENT_INTERVAL_IMMEDIATE;
     pp.AutoDepthStencilFormat = D3DFMT_D24S8;
-    if (d3d->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
+    if (d3d->CheckDepthStencilMatch(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
                                     pp.BackBufferFormat, D3DFMT_D24S8) != D3D_OK) {
         r->d3dInitialized = 0;
         pp.AutoDepthStencilFormat = D3DFMT_D24X8;
-        if (d3d->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
+        if (d3d->CheckDepthStencilMatch(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
                                         pp.BackBufferFormat, D3DFMT_D24X8) != D3D_OK)
             pp.AutoDepthStencilFormat = D3DFMT_D16;
     }
 
     DWORD qualityLevels = 0;
+    // File > Render settings > Anti-aliasing: highest sample count allowed (0 = off).
+    const unsigned msaaLimit = mikudancestudio::RenderBackendMsaaLimit();
     for (auto samples : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
                          D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_NONMASKABLE}) {
+        if (msaaLimit == 0)
+            break;
+        if (samples != D3DMULTISAMPLE_NONMASKABLE && static_cast<unsigned>(samples) > msaaLimit)
+            continue;
         const HRESULT color = d3d->CheckDeviceMultiSampleType(
-            D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, pp.BackBufferFormat, TRUE, samples, &qualityLevels);
-        const HRESULT depth = d3d->CheckDeviceMultiSampleType(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+            mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, pp.BackBufferFormat, TRUE, samples, &qualityLevels);
+        const HRESULT depth = d3d->CheckDeviceMultiSampleType(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL,
                                                               pp.AutoDepthStencilFormat, TRUE,
                                                               samples, &qualityLevels);
         if (SUCCEEDED(color) && SUCCEEDED(depth)) {
@@ -226,6 +238,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
         return false;
     }
     IDirect3DDevice9* device = r->device;
+    mikudancestudio::RenderBackendSetDevice(device); // File > Render settings > information
 
     // caps: raw dword reads at the original offsets (Ghidra split locals)
     D3DCAPS9 caps;
@@ -361,6 +374,10 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                                    nullptr) != D3D_OK)
         r->multisampleAvailable = 1;
 
+    // NVIDIA 3D Vision drives the native D3D9 driver only; it is not
+    // available through the D3D9On12 mapping layer.
+    if (ActiveRenderBackend() != RenderBackend::D3D9)
+        r->stereoEnabled = 0;
     if (r->stereoEnabled != 0 && ProbeStereo3D(device, &r->stereoHandle))
         r->stereoEnabled = 0;
 

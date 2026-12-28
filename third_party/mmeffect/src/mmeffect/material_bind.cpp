@@ -9,6 +9,7 @@
 
 #include "MMDExport.h"   // ExpGetPmdMaterial / ExpGetAcsMaterial
 #include "mmhack_api.h"  // GetBlendMode / GetCurrentEffect
+#include "mme_host_api.h" // MmeHostMaterialEdge
 
 #include "effect_engine.h"
 #include "emm_manager.h"
@@ -1158,6 +1159,13 @@ void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semanti
         }
         break;
     }
+    case 0x4F:   // MikuDanceStudio extension: MATERIALEDGECOLOR, the material's edge colour
+    case 0x50: { // MATERIALEDGE = {edge drawn, edge size, model edge scale, 1}; any draw type, zeros for accessories
+        float colour[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, info[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        MmeHostMaterialEdge(model->objectId(), snap.subset_index, colour, info);
+        memcpy(value, semantic == 0x4F ? colour : info, sizeof(value));
+        break;
+    }
     case 0x4E: {
         // GroundShadowColor [big-C 100-141; 0x18005eff0 case 78]. Only during
         // the shadow pass (raw draw type 3). The rgb base is the Ambient
@@ -1327,6 +1335,7 @@ const char* const kSemanticNames[] = {
     "AddingTexture", "MultiplyingTexture", "AddingSphereTexture",
     "MultiplyingSphereTexture",
     "GroundShadowColor",
+    "MaterialEdgeColor", "MaterialEdge", // MikuDanceStudio extension
 };
 
 // [0x1800B36A0..0x1800B39A0] the original's parameter-NAME table, in table
@@ -1737,6 +1746,7 @@ void ClassifySemantic(ID3DXEffect* effect, D3DXHANDLE h,
         {"DIFFUSE", 0x18}, {"AMBIENT", 0x19}, {"SPECULAR", 0x1B},
         {"EMISSIVE", 0x1A}, {"TOONCOLOR", 0x1C}, {"EDGECOLOR", 0x1D},
         {"SPECULARPOWER", 0x1E}, {"GROUNDSHADOWCOLOR", 0x4E},
+        {"MATERIALEDGECOLOR", 0x4F}, {"MATERIALEDGE", 0x50},
     };
     for (size_t i = 0; i < sizeof(kMaterials) / sizeof(kMaterials[0]); ++i) {
         if (_stricmp(sem, kMaterials[i].name) == 0) {

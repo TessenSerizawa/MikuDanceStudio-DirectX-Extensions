@@ -27,6 +27,7 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <vector>
 #include <Windows.h>
 #include <d3d9.h>
 
@@ -37,17 +38,22 @@
 #include <cwchar>
 #include <cmath>
 
+#include <climits>
 #include <fcntl.h>
 #include <io.h>
 #include <share.h>
 #include <sys/stat.h>
 
+#include "mikudancestudio/pretess_settings.hpp"
+#include "mikudancestudio/d3d9rhi/d3d9rhi.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
+#include "mikudancestudio/model_validate.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -99,6 +105,33 @@ inline void LogPmdRigid(const wchar_t*, std::uint32_t, std::int32_t, std::uint32
 }
 #endif
 
+// The PMD / PMX parsers trust every count and index in the file, so a damaged
+// model is refused (with the reason) before they see it. Rewinds `fh`.
+bool CheckModelFile(HWND hwnd, int fh, const wchar_t* path, bool english) {
+    const __int64 length = _filelengthi64(fh);
+    if (length <= 0 || length > INT_MAX)
+        return true; // nothing to check / beyond what one read covers
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(length));
+    const int got = _read(fh, data.data(), static_cast<unsigned>(data.size()));
+    _lseek(fh, 0, SEEK_SET);
+    ModelDataProblem problem;
+    if (ValidateModelData(data.data(), got > 0 ? static_cast<std::size_t>(got) : 0, &problem))
+        return true;
+    wchar_t where[64] = L"";
+    if (problem.index >= 0)
+        _snwprintf_s(where, _TRUNCATE, english ? L" #%lld" : L" %lld番目", problem.index);
+    wchar_t message[1024];
+    _snwprintf_s(message, _TRUNCATE,
+                 english ? L"This model file is damaged and cannot be loaded.\n\n%ls\n\n"
+                           L"%ls%ls: %ls (byte %zu)"
+                         : L"モデルファイルが壊れているため読み込めません。\n\n%ls\n\n"
+                           L"%ls%ls: %ls（%zu バイト目）",
+                 path, english ? problem.section : problem.sectionJa, where,
+                 english ? problem.reason : problem.reasonJa, problem.offset);
+    MessageBoxW(hwnd, message, english ? L"open file" : L"ファイルを開く", MB_ICONWARNING);
+    return false;
+}
+
 } // namespace
 
 bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
@@ -137,6 +170,10 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
         return false;
     }
+    if (!CheckModelFile(hwnd, fh, model.path, enData)) {
+        _close(fh);
+        return false;
+    }
 
     // directory of the model file -> current directory
     wcscpy_s(model.modelDirectory, 0x100, model.path);
@@ -155,9 +192,13 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     // ---- header -----------------------------------------------------------
     _read(fh, text, 3);
     if (text[0] != 'P' || text[1] != 'm' || text[2] != 'd') {
-        if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X')
-            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
-                           fh); // 0x4B77E0
+        if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X') {
+            const bool loaded = LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
+                                        fh); // 0x4B77E0
+            if (loaded)
+                ApplyModelPreTessellation(renderer, modelRecord); // "<model>.tess"
+            return loaded;
+        }
         _close(fh);
         if (enData) {
             sprintf_s(text, 0x100, "This file is not for Ploygon Movie Maker !!");
@@ -207,6 +248,16 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         std::memset(recs, 0, sizeof(mdl::PmdVertex) * vertCount);
         for (std::uint32_t i = 0; i < vertCount; ++i)
             _read(fh, &recs[i], 0x26);
+
+        // Per-vertex edge scale for effects (_EDGESCALE; DX11 / DX12): PMD only
+        // switches the edge off.
+        {
+            std::vector<float> scales(vertCount);
+            for (std::uint32_t i = 0; i < vertCount; ++i)
+                scales[i] = recs[i].edgeDisabled != 0 ? 0.0f : 1.0f;
+            model.vertexBuffer->SetPrivateData(d3d9rhi::kVertexEdgeScaleData, scales.data(),
+                                               static_cast<DWORD>(scales.size() * sizeof(float)), 0);
+        }
 
         mdl::SkinnedVertexBase* mainVertices = nullptr;
         if (SUCCEEDED(model.vertexBuffer->Lock(0, sizeof(*mainVertices) * vertCount,
@@ -287,16 +338,16 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                 if (star != nullptr) {
                     *star = '\0';
                     ConvertMaterialName(renderer, texName, wide1, 0x100, dirW);
-                    swprintf_s(wide2, 0x180, L"%s%s", dirW, wide1);
+                    JoinTexturePath(wide2, 0x118, dirW, wide1);
                     LoadTextureShared(renderer, wide2); // 0x407490
                     ConvertMaterialName(renderer, star + 1, wide1, 0x100, dirW);
-                    swprintf_s(wide3, 0x180, L"%s%s", dirW, wide1);
+                    JoinTexturePath(wide3, 0x118, dirW, wide1);
                     if (LoadTextureShared(renderer, wide3))
                         wcscpy_s(mat.spherePath, 0x118, wide3);
                     wcscpy_s(mat.texturePath, 0x118, wide2);
                 } else {
                     ConvertMaterialName(renderer, texName, wide1, 0x100, dirW);
-                    swprintf_s(wide2, 0x180, L"%s%s", dirW, wide1);
+                    JoinTexturePath(wide2, 0x118, dirW, wide1);
                     LoadTextureShared(renderer, wide2);
                     wcscpy_s(mat.texturePath, 0x118, wide2);
                 }
@@ -383,7 +434,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         bone->hasFlag = 0;
         const std::int32_t parent = bone->parent;
         const std::int32_t tail = bone->tailIdx;
-        const mikudancestudio::mdl::BoneType tailType = bones[tail].type;
+        const mikudancestudio::mdl::BoneType tailType =
+            tail >= 0 ? bones[tail].type : mikudancestudio::mdl::BoneType{};
         const bool arm1 = parent >= 0 && model.boneTable[parent].hasFlag != 0;
         const bool arm2 = (bone->type == mikudancestudio::mdl::BoneType::RotateGrant ||
                            ((bone->flags & mikudancestudio::mdl::kBoneFlagInheritMask) != 0 &&
@@ -582,7 +634,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             }
             if (!matched) {
                 ConvertAnsiToWide(renderer, toon[i], wide1, 0x100);
-                swprintf_s(wide2, 0x180, L"%s%s", model.modelDirectory, wide1);
+                JoinTexturePath(wide2, 0x180, model.modelDirectory, wide1);
                 if (!LoadTextureShared(renderer, wide2))
                     strcpy_s(toon[i], sizeof(toon[i]), text);
             }
@@ -815,6 +867,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     }
     model.loadComplete = 1;
     PostLoadInit(modelRecord); // 0x49C850
+    ApplyModelPreTessellation(renderer, modelRecord); // "<model>.tess"
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "pass_planner.h"
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include "material_bind.h"
 #include "mme_context.h"
 #include "mme_globals.h"
@@ -45,7 +46,7 @@ int main() {
         return 77;
     }
     Com<IDirect3D9> d3d;
-    d3d.p = Direct3DCreate9(D3D_SDK_VERSION);
+    d3d.p = mikudancestudio::CreateDirect3D9ForTest();
     if (!d3d.p) {
         std::puts("SKIP: Direct3D unavailable");
         return 77;

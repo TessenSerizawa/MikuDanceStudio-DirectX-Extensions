@@ -113,6 +113,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
@@ -985,7 +986,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
             ofn.lpstrFileTitle = ofnTitle;
             ofn.lpstrTitle =
                 s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-            if (!GetOpenFileNameW(&ofn)) {
+            if (!OpenFileNameLong(&ofn)) {
                 AbortV2Load(s, fd, workspaces, modelCount);
                 return false;
             }
@@ -1231,7 +1232,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 ofn.lpstrFileTitle = ofnTitle;
                 ofn.lpstrTitle =
                     s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-                if (!GetOpenFileNameW(&ofn)) {
+                if (!OpenFileNameLong(&ofn)) {
                     AbortV2Load(s, fd, workspaces, modelCount);
                     return false;
                 }
@@ -1720,7 +1721,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
             ofn.lpstrFileTitle = ofnTitle;
             ofn.lpstrTitle =
                 s->EnglishUI() != 0 ? L"open file" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-            if (!GetOpenFileNameW(&ofn)) { // 0x456779
+            if (!OpenFileNameLong(&ofn)) { // 0x456779
                 _close(fd);
                 ResetAppState(s);    // 0x44E540
                 HandleWindowSize(s); // 0x443300
@@ -2258,7 +2259,6 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
     mdl::AccessoryKey** const accTracks = ctx.accTracks;
     char* const text = ctx.text;
     char* const lbText = ctx.lbText;
-    wchar_t* const wndText = ctx.wndText;
     mdl::CameraKey* const cameraKeys = ctx.cameraKeys;
     // ---- success tail (0x458120..0x458F53) --------------------------------
     if (wrap->postProcessEnabled != 0) {
@@ -2286,9 +2286,7 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
             physics->world->setGravity(btVector3(v[0], v[1], v[2]));
         }
     }
-    swprintf_s(wndText, 0x100, kAppTitleFormat,
-               reinterpret_cast<const wchar_t*>(s->state.envFileName));
-    SetWindowTextW(main, wndText);
+    SetSceneTitle(s);
 
     // Embedded MMEffect: notify successful scene loading (automatic EMM loading).
     mme::NotifyPmmLoaded(s);

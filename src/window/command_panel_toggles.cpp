@@ -120,6 +120,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -476,7 +477,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
         ofn.lpstrFileTitle = fileTitle;
         ofn.nMaxFileTitle = 0x100;
         ofn.Flags = OFN_FILEMUSTEXIST;
-        if (!GetOpenFileNameW(&ofn)) {
+        if (!OpenFileNameLong(&ofn)) {
             break;
         }
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {

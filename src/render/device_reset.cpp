@@ -28,6 +28,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/render_backend.hpp"
 
 #include "fx_slots.hpp"
 
@@ -77,6 +78,7 @@ void PostDeviceReset(MMDApp* app) {
     IDirect3DDevice9* device = r->device;
     if (device == nullptr)
         return;
+    RenderBackendBeforeReset(); // MikuDanceStudio extension: GPU timing queries
     device->Reset(&r->presentParameters); // 0x440F57
 
     // Embedded MMEffect: second half of interceptor [0x180003d30]; OnResetDevice (0x180058A20)

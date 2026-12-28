@@ -15,16 +15,22 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include <shellapi.h> // CommandLineToArgvW
 #include <timeapi.h> // timeGetTime (excluded by WIN32_LEAN_AND_MEAN)
 #include <new>
 
 #include <cstdint>
+#include <cstring>
 #include <cwchar>
 #include <cstdio>
+#include <string>
 
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/auto_save.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mme_host_api.h"
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
@@ -46,7 +52,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     app->state = MMDAppState{}; // original: memset(p, 0, 0xA4530)
     app->InitDefaults();        // 0x40A730
 
-    if (*lpCmdLine != '\0') {
+    // MikuDanceStudio extension: leading --renderer=dx9|dx11|dx12 options
+    // are consumed here so the remainder is still the startup file path.
+    SelectRenderBackend(lpCmdLine);
+
+    std::wstring longPath; // startup file with a path beyond the 255-character fields
+    if (std::strlen(lpCmdLine) > 255) {
+        int count = 0;
+        if (wchar_t** arguments = CommandLineToArgvW(GetCommandLineW(), &count)) {
+            if (count > 1)
+                longPath = ShortenPath(arguments[count - 1]);
+            LocalFree(arguments);
+        }
+    }
+
+    if (!longPath.empty() && longPath.size() <= 255) {
+        wcscpy_s(app->EnvFileName(), 0x100, longPath.c_str());
+    } else if (*lpCmdLine != '\0') {
         wchar_t converted[256];            // `Source` local in the original (ebp-0x204)
         ConvertAnsiToWide(app->Renderer(), // [Block+0xA06C4]
                           lpCmdLine, converted, 0x100); // 0x407A70
@@ -63,6 +85,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0
         return 0;
+
+    OfferAutoSaveRecovery(app); // copies of a session that did not end normally
 
     MSG msg;
     std::uint64_t previousTick = timeGetTime();
@@ -119,6 +143,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
 #endif
             FrameDriver(g_Block); // 0x46B090
+            AutoSaveTick(g_Block);
 #ifdef MIKUDANCESTUDIO_DIAG
             if (pumpStats != nullptr) {
                 statsPumpMs += timeGetTime() - pumpT0;
@@ -149,8 +174,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (g_Block != nullptr) {
         MMDApp* victim = g_Block;
         ShutdownCleanup(g_Block); // 0x462C40
+        EndAutoSave();
         delete victim;
         g_Block = nullptr;
     }
+    ShutdownRenderBackend();
     return static_cast<int>(msg.wParam);
 }

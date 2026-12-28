@@ -365,6 +365,11 @@ void MmeRegisterModelData(unsigned long long objectId, const char* filename, int
     // log belongs to the EMM autoload (FUN_1800570D0, pass planner), so the
     // Phase 1 "AutoLoading: " log here was a divergence and is removed. The
     // assignment loads the effect through the engine ("Loading effect file: ").
+    // A same-name .emd ("<dir><base>.emd") takes precedence: it carries the
+    // whole-object and per-material assignments (MME spec).
+    if (MmeAutoLoadEmdForModel(model)) {
+        return;
+    }
     std::string effectFile = MmeFindEffectFileForModel(model);
     if (!effectFile.empty()) {
         MmeAssignEffect(objectId, -1, effectFile);

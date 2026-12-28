@@ -55,6 +55,13 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
             button = GetDlgItem(dialog, IDCANCEL);
         PostMessageW(button, BM_CLICK, 0, 0);
     }
+    // Wine activates an MB_TOPMOST message box before it sets the text.
+    if (code == HCBT_DESTROYWND && reply.message.empty() &&
+        GetClassNameA(dialog, name, sizeof(name)) && std::strcmp(name, "#32770") == 0) {
+        wchar_t message[512]{};
+        GetDlgItemTextW(dialog, 0xffff, message, static_cast<int>(std::size(message)));
+        reply.message = message;
+    }
     return CallNextHookEx(nullptr, code, window, data);
 }
 

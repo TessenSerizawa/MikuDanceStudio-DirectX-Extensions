@@ -78,7 +78,9 @@ const SasSemanticEntry kSemanticTable[] = {
     {0x33, "TextureValue", 1, 3, 4},
     {0x4A, "AddingTexture", 1, 3, 4}, {0x4B, "MultiplyingTexture", 1, 3, 4},
     {0x4C, "AddingSphereTexture", 1, 3, 4}, {0x4D, "MultiplyingSphereTexture", 1, 3, 4},
-    {0x4E, "GroundShadowColor", 1, 3, 4}
+    {0x4E, "GroundShadowColor", 1, 3, 4},
+    // MikuDanceStudio extension: PMX edge settings of the drawn material.
+    {0x4F, "MaterialEdgeColor", 1, 3, 4}, {0x50, "MaterialEdge", 1, 3, 4}
 };
 
 // [0x1800B36A0..0x1800B39A8] parameter-name table, 24 entries of 32 bytes

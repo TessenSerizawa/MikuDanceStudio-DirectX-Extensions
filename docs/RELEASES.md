@@ -126,8 +126,8 @@ External models, motions and effects are not included. Extract the entire folder
 and keep the `Data` subdirectory next to the EXE.
 
 Install the Microsoft Visual C++ 2015–2022 Redistributable for the chosen
-architecture, the legacy Visual C++ 2008 runtime required by the retained
-manifest, and the DirectX End-User Runtimes (June 2010). x64 imports `d3dx9_43.dll`;
+architecture (x64 needs only its OpenMP runtime, `vcomp140.dll`) and the DirectX
+End-User Runtimes (June 2010). x64 imports `d3dx9_43.dll`;
 x86 imports `d3dx9_32.dll`. These Microsoft runtime installers are not bundled.
 The release workflow installs the checksum-pinned Microsoft runtime on its runner
 before CTest and saves JUnit results plus CTest logs, including on failure. GPU

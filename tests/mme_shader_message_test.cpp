@@ -1,6 +1,7 @@
 // Run the production technique/pass scanner with real D3DX effects. Only the
 // modal Win32 boundary is replaced; logging and phase suppression stay real.
 #include <windows.h>
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -23,7 +24,7 @@ static void Check(bool ok, const char* what) {
 int main() {
     HWND window = CreateWindowW(L"STATIC", L"Shader scan test", WS_OVERLAPPED,
         0, 0, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    IDirect3D9* d3d = Direct3DCreate9(D3D_SDK_VERSION);
+    IDirect3D9* d3d = mikudancestudio::CreateDirect3D9ForTest();
     if (!window || !d3d) { std::puts("SKIP: window or Direct3D unavailable"); return 77; }
     D3DPRESENT_PARAMETERS pp = {};
     pp.Windowed = TRUE; pp.SwapEffect = D3DSWAPEFFECT_DISCARD;

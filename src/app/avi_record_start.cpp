@@ -40,6 +40,10 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/d3d9rhi/d3d9rhi.hpp"
+#include "mikudancestudio/d3d_wrapper.hpp"
+#include "mikudancestudio/dshow_recorder.hpp"
+#include "mikudancestudio/media_export.hpp"
 
 namespace mikudancestudio {
 
@@ -193,6 +197,37 @@ void RecordStartTail(MMDApp* app) {
 #endif
 }
 
+// Linear float frame of the emulated DX11 / DX12 back buffer, for EXR output.
+bool CaptureFloatFrame(std::vector<float>* rgba, std::uint32_t* width, std::uint32_t* height) {
+    D3DRenderer* renderer = g_Block != nullptr ? g_Block->Renderer() : nullptr;
+    return renderer != nullptr && renderer->device != nullptr &&
+           d3d9rhi::CaptureBackBuffer(renderer->device, rgba, width, height);
+}
+
+// MikuDanceStudio extension: MP4 / image sequences (and AVI on Wine) take the place of the
+// DirectShow graph's push interface.
+bool StartExportSink(MMDApp* app, std::int32_t width, std::int32_t height, float fps,
+                     const wchar_t* wavPath, float seconds) {
+    auto& s = *app;
+    SetFloatFrameSource(&CaptureFloatFrame);
+    ExportRequest request;
+    request.owner = static_cast<HWND>(s.state.hwnd);
+    request.english = s.EnglishUI() != 0;
+    request.path = s.AviOutputPath();
+    request.width = width;
+    request.height = height;
+    request.fps = fps;
+    request.wavPath = wavPath != nullptr ? wavPath : L"";
+    request.seconds = seconds;
+    request.blackBackground = s.state.blackBackgroundEnabled != 0;
+    std::wstring error;
+    s.Recorder()->framePush = CreateExportSink(CurrentExportKind(), request, &error);
+    if (s.Recorder()->framePush != nullptr)
+        return true;
+    MessageBoxW(request.owner, error.c_str(), L"MikuDanceStudio", MB_OK | MB_ICONWARNING);
+    return false;
+}
+
 // Shared config/seconds computation and 0x409A80 invocation
 // (0x45EB7E..0x45EBCA and 0x46493D..0x464976).
 bool StartRecordGraph(MMDApp* app, std::int32_t outW, std::int32_t outH) {
@@ -221,6 +256,8 @@ bool StartRecordGraph(MMDApp* app, std::int32_t outW, std::int32_t outH) {
     DShowRecorder* recorder = s.Recorder();
     if (recorder == nullptr)
         return false; // port-side guard: 0x466D20 allocation
+    if (UsesExportSink())
+        return StartExportSink(app, outW, outH, fpsF, wavPath, seconds);
     return BuildRecordingGraph(recorder, static_cast<HWND>(s.state.hwnd),
                                static_cast<unsigned char>(s.EnglishUI() != 0), s.AviOutputPath(),
                                &config, fpsF, wavPath, seconds);
@@ -231,7 +268,8 @@ bool StartRecordGraph(MMDApp* app, std::int32_t outW, std::int32_t outH) {
 // VA 0x0045E820 - windowed AVI record start.
 void StartAviRecordWindow(MMDApp* app) {
     auto& s = *app;
-    if (!ProbeWritable(s.AviOutputPath())) { // 0x45E849
+    if (!IsImageSequence(CurrentExportKind()) && // writes name_00000.png, not the path itself
+        !ProbeWritable(s.AviOutputPath())) {     // 0x45E849
         const HWND main = static_cast<HWND>(s.state.hwnd);
         MessageBoxA(main, s.EnglishUI() != 0 ? kMsgSaveFailEn : kMsgSaveFailJp,
                     s.EnglishUI() != 0 ? kCaptionAviOutEn : kCaptionAviOutJp,
@@ -265,6 +303,8 @@ void StartAviRecordWindow(MMDApp* app) {
     InvalidateRect(s.MainWindow(), &s.ViewportRect(), FALSE); // 0x45EAE9
 
     if (!StartRecordGraph(app, s.RenderWidth(), s.RenderHeight())) {
+        if (UsesExportSink() && s.Recorder() != nullptr)
+            FinishAviRecord(app); // close the recording window again
         return; // 0x45EC69: original leaves the window parked
     }
     if (s.state.pictureBackgroundEnabled != 0) {
@@ -310,11 +350,14 @@ void StartAviRecordFullscreen(MMDApp* app) {
     const std::int32_t scale = s.AviStereoWidthMultiplier();
     const std::int32_t scaledW = w * scale;
     if (!StartRecordGraph(app, scaledW, h)) {
+        if (UsesExportSink() && s.Recorder() != nullptr)
+            FinishAviRecord(app); // leave fullscreen again
         return;
     }
     // 0x46497A: probe open/close without checking the result, then the
     // picture overlay and the shared tail.
-    ProbeWritable(s.AviOutputPath());
+    if (!UsesExportSink())
+        ProbeWritable(s.AviOutputPath());
     if (s.state.pictureBackgroundEnabled != 0) {
         PicBgOverlayRefresh(app); // 0x4649A7
     }

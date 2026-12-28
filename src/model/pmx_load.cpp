@@ -46,6 +46,7 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include <vector>
 #include <Windows.h>
 #include <d3d9.h>
 
@@ -59,11 +60,13 @@
 #include <fcntl.h>
 #include <io.h>
 
+#include "mikudancestudio/d3d9rhi/d3d9rhi.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -422,6 +425,15 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             rec.hasPmxEdgeData = 1;
         }
 
+        // Per-vertex edge scale for effects (_EDGESCALE; DX11 / DX12).
+        {
+            std::vector<float> scales(vertCount);
+            for (std::int32_t i = 0; i < vertCount; ++i)
+                scales[i] = verts[i].edgeScale;
+            vb->SetPrivateData(d3d9rhi::kVertexEdgeScaleData, scales.data(),
+                               static_cast<DWORD>(scales.size() * sizeof(float)), 0);
+        }
+
         // Main VB fill: the loader stores additional UVs component-first,
         // whereas the GPU records keep each float4 contiguous.
         switch (model.pmxAdditionalUvCount) {
@@ -567,6 +579,9 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             texPaths[t] = static_cast<wchar_t*>(operator new(2 * len));
             std::memset(texPaths[t], 0, 2 * len);
             _read(fileHandle, texPaths[t], len);
+        } else { // materials may still name an empty entry
+            texPaths[t] = static_cast<wchar_t*>(operator new(sizeof(wchar_t)));
+            texPaths[t][0] = L'\0';
         }
     }
     static const char* kToonNames[10] = {"toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp",
@@ -623,8 +638,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 if (idx < 0 || idx >= static_cast<std::int32_t>(texCount)) {
                     wcscpy_s(mat.texturePath, 0x118, emptyPath);
                 } else {
-                    swprintf_s(mat.texturePath, 0x118, L"%s%s", model.modelDirectory,
-                               texPaths[idx]);
+                    JoinTexturePath(mat.texturePath, 0x118, model.modelDirectory, texPaths[idx]);
                     if (!LoadTextureShared(renderer, mat.texturePath))
                         wcscpy_s(mat.texturePath, 0x118, emptyPath);
                 }
@@ -633,8 +647,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             {
                 const std::int32_t idx = readTexIdx();
                 if (idx < 0 || idx >= static_cast<std::int32_t>(texCount) ||
-                    (swprintf_s(mat.spherePath, 0x118, L"%s%s", model.modelDirectory,
-                                texPaths[idx]),
+                    (JoinTexturePath(mat.spherePath, 0x118, model.modelDirectory, texPaths[idx]),
                      !LoadTextureShared(renderer, mat.spherePath))) {
                     wcscpy_s(mat.spherePath, 0x118, emptyPath);
                 }
@@ -645,8 +658,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             if (!sharedToon) { // own toon file
                 mat.toonReference = 0xFE;
                 const std::int32_t idx = readTexIdx();
-                if (idx >= 0) {
-                    swprintf_s(mat.toonPath, 0x200, L"%s%s", model.modelDirectory, texPaths[idx]);
+                if (idx >= 0 && idx < static_cast<std::int32_t>(texCount)) {
+                    JoinTexturePath(mat.toonPath, 0x200, model.modelDirectory, texPaths[idx]);
                     if (!LoadTextureShared(renderer, mat.toonPath)) {
                         wcscpy_s(mat.toonPath, 0x200, emptyPath);
                         mat.toonReference = 0xFF;
@@ -782,6 +795,10 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             if (bone->flags & mdl::kBoneFlagInheritMask) { // inheritance
                 bone->tailIdx = readBoneIdx();
                 _read(fileHandle, &bone->inheritRatio, 4);
+                if (bone->tailIdx < 0) { // nothing to inherit from
+                    bone->flags &= static_cast<std::uint16_t>(~mdl::kBoneFlagInheritMask);
+                    bone->tailIdx = 0;
+                }
             }
             if (bone->flags & mdl::kBoneFlagFixedAxis) {
                 bone->type = mdl::BoneType::FixedAxis; // 0x4BA127
@@ -1002,12 +1019,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                     if (entry.morphIndex < 0) {
                         wchar_t wbuf[256];
                         if (enData)
-                            swprintf_s(wbuf, 0x100, L"%s include wrong data in morph %s",
+                            _snwprintf_s(wbuf, 0x100, _TRUNCATE, L"%s include wrong data in morph %s",
                                        model.pmxTextBuffers[static_cast<std::size_t>(
                                            mdl::PmxTextBufferSlot::englishName)],
                                        reinterpret_cast<LPCWSTR>(morph.enText));
                         else
-                            swprintf_s(wbuf, 0x100, kFmtPmxWrongMorphDataJp,
+                            _snwprintf_s(wbuf, 0x100, _TRUNCATE, kFmtPmxWrongMorphDataJp,
                                        model.pmxTextBuffers[static_cast<std::size_t>(
                                            mdl::PmxTextBufferSlot::japaneseName)],
                                        reinterpret_cast<LPCWSTR>(morph.jpText));
@@ -1042,12 +1059,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                     if (entry.boneIndex < 0) {
                         wchar_t wbuf[256];
                         if (enData)
-                            swprintf_s(wbuf, 0x100, L"%s include wrong data in morph %s",
+                            _snwprintf_s(wbuf, 0x100, _TRUNCATE, L"%s include wrong data in morph %s",
                                        model.pmxTextBuffers[static_cast<std::size_t>(
                                            mdl::PmxTextBufferSlot::englishName)],
                                        reinterpret_cast<LPCWSTR>(morph.enText));
                         else
-                            swprintf_s(wbuf, 0x100, kFmtPmxWrongMorphDataJp,
+                            _snwprintf_s(wbuf, 0x100, _TRUNCATE, kFmtPmxWrongMorphDataJp,
                                        model.pmxTextBuffers[static_cast<std::size_t>(
                                            mdl::PmxTextBufferSlot::japaneseName)],
                                        reinterpret_cast<LPCWSTR>(morph.jpText));
@@ -1362,14 +1379,20 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             frames[f].entries = static_cast<mdl::PmxDisplayFrameEntry*>(operator new(
                 sizeof(*frames[f].entries) * frames[f].count));
             std::memset(frames[f].entries, 0, sizeof(*frames[f].entries) * frames[f].count);
+            std::int32_t kept = 0;
             for (int e = 0; e < frames[f].count; ++e) {
-                mdl::PmxDisplayFrameEntry& entry = frames[f].entries[e];
+                mdl::PmxDisplayFrameEntry& entry = frames[f].entries[kept];
                 _read(fileHandle, &entry.type, 1);
                 if (entry.type)
                     entry.index = readIdxS(morphIdxSize);
                 else
                     entry.index = readIdxS(boneIdxSize);
+                // Entries that name no bone / morph are dropped.
+                const std::int32_t limit = entry.type ? morphCount : boneCount;
+                if (entry.index >= 0 && entry.index < limit)
+                    ++kept;
             }
+            frames[f].count = kept;
             for (int e = 0; e < frames[f].count; ++e)
                 if (frames[f].entries[e].type)
                     ++morphEntryTotal;
@@ -1417,9 +1440,11 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     {
         const int groups = model.groupCount;
         mdl::DisplayGroup*& displayGroups = model.displayGroups;
-        displayGroups = static_cast<mdl::DisplayGroup*>(operator new(sizeof(*displayGroups) *
-                                                                     (groups ? groups : 1)));
-        std::memset(displayGroups, 0, sizeof(*displayGroups) * (groups ? groups : 1));
+        // The first three names are written even with fewer display frames.
+        const int slots = groups > 3 ? groups : 3;
+        displayGroups =
+            static_cast<mdl::DisplayGroup*>(operator new(sizeof(*displayGroups) * slots));
+        std::memset(displayGroups, 0, sizeof(*displayGroups) * slots);
         const mdl::BoneRecord& rootBone = model.boneTable[model.displayRootBone];
         strcpy_s(displayGroups[0].name, sizeof(displayGroups[0].name), rootBone.name);
         strcpy_s(displayGroups[1].name, sizeof(displayGroups[1].name), "Root");

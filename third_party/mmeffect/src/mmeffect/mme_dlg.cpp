@@ -203,6 +203,10 @@ bool g_hasSavedWindowRect = false;
 // DAT_1800da1a0/1a8 - the fractional column widths for WM_SIZE scaling.
 double g_colFraction[2] = { 0.0, 0.0 };
 
+// Smallest outer size the dialog may be dragged to: the template size it
+// opens with, so the list, its header and the bottom buttons never collapse.
+POINT g_minTrackSize = { 0, 0 };
+
 HWND DlgList()
 {
     return GetDlgItem(g_dlgWindow, kDlgListView);
@@ -1528,10 +1532,15 @@ void DlgApplyAnchors(HWND dlg)
     RECT client;
     GetClientRect(dlg, &client);
     HWND list = DlgList();
+    // The list's outer width before the move.  It must be measured the same
+    // way as the new width below (rect = window rect): comparing the client
+    // width (no border / scroll bar) with the window width made every
+    // WM_SIZE look like a widening, so the columns grew on each event until
+    // the 16-bit width overflowed and the Effect File column vanished.
     LONG oldListWidth = 0;
     if (list != nullptr) {
         RECT listRect;
-        GetClientRect(list, &listRect);
+        GetWindowRect(list, &listRect);
         oldListWidth = listRect.right - listRect.left;
     }
     for (size_t i = 0; i < sizeof(kAnchors) / sizeof(kAnchors[0]); ++i) {
@@ -1578,14 +1587,23 @@ void DlgApplyAnchors(HWND dlg)
                     }
                     double scaled = exact * (double)newListWidth /
                                     (double)oldListWidth;
+                    // Keep both columns usable at any window size.
+                    if (scaled < 24.0) {
+                        scaled = 24.0;
+                    } else if (scaled > 30000.0) {
+                        scaled = 30000.0;
+                    }
                     g_colFraction[col] = scaled;
                     SendMessageA(list, LVM_SETCOLUMNWIDTH, (WPARAM)col,
-                                 MAKELPARAM((short)(int)scaled, 0));
+                                 MAKELPARAM((short)(int)(scaled + 0.5), 0));
                 }
             }
         }
     }
-    InvalidateRect(dlg, nullptr, TRUE);
+    // MoveWindow above ran without repainting; redraw the children too, or
+    // the list keeps stale rows (blank areas after a horizontal scroll).
+    RedrawWindow(dlg, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
     if (IsIconic(dlg)) {
         return;
     }
@@ -1685,6 +1703,12 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         DlgSyncTabs();
         // The DAT_1800d7788 anchor table is built from the template layout.
         DlgBuildAnchors(dlg);
+        {
+            RECT initial;
+            GetWindowRect(dlg, &initial);
+            g_minTrackSize.x = initial.right - initial.left;
+            g_minTrackSize.y = initial.bottom - initial.top;
+        }
         if (g_hasSavedWindowRect &&
             (g_savedWindowRect.right != g_savedWindowRect.left ||
              g_savedWindowRect.bottom != g_savedWindowRect.top)) {
@@ -1719,6 +1743,13 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         return TRUE;
     case WM_SIZE: {
         DlgApplyAnchors(dlg);
+        return TRUE;
+    }
+    case WM_GETMINMAXINFO: {
+        MINMAXINFO* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (info != nullptr && g_minTrackSize.x > 0) {
+            info->ptMinTrackSize = g_minTrackSize;
+        }
         return TRUE;
     }
     case WM_NOTIFY: {
@@ -2120,6 +2151,13 @@ void MmeDlgCommitAssignment()
 // planDirty (manager+0x90) is set (the rebuild refills the tab set). The port instead polls
 // an offscreen-association signature: changes after plan rebuild/effect reload synchronize tabs
 // and row text.
+void MmeDlgRefreshAssignments()
+{
+    if (g_dlgWindow != nullptr) {
+        DlgRebuildList(true);
+    }
+}
+
 void MmeDlgRefreshIfModelCountChanged()
 {
     if (g_dlgWindow == nullptr) {

@@ -9,6 +9,10 @@ Sources of truth (all committed to the repo, no original exe needed):
                    verify time, re-emitting the original template bytes
                    verbatim (scripts/dialog_rc.py verifies that round-trip)
   res/mmd_manifest.xml / res/mmd_manifest_x64.xml
+                   the original manifests without their Microsoft.VC90.CRT /
+                   Microsoft.VC90.OpenMP dependencies: this program does not
+                   use them, and a missing one (Windows without the Visual
+                   C++ 2008 runtime, Wine) invalidates the whole manifest
 
 The .res files are COFF object resources assembled here directly (only the
 two template .rc files go through rc.exe), in the exact record order of the

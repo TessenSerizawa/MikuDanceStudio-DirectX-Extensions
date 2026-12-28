@@ -15,6 +15,8 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "mmhack_state.h"
 #include "mme_abi.h"
@@ -23,8 +25,11 @@
 #include "mmeffect/mme_context.h"
 #include "mmeffect/model_data.h"
 #include "mmeffect/device_initialization.h"
+#include "mmeffect/emm_manager.h"
+#include "mmeffect/mme_dlg.h"
 #include "mmeffect/host_object_cache.h"
 #include "mikudancestudio/model_layout.hpp"
+#include "mikudancestudio/subrecord_layout.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 
 extern "C" void __cdecl MmeHostInitializeRuntime(HINSTANCE instance) {
@@ -62,6 +67,29 @@ struct MmeHostDeviceState {
 };
 
 MmeHostDeviceState g_host;
+
+// Effect files dropped on the main window, applied once their model is registered.
+std::vector<std::pair<unsigned long long, std::wstring>> g_pendingEffects;
+
+void ApplyPendingEffects() {
+    if (g_pendingEffects.empty())
+        return;
+    std::vector<std::pair<unsigned long long, std::wstring>> pending;
+    pending.swap(g_pendingEffects);
+    for (const auto& item : pending) {
+        if (g_host.objectById.find(item.first) == g_host.objectById.end())
+            continue; // the model is gone
+        const std::string path = mme::MmeWideToAnsi(item.second.c_str());
+        const size_t dot = path.find_last_of('.');
+        if (dot != std::string::npos && _stricmp(path.c_str() + dot, ".emd") == 0) {
+            if (mme::ModelData* model = mme::MmeFindOrCreateModelEntry(item.first))
+                mme::MmeEmdLoad(path.c_str(), std::vector<mme::ModelData*>(1, model));
+        } else {
+            mme::MmeAssignEffect(item.first, -1, path);
+        }
+    }
+    mme::MmeDlgRefreshAssignments();
+}
 
 // [FUN_180002de0 creation path, lines 4936-4943] Per-object data for newly detected objects. Materials are
 // parsed directly from the model file by FUN_18000e020 (embedded PMX names / PMD "<model>.txt" lines and
@@ -158,6 +186,17 @@ void __cdecl MmeHostSetStandardEffect(void* effect)
     g_mmh.currentEffect = effect;
 }
 
+void __cdecl MmeHostReadMaterialNames(const wchar_t* model_path, int english,
+                                      MmeHostNameSink sink, void* context)
+{
+    if (model_path == nullptr || sink == nullptr)
+        return;
+    std::vector<MmhMaterialEntry> materials;
+    MmhMaterialTableLoadFromFile(model_path, &materials);
+    for (const MmhMaterialEntry& m : materials)
+        sink(context, (english != 0 && !m.name1.empty() ? m.name1 : m.name0).c_str());
+}
+
 void __cdecl MmeHostSetDrawnWindow(HWND window)
 {
     g_mmh.presentWindow = window;
@@ -184,6 +223,31 @@ void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
     if (path == nullptr || path[0] == L'\0')
         return;
     MmhRecordTextureFile(std::wstring(path), texture);
+}
+
+void __cdecl MmeHostAssignEffectFile(unsigned long long object_id, const wchar_t* path)
+{
+    if (path != nullptr && path[0] != L'\0')
+        g_pendingEffects.emplace_back(object_id, path);
+}
+
+int __cdecl MmeHostMaterialEdge(unsigned long long object_id, int material, float* colour, float* info)
+{
+    const auto found = g_host.objectById.find(object_id);
+    if (found == g_host.objectById.end() || found->second->isPmd == 0 || material < 0)
+        return 0;
+    const auto* model = reinterpret_cast<const mikudancestudio::mdl::ModelRecord*>(
+        static_cast<uintptr_t>(object_id));
+    if (model->materials == nullptr || static_cast<unsigned int>(material) >= model->materialCount)
+        return 0;
+    const auto& record = model->materials[material];
+    std::memcpy(colour, record.edgeColor, sizeof(record.edgeColor));
+    // The loaders keep the PMD / PMX "draw edge" flag (PMX bit 0x10) in this field.
+    info[0] = record.doubleSided != 0 ? 1.0f : 0.0f;
+    info[1] = record.edgeSize > 0.0f ? record.edgeSize : 1.0f;
+    info[2] = model->edgeScale;
+    info[3] = 1.0f; // these values are valid
+    return 1;
 }
 
 int __cdecl MmeHostEffectsActive(void)
@@ -344,6 +408,8 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
                 model->setDisplayFilename(widePath);
         }
     }
+
+    ApplyPendingEffects(); // MikuDanceStudio extension: dropped .fx / .emd files
 
     // --- Stage 4: rebuild the draw-order map ----------------------------------------------------
     g_host.objectByOrder.clear();

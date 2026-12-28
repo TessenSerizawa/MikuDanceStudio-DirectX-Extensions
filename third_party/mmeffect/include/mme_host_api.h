@@ -57,6 +57,12 @@ void __cdecl MmeHostSetPathProviders(MmeHostPathProviderFn model_path,
 // the successful D3DXCreateEffectFromResourceA path.
 void __cdecl MmeHostSetStandardEffect(void* effect);
 
+// Calls sink once per material of a PMD / PMX file, in subset order, with the
+// name MME shows (empty for a PMD without "<model>.txt").
+typedef void (__cdecl* MmeHostNameSink)(void* context, const wchar_t* name);
+void __cdecl MmeHostReadMaterialNames(const wchar_t* model_path, int english,
+                                      MmeHostNameSink sink, void* context);
+
 // Record the current presentation window (source for GetDrawnWindow; main window during normal rendering, recording window
 // during AVI output; MME subclasses it to obtain mouse coordinates).
 void __cdecl MmeHostSetDrawnWindow(HWND window);
@@ -115,6 +121,16 @@ void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
 // True when the effect engine is initialized and enabled (used by the host for accessory manual DrawSubset and other
 // decisions to bypass ID3DXMesh's internal drawing). Can be 1 only after registering the standard effect.
 int __cdecl MmeHostEffectsActive(void);
+
+// MikuDanceStudio extension: assigns an effect file, or a .emd mapping, to the
+// object with this id at the next BeginScene (a model that was just loaded is
+// registered there first).
+void __cdecl MmeHostAssignEffectFile(unsigned long long object_id, const wchar_t* path);
+
+// MikuDanceStudio extension: edge settings of a model's material for effects.
+// colour[4], and info[4] = {edge drawn (0/1), edge size, model edge scale, 1}.
+// Returns 0 when the object is no model or has no such material.
+int __cdecl MmeHostMaterialEdge(unsigned long long object_id, int material, float* colour, float* info);
 
 #ifdef __cplusplus
 }

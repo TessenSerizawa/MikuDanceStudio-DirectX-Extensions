@@ -55,6 +55,8 @@ struct SharedToons {
             app.ToonTexture(i) = nullptr;
     }
 };
+// Multisampling of every RenderTarget (0 = off); backend_compare_gpu sets it.
+unsigned renderSamples = 0;
 struct RenderTarget {
     IDirect3DDevice9* device;
     UINT size;
@@ -63,10 +65,11 @@ struct RenderTarget {
         : device(value), size(dimension) {
         Hr(device->GetRenderTarget(0, previous.Out()), "previous target");
         device->GetDepthStencilSurface(previousDepth.Out());
-        Hr(device->CreateRenderTarget(size, size, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE,
+        const auto samples = static_cast<D3DMULTISAMPLE_TYPE>(renderSamples);
+        Hr(device->CreateRenderTarget(size, size, D3DFMT_A8R8G8B8, samples, 0, FALSE,
                                       color.Out(), nullptr),
            "image target");
-        Hr(device->CreateDepthStencilSurface(size, size, D3DFMT_D24S8, D3DMULTISAMPLE_NONE, 0, TRUE,
+        Hr(device->CreateDepthStencilSurface(size, size, D3DFMT_D24S8, samples, 0, TRUE,
                                              depth.Out(), nullptr),
            "image depth");
         Hr(device->CreateOffscreenPlainSurface(size, size, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
@@ -82,7 +85,16 @@ struct RenderTarget {
         device->SetDepthStencilSurface(previousDepth.p);
     }
     std::vector<DWORD> Pixels(const std::filesystem::path& path = {}) {
-        Hr(device->GetRenderTargetData(color.p, readback.p), "read GPU pixels");
+        if (renderSamples > 1) {
+            Com<IDirect3DSurface9> resolved;
+            Hr(device->CreateRenderTarget(size, size, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE,
+                                          resolved.Out(), nullptr),
+               "resolved image");
+            Hr(device->StretchRect(color.p, nullptr, resolved.p, nullptr, D3DTEXF_NONE), "resolve samples");
+            Hr(device->GetRenderTargetData(resolved.p, readback.p), "read GPU pixels");
+        } else {
+            Hr(device->GetRenderTargetData(color.p, readback.p), "read GPU pixels");
+        }
         if (!path.empty())
             Hr(D3DXSaveSurfaceToFileW(path.c_str(), kPngFormat, readback.p, nullptr, nullptr),
                "save GPU image");

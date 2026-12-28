@@ -2,6 +2,7 @@
 // The forwarding device injects only creation results; the host edit-mode
 // query is controlled so the real OnEndScene callback can cover both modes.
 #include <windows.h>
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include <cstdio>
 #include <stdexcept>
 #include "d3d9_device_fixture.hpp"
@@ -208,7 +209,7 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
 int main() {
     Window window;
     Com<IDirect3D9> d3d;
-    d3d.p = Direct3DCreate9(D3D_SDK_VERSION);
+    d3d.p = mikudancestudio::CreateDirect3D9ForTest();
     if (!window.handle || !d3d.p) {
         std::puts("SKIP: window creation or Direct3DCreate9 unavailable"); return 77;
     }

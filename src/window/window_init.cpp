@@ -35,6 +35,8 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/auto_save.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -363,7 +365,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     }
 
     char windowName[52]; // 0x47BD16
-    strcpy_s(windowName, 0x32, "MikuDanceStudio");
+    sprintf_s(windowName, 0x32, "%ls", AppTitleName());
     HWND hwnd = CreateWindowExA( // 0x47BD4B
         0, "Polygon Movie Maker", windowName, 0xCF0000u /*WS_OVERLAPPEDWINDOW*/, X, Y, nWidth,
         nHeight, nullptr, nullptr, hInstance, nullptr);
@@ -372,6 +374,10 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
         MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
         return false;
     }
+    // InitD3D ran during WM_CREATE; show a non-DX9 backend in the title.
+    ApplyRenderBackendTitle(hwnd);
+    InstallRenderBackendMenu(hwnd); // File > renderer (DX9 / DX11 / DX12)
+    InstallAutoSaveMenu(hwnd, app->EnglishUI() != 0);
 
     // ---- phase 7: UI language pass + startup file dispatch + placement --
     LocalizeUI(app); // 0x441AD0

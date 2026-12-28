@@ -221,6 +221,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -891,7 +892,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.nMaxFileTitle = 0x100;
         ofn.lpstrFileTitle = fileTitle;
         ofn.lpstrTitle = english ? L"save enhanced model" : kTitleSaveModelJp;
-        if (!GetSaveFileNameW(&ofn)) {
+        if (!SaveFileNameLong(&ofn)) {
             return;
         }
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
@@ -1144,7 +1145,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.nMaxFileTitle = 0x100;
         ofn.lpstrFileTitle = fileTitle;
         ofn.lpstrTitle = english ? L"render to picture file" : kTitleRenderJp;
-        if (!GetSaveFileNameW(&ofn)) {
+        if (!SaveFileNameLong(&ofn)) {
             return;
         }
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
@@ -1539,7 +1540,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.nMaxFileTitle = 0x100;
         ofn.lpstrFileTitle = fileTitle;
         ofn.lpstrTitle = english ? L"open file data" : kTitleOpenJp;
-        if (!GetOpenFileNameW(&ofn)) {
+        if (!OpenFileNameLong(&ofn)) {
             return;
         }
         if (app->state.depthDeviceEnabled != 0) {

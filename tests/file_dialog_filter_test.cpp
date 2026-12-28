@@ -109,7 +109,13 @@ void CheckCommands(Fixture& f) {
                          true);
         CheckFileCommand(MDS_CMD_LOAD_ONI, L"oni files(*.oni)", L"*.oni", false);
         CheckFileCommand(MDS_CMD_LOAD_BACKGROUND_VIDEO, L"avi files(*.avi)", L"*.avi", false);
-        CheckFileCommand(MDS_CMD_RENDER_VIDEO, L"AVI files(*.avi)", L"*.avi", true);
+        fields.clear();
+        CommandDispatch(nullptr, MDS_CMD_RENDER_VIDEO);
+        Check(saveDialog && fields.size() == 14 && fields[0] == L"AVI files(*.avi)" &&
+                  fields[1] == L"*.avi" && fields[3] == L"*.mp4" && fields[5] == L"*.mp4" &&
+                  fields[7] == L"*.png" && fields[9] == L"*.png" && fields[11] == L"*.exr" &&
+                  fields[13] == L"*.*",
+              "video output dialog filter");
         CheckFileCommand(MDS_CMD_LOAD_LIP_SYNC, L"vsq files(*.vsq)", L"*.vsq", false);
     }
 }

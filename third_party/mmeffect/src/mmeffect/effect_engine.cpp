@@ -13,6 +13,8 @@
 #include "mme_log.h"
 #include "mme_util.h"
 #include "sas_interpreter.h"   // [PHASE3 wiring] SasParse/SasUnload/SasGetLog
+#include "mikudancestudio/effect/fx_d3dx_effect.hpp" // SM6 effects (DX12)
+#include "mikudancestudio/d3d9rhi/d3d9rhi.hpp" // GPU timing pass labels
 
 namespace mme {
 
@@ -270,7 +272,61 @@ HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device)
     return hr;
 }
 
-unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi)
+#if defined(_M_X64)
+// MikuDanceStudio extension: problems of native (SM4-SM6) effects found while
+// they run - e.g. a compute pass whose output texture cannot be written - are
+// written to the MME log and shown once (the effect reports each message once).
+static void MmeNativeEffectMessage(const wchar_t* effectPath, const char* message)
+{
+    const std::string path = MmeWideToAnsi(effectPath != nullptr ? effectPath : L"");
+    MmeLogWrite(("Effect runtime error: " + path + "\n" + (message != nullptr ? message : "") + "\n\n").c_str(), 0);
+    std::wstring text = L"Effect runtime error:\n";
+    text += effectPath != nullptr ? effectPath : L"";
+    text += L"\n\n";
+    if (message != nullptr) {
+        const int n = MultiByteToWideChar(CP_UTF8, 0, message, -1, nullptr, 0);
+        if (n > 1) {
+            std::wstring wide(static_cast<size_t>(n - 1), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, message, -1, &wide[0], n);
+            text += wide;
+        }
+    }
+    MessageBoxW(GetActiveWindow(), text.c_str(), L"MMEffect", MB_OK | MB_ICONWARNING);
+}
+#endif
+
+// Effect -> file name, for MmePassTimingLabel (filled when an effect loads).
+static std::map<const ID3DXEffect*, std::string>& MmeEffectFileNames()
+{
+    static std::map<const ID3DXEffect*, std::string> names;
+    return names;
+}
+
+std::string MmePassTimingLabel(ID3DXEffect* effect, int passIndex)
+{
+    std::string label = "effect";
+    if (effect == nullptr) {
+        return label;
+    }
+    const auto found = MmeEffectFileNames().find(effect);
+    if (found != MmeEffectFileNames().end()) {
+        label = found->second;
+    }
+    D3DXHANDLE technique = effect->GetCurrentTechnique();
+    D3DXTECHNIQUE_DESC td = {};
+    if (technique != nullptr && SUCCEEDED(effect->GetTechniqueDesc(technique, &td))) {
+        label += "  ";
+        label += td.Name != nullptr ? td.Name : "?";
+        D3DXHANDLE pass = effect->GetPass(technique, static_cast<UINT>(passIndex));
+        D3DXPASS_DESC pd = {};
+        label += "/";
+        label += pass != nullptr && SUCCEEDED(effect->GetPassDesc(pass, &pd)) && pd.Name != nullptr
+                     ? pd.Name : "?";
+    }
+    return label;
+}
+
+static unsigned long MmeOwnFileStamp(const std::string& pathAnsi)
 {
     // [0x18000b7f0] the original opens the file and derives a validity token
     // from its content/size; the hot-reload check re-runs it every 100 ms. The
@@ -295,6 +351,76 @@ unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi)
     }
     CloseHandle(handle);
     return stamp;
+}
+
+// Files named by #include "..." / <...> in an effect (relative to the file
+// that includes them).  Parsed again only when that file itself changes.
+static void MmeCollectIncludes(const std::string& pathAnsi, int depth,
+                               std::set<std::string>* seen, std::vector<std::string>* out)
+{
+    struct Cached { unsigned long stamp; std::vector<std::string> includes; };
+    static std::map<std::string, Cached> s_cache;
+    if (depth > 8 || !seen->insert(pathAnsi).second) {
+        return;
+    }
+    const unsigned long stamp = MmeOwnFileStamp(pathAnsi);
+    Cached& c = s_cache[pathAnsi];
+    if (c.stamp != stamp) {
+        c.stamp = stamp;
+        c.includes.clear();
+        FILE* f = nullptr;
+        if (stamp != 0 && fopen_s(&f, pathAnsi.c_str(), "rb") == 0 && f != nullptr) {
+            std::string text;
+            char buffer[4096];
+            size_t n;
+            while ((n = fread(buffer, 1, sizeof(buffer), f)) > 0 && text.size() < (8u << 20)) {
+                text.append(buffer, n);
+            }
+            fclose(f);
+            const size_t slash = pathAnsi.find_last_of("\\/");
+            const std::string dir = slash == std::string::npos ? std::string() : pathAnsi.substr(0, slash + 1);
+            size_t pos = 0;
+            while ((pos = text.find("#include", pos)) != std::string::npos) {
+                pos += 8;
+                size_t k = pos;
+                while (k < text.size() && (text[k] == ' ' || text[k] == '\t')) {
+                    ++k;
+                }
+                if (k >= text.size() || (text[k] != '"' && text[k] != '<')) {
+                    continue;
+                }
+                const char close = text[k] == '"' ? '"' : '>';
+                const size_t end = text.find(close, k + 1);
+                if (end == std::string::npos || text.find('\n', k) < end) {
+                    continue;
+                }
+                std::string name = text.substr(k + 1, end - k - 1);
+                const bool absolute = name.size() > 1 && (name[1] == ':' || name[0] == '\\' || name[0] == '/');
+                c.includes.push_back(absolute ? name : dir + name);
+            }
+        }
+    }
+    for (size_t i = 0; i < c.includes.size(); ++i) {
+        out->push_back(c.includes[i]);
+        MmeCollectIncludes(c.includes[i], depth + 1, seen, out);
+    }
+}
+
+unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi)
+{
+    // MikuDanceStudio: the stamp also covers the files the effect #includes,
+    // so editing an included .fxsub / .fxh / .hlsli reloads the effect too.
+    unsigned long stamp = MmeOwnFileStamp(pathAnsi);
+    if (stamp == 0) {
+        return 0;   // the effect file itself is unreadable
+    }
+    std::set<std::string> seen;
+    std::vector<std::string> includes;
+    MmeCollectIncludes(pathAnsi, 0, &seen, &includes);
+    for (size_t i = 0; i < includes.size(); ++i) {
+        stamp = stamp * 31u ^ MmeOwnFileStamp(includes[i]);
+    }
+    return stamp != 0 ? stamp : 1;
 }
 
 static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
@@ -327,7 +453,7 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
     //   defines[1] = {"MME_MIPMAP", ""} is populated only when DAT_1800d99da (the mip latch set during engine
     //     initialization, tested for !=0 at 0x18000c0d5) is set. Definition points to the empty NUL string
     //     unk_1800b3b83 (0x18000c0f3). Zeroed remaining slots form the {NULL,NULL} terminator.
-    D3DXMACRO defines[4];
+    D3DXMACRO defines[8];
     memset(&defines, 0, sizeof(defines));
     int defineCount = 0;
     defines[defineCount].Name = "_INDEX";
@@ -338,6 +464,20 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
         defines[defineCount].Definition = "";      // [0x18000c0f3] unk_1800b3b83 (empty string)
         ++defineCount;
     }
+#if defined(_M_X64)
+    // MikuDanceStudio extension: derived vertex inputs of the native DX11 /
+    // DX12 renderers.  Undefined elsewhere, so effects can test with #ifdef.
+    if (mikudancestudio::d3d9rhi::GetRhiDevice(device) != nullptr) {
+        static const char* const kInputs[][2] = {{"_EDGESCALE", "PSIZE14"},
+                                                 {"_SMOOTHNORMAL", "NORMAL1"},
+                                                 {"_PREVPOSITION", "POSITION1"}};
+        for (const auto& input : kInputs) {
+            defines[defineCount].Name = input[0];
+            defines[defineCount].Definition = input[1];
+            ++defineCount;
+        }
+    }
+#endif
 
     // [big-C 11258-11327] CWD switch around the load (relative resources).
     ScopedChdir chdirScope(pathAnsi);
@@ -359,12 +499,22 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
     }
 
     ID3DXBuffer* errors = nullptr;
+    std::string sm6Errors; // MikuDanceStudio extension (see below)
 #if defined(_M_X64)
     // Original x64: CP_ACP conversion (sub_180006610), then the W import
     // from d3dx9_43 at 0x18000C16A. The x86 loader does not convert the path.
     const std::wstring pathWide = MmeAnsiToWide(pathAnsi.c_str());
-    HRESULT hr = D3DXCreateEffectFromFileW(device, pathWide.c_str(), defines, nullptr, loadFlags,
-                                           g_effectPool, &entry->effect, &errors);
+    HRESULT hr;
+    if (mikudancestudio::effect::IsShaderModel6EffectFile(pathWide.c_str())) {
+        mikudancestudio::effect::SetEffectMessageSink(&MmeNativeEffectMessage);
+        // MikuDanceStudio extension: D3DX cannot compile Shader Model 6.  SM6
+        // effects get an ID3DXEffect backed by FxEffect (DXC, native DX12).
+        hr = mikudancestudio::effect::CreateShaderModel6Effect(device, pathWide.c_str(), defines,
+                                                               &entry->effect, &sm6Errors, g_effectPool);
+    } else {
+        hr = D3DXCreateEffectFromFileW(device, pathWide.c_str(), defines, nullptr, loadFlags,
+                                       g_effectPool, &entry->effect, &errors);
+    }
 #else
     // Original x86 0.37: d3dx9_32 A import at 0x1000CD10. Its W compiler
     // path mixes UTF-8 filenames with ANSI file opens under legacy ACPs.
@@ -377,7 +527,9 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
     // !GetBufferSize() branch at 0x18000c1be). On success the buffer is
     // released unread (0x18000c3d3).
     if (FAILED(hr)) {
-        if (errors != nullptr && errors->GetBufferSize() != 0) {
+        if (!sm6Errors.empty()) {
+            entry->errorText += sm6Errors; // SM6 compiler / runtime messages
+        } else if (errors != nullptr && errors->GetBufferSize() != 0) {
             // [0x18000c1cd] compiler error text only, appended verbatim.
             const char* text = static_cast<const char*>(errors->GetBufferPointer());
             if (text != nullptr) {
@@ -404,6 +556,37 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
         errors->Release();
         errors = nullptr;
     }
+#if defined(_M_X64)
+    // GPU timing window (DX11/DX12): name the D3D9 shaders of every pass
+    // "file.fx  Technique/Pass" so the timing sections show the effect pass.
+    if (entry->effect != nullptr) {
+        const std::string::size_type slash = pathAnsi.find_last_of("\\/");
+        const std::string fileName = slash == std::string::npos ? pathAnsi : pathAnsi.substr(slash + 1);
+        MmeEffectFileNames()[entry->effect] = fileName;
+        D3DXEFFECT_DESC effectDesc = {};
+        if (SUCCEEDED(entry->effect->GetDesc(&effectDesc))) {
+            for (UINT t = 0; t < effectDesc.Techniques; ++t) {
+                D3DXHANDLE technique = entry->effect->GetTechnique(t);
+                D3DXTECHNIQUE_DESC techniqueDesc = {};
+                if (technique == nullptr || FAILED(entry->effect->GetTechniqueDesc(technique, &techniqueDesc)))
+                    continue;
+                for (UINT p = 0; p < techniqueDesc.Passes; ++p) {
+                    D3DXHANDLE pass = entry->effect->GetPass(technique, p);
+                    D3DXPASS_DESC passDesc = {};
+                    if (pass == nullptr || FAILED(entry->effect->GetPassDesc(pass, &passDesc)))
+                        continue;
+                    const std::string label = fileName + "  " +
+                                              (techniqueDesc.Name != nullptr ? techniqueDesc.Name : "?") + "/" +
+                                              (passDesc.Name != nullptr ? passDesc.Name : "?");
+                    if (passDesc.pVertexShaderFunction != nullptr)
+                        mikudancestudio::d3d9rhi::RegisterShaderLabel(device, passDesc.pVertexShaderFunction, label.c_str());
+                    if (passDesc.pPixelShaderFunction != nullptr)
+                        mikudancestudio::d3d9rhi::RegisterShaderLabel(device, passDesc.pPixelShaderFunction, label.c_str());
+                }
+            }
+        }
+    }
+#endif
 
     // [0x18000c417-0x18000c432] SAS parse right after the compile succeeds,
     // exactly like FUN_18000BC90's load chain: the original calls

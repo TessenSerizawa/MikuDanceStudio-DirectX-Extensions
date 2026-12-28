@@ -6,3 +6,4 @@ include/mikudancestudio/*.hpp text eol=lf
 src/**/*.cpp text eol=lf
 src/**/*.hpp text eol=lf
 src/**/*.inc text eol=lf
+*.sh text eol=lf

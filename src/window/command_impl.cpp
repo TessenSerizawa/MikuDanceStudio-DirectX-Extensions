@@ -33,6 +33,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -176,7 +177,7 @@ void CmdLoadPose(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load pose data" : kTitleLoadPoseJp;
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!OpenFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) { // Store directory only when 0x12D is checked
@@ -242,7 +243,7 @@ void CmdSavePose(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"save pose data" : kTitleSavePoseJp;
-    if (!GetSaveFileNameW(&ofn)) {
+    if (!SaveFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {
@@ -311,7 +312,7 @@ void CmdOpenScene(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"open file data" : kTitleOpenFileJp;
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!OpenFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {
@@ -359,7 +360,7 @@ void CmdOpenWave(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"open WAVE File" : kTitleOpenWaveJp;
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!OpenFileNameLong(&ofn)) {
         return;
     }
     wcscpy_s(app->WavePath(), kDialogPathLen, path); // 0x46BA13 -> app+0xD8
@@ -401,7 +402,7 @@ void CmdSaveScene(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"save file" : kTitleSaveFileJp;
-    if (!GetSaveFileNameW(&ofn)) {
+    if (!SaveFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {
@@ -438,7 +439,7 @@ void CmdLoadMotion(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load motion data" : kTitleLoadMotionJp;
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!OpenFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {
@@ -528,7 +529,7 @@ void CmdSaveMotion(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"save motion data" : kTitleSaveMotionJp;
-    if (!GetSaveFileNameW(&ofn)) {
+    if (!SaveFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {
@@ -567,7 +568,7 @@ void CmdLoadAvi(MMDApp* app) {
     ofn.nMaxFileTitle = kDialogPathLen;
     ofn.lpstrFileTitle = fileTitle;
     ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load AVI file" : kTitleLoadAviJp;
-    if (!GetOpenFileNameW(&ofn)) {
+    if (!OpenFileNameLong(&ofn)) {
         return;
     }
     if (RememberFileDialogDirs(app)) {

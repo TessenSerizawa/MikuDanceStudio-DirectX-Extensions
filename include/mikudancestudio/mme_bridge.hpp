@@ -17,6 +17,7 @@ namespace mikudancestudio {
 class MMDApp;
 namespace mdl {
 struct AccessoryRecord;
+struct ModelRecord;
 }
 
 namespace mme {
@@ -64,6 +65,12 @@ HRESULT DrawAccessorySubset(MMDApp* app, mdl::AccessoryRecord* accessory, unsign
 // Notify successful .pmm project load/save points (EMM automatic loading/saving).
 void NotifyPmmLoaded(MMDApp* app);
 void NotifyPmmSaved(MMDApp* app);
+// A copy of the project was written to `path` (auto save): its .emm goes beside it.
+void NotifyPmmCopied(const wchar_t* path);
+
+// Assigns an effect (.fx / .fxsub) or a mapping (.emd) to a loaded model, as the
+// effect assignment dialog does; takes effect with the next frame.
+void AssignEffectFile(mdl::ModelRecord* model, const wchar_t* path);
 
 // Register textures by path after successful model/accessory/toon creation (for GetToonTexture queries).
 void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture);

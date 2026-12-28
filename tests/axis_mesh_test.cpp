@@ -1,4 +1,5 @@
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include <d3dx9.h>
@@ -26,7 +27,7 @@ int main() {
     using namespace mikudancestudio;
     Window window;
     Com<IDirect3D9> d3d;
-    d3d.p = Direct3DCreate9(D3D_SDK_VERSION);
+    d3d.p = mikudancestudio::CreateDirect3D9ForTest();
     if (!window.handle || !d3d.p) return 77;
     D3DPRESENT_PARAMETERS pp{};
     pp.BackBufferWidth = pp.BackBufferHeight = 64;

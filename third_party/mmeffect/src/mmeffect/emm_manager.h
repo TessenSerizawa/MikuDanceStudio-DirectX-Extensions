@@ -456,6 +456,15 @@ bool MmeAnyEffectBindingForPath(const std::string& path);
 // row. Returns the narrow effect path ("" when none applies). Loads nothing.
 std::string MmeFindEffectFileForModel(ModelData* model);
 
+// MME spec: "<dir><base>.emd" beside the model / accessory file (same name as
+// the .pmx / .pmd / .x) is loaded automatically when the object is loaded,
+// before the same-name .fx discovery. Returns "" when there is none.
+std::string MmeFindEmdFileForModel(ModelData* model);
+// Applies that .emd to the object (MmeEmdLoad with the object as the only
+// target: whole + subset effects, show flags). False when there is no .emd
+// or it could not be parsed (the caller then falls back to the .fx rules).
+bool MmeAutoLoadEmdForModel(ModelData* model);
+
 // [FUN_180057290] PMM-save hook (the SavedPMMFile seam): when EMMAutoSave is
 // enabled and the PMM path is valid (not "(invalid)"), build
 // "<dir>\<name>.emm" and save it SILENTLY - the original passes the prebuilt

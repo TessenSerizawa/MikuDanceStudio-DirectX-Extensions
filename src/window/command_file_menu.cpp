@@ -122,6 +122,8 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/long_path.hpp"
+#include "mikudancestudio/media_export.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -591,8 +593,17 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             EnableWindow(GetDlgItem(hDlg, panel::kAvi3dVisionCheckbox), FALSE);
             EnableWindow(GetDlgItem(hDlg, panel::kAviLeftHalfCheckbox), FALSE);
         }
-        app->AviCodecSelection() = FillCodecCombo(
-            app->Recorder(), GetDlgItem(hDlg, panel::kAviCodecCombo), app->EnglishUI());
+        if (!UsesExportSink()) {
+            app->AviCodecSelection() = FillCodecCombo(
+                app->Recorder(), GetDlgItem(hDlg, panel::kAviCodecCombo), app->EnglishUI());
+        } else {
+            // These formats (and AVI on Wine) do not use the installed AVI codecs.
+            EnableWindow(GetDlgItem(hDlg, panel::kAviCodecCombo), FALSE);
+            if (IsImageSequence(CurrentExportKind())) {
+                SendMessageA(GetDlgItem(hDlg, panel::kAviWaveCheckbox), BM_SETCHECK, 0, 0);
+                EnableWindow(GetDlgItem(hDlg, panel::kAviWaveCheckbox), FALSE);
+            }
+        }
         EnableWindow(GetDlgItem(hDlg, panel::kAviSettingsButton), FALSE);
     } else if (msg == WM_COMMAND) {
         if (LOWORD(wParam) == IDOK) { // IDOK
@@ -1175,7 +1186,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.lpstrFileTitle = fileTitle;
         ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load vsq data"                      // 0x52FBF0
                                                : L"vsq\x30C7\x30FC\x30BF\x8AAD\x8FBC"; // 0x52FBDC
-        if (GetOpenFileNameW(&ofn)) {
+        if (OpenFileNameLong(&ofn)) {
             LoadVsqFile(app, path); // 0x435FE0 VSQ load
             app->SceneModified() = 1;
         }
@@ -1199,8 +1210,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = MainHwnd(app);
-        ofn.lpstrFilter = L"AVI files(*.avi)\0*.avi\0"
-                          L"All Files(*.*)\0*.*\0";
+        // MikuDanceStudio extension: MP4 and image sequences (media_export.hpp).
+        ofn.lpstrFilter = ExportFilter(app->EnglishUI() != 0);
         ofn.lpstrFile = path;
         if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
             ofn.lpstrInitialDir = app->DirUser(); // 0xA1540
@@ -1210,19 +1221,34 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.nFilterIndex = 1;
         ofn.nMaxFile = 0x100;
         ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
-        ofn.lpstrDefExt = L"avi";
+        ofn.lpstrDefExt = L"avi"; // the dialog takes the chosen filter's extension
         wchar_t fileTitle[0x100];
         ofn.nMaxFileTitle = 0x100;
         ofn.lpstrFileTitle = fileTitle;
         ofn.lpstrTitle = app->EnglishUI() != 0 ? L"output AVI file"  // 0x52F700
                                                : L"AVI\x51FA\x529B"; // 0x52F6F4 "AVI output"
-        if (!GetSaveFileNameW(&ofn)) {
+        if (!SaveFileNameLong(&ofn)) {
             break;
         }
         if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
             wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, path);
             CopyDirPathW(app->DirUser(), dir); // 0x42AE20
         }
+        const ExportKind exportKind = ExportKindFor(ofn.nFilterIndex, path);
+        const std::wstring exportPath = ExportPathFor(exportKind, path);
+        if (exportPath.size() > 255)
+            break;
+        wcscpy_s(path, 0x100, exportPath.c_str());
+        if (IsImageSequence(exportKind) &&
+            GetFileAttributesW(SequenceFileName(path, 0).c_str()) != INVALID_FILE_ATTRIBUTES &&
+            MessageBoxW(MainHwnd(app),
+                        app->EnglishUI() != 0
+                            ? L"Images with this name already exist. Overwrite them?"
+                            : L"\x540C\x3058\x540D\x524D\x306E\x9023\x756A\x753B\x50CF\x304C\x3042\x308A\x307E\x3059\x3002"
+                              L"\x4E0A\x66F8\x304D\x3057\x307E\x3059\x304B\xFF1F",
+                        L"MikuDanceStudio", MB_OKCANCEL | MB_ICONQUESTION) != IDOK)
+            break;
+        SetExportKind(exportKind);
         CopyPathW(app->AviOutputPath(), path); // 0x42AE40
         app->state.enterKeyState = 1;
         const std::intptr_t r = DialogBoxParamA(
@@ -1799,7 +1825,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load picture data"        // 0x530140
                                                : L"\x80CC\x666F\x753B\x50CF" // background image
                                                  L"\x30C7\x30FC\x30BF\x8AAD\x8FBC"; // load data
-        if (!GetOpenFileNameW(&ofn)) {
+        if (!OpenFileNameLong(&ofn)) {
             break;
         }
         if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {

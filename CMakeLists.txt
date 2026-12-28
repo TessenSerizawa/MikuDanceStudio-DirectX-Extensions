@@ -45,7 +45,28 @@ endif()
 # ---------------------------------------------------------------------------
 # Dependencies (provisioned by Conan; see conanfile.py / recipes/)
 # ---------------------------------------------------------------------------
-find_package(BULLET275 REQUIRED)
+# MMD's own Bullet rounds in a different order than the unmodified sources do;
+# long hair ends up degrees away after some hundred frames.  ON reproduces MMD
+# x64 (recipes/bullet275/mmd-parity), OFF uses the Conan package.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    option(MIKUDANCESTUDIO_MMD_PHYSICS "Physics with the arithmetic of MMD v9.32 x64" ON)
+else()
+    set(MIKUDANCESTUDIO_MMD_PHYSICS OFF)
+endif()
+# The physics results depend on sinf / cosf of the C runtime.  Linked statically
+# they are Microsoft's everywhere; Wine's own ucrtbase.dll rounds differently.
+# Only without the Conan Bullet package, which is built for the DLL runtime.
+if(MSVC AND MIKUDANCESTUDIO_MMD_PHYSICS)
+    option(MIKUDANCESTUDIO_STATIC_CRT "Link the Microsoft C runtime statically" ON)
+    if(MIKUDANCESTUDIO_STATIC_CRT)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+endif()
+if(MIKUDANCESTUDIO_MMD_PHYSICS)
+    include(cmake/MmdBullet.cmake)
+else()
+    find_package(BULLET275 REQUIRED)
+endif()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     add_subdirectory(src/math/mmd_compat)
 endif()
@@ -90,6 +111,8 @@ add_library(mikudancestudio_core STATIC
     src/physics/scene_create.cpp
     src/physics/scene_dispose.cpp
     src/render/d3d_init.cpp
+    src/render/render_backend.cpp
+    src/render/pretess_settings.cpp
     src/render/render_states.cpp
     src/render/stereo_nvapi.cpp
     src/render/frame_scene.cpp
@@ -108,6 +131,7 @@ add_library(mikudancestudio_core STATIC
     src/model/pose_trace.cpp
     src/model/path_resolve.cpp
     src/model/pmd_load.cpp
+    src/model/model_validate.cpp
     src/model/bone_transform.cpp
     src/model/model_keyframe_advance.cpp
     src/model/model_keyframe_edit.cpp
@@ -134,6 +158,11 @@ add_library(mikudancestudio_core STATIC
     src/window/dialog_procs.cpp
     src/window/frame_range_apply.cpp
     src/io/pmm_save.cpp
+    src/app/auto_save.cpp
+    src/app/media_export.cpp
+    src/app/media_export_portable.cpp
+    src/app/media_export_util.cpp
+    src/window/long_path.cpp
     src/io/pmd_save.cpp
     src/io/io_device_helpers.cpp
     src/io/vpd_file.cpp
@@ -214,6 +243,9 @@ target_link_libraries(mikudancestudio_core PUBLIC
     vfw32       # DrawDibDraw (0x4168D0) + AVIFile*/AVIStream* (0x433250 background AVI)
     avifil32    # AVIFile/AVIStream background playback (0x4168D0)
     ole32       # CoInitialize/CoUninitialize (0x467313 / 0x4096C0)
+    mfuuid      # Media Foundation GUIDs (MP4 output; the DLLs are loaded at run time)
+    windowscodecs # PNG sequence output
+    comdlg32    # file dialogs (long_path.cpp)
     strmiids    # DirectShow IIDs/CLSIDs (recording graph 0x408F20..0x409A80)
     uuid        # IID_IPropertyBag / IID_IAMVfwCompressDialogs etc.
 )
@@ -225,6 +257,85 @@ endif()
 if(TARGET mikudancestudio_math)
     target_link_libraries(mikudancestudio_core PRIVATE mikudancestudio_math)
 endif()
+
+# ---------------------------------------------------------------------------
+# RHI: DX11 / DX12 render hardware interface the D3D9 renderer is ported onto
+# (docs/DX11_DX12_PORTING.md).  D3D12 and d3dcompiler_47 are loaded at
+# runtime so the EXE keeps starting on systems without them.
+# ---------------------------------------------------------------------------
+add_library(mikudancestudio_rhi STATIC
+    src/rhi/rhi_common.cpp
+    src/rhi/rhi_d3d11.cpp
+    src/rhi/rhi_d3d12.cpp
+    src/rhi/rhi_shader_compiler.cpp
+)
+target_include_directories(mikudancestudio_rhi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(mikudancestudio_rhi PUBLIC d3d11 dxgi user32 dxguid)
+target_link_libraries(mikudancestudio_core PUBLIC mikudancestudio_rhi)
+
+# Effect runtime (.fx front end + ID3DXEffect replacement): MME SM2-SM5
+# effects through FXC, SM6.x effects through DXC (DX12 only).
+add_library(mikudancestudio_effect STATIC
+    src/effect/fx_parser.cpp
+    src/effect/fx_states.cpp
+    src/effect/fx_effect.cpp
+)
+target_link_libraries(mikudancestudio_effect PUBLIC mikudancestudio_rhi)
+target_link_libraries(mikudancestudio_core PUBLIC mikudancestudio_effect)
+
+# D3D9 emulated on the RHI: --renderer=dx11 / dx12 run the unchanged D3D9
+# renderer, D3DX and MMEffect natively on DX11 / DX12.  Also hosts the
+# ID3DXEffect adapter that lets MMEffect load SM6 effects through FxEffect.
+add_library(mikudancestudio_d3d9rhi STATIC
+    src/d3d9rhi/sm3_translator.cpp
+    src/d3d9rhi/ffp.cpp
+    src/d3d9rhi/d3d9rhi_format.cpp
+    src/d3d9rhi/d3d9rhi_resources.cpp
+    src/d3d9rhi/d3d9rhi_device.cpp
+    src/d3d9rhi/pretess.cpp
+    src/d3d9rhi/d3d9rhi_d3d.cpp
+    src/effect/fx_d3dx_effect.cpp
+)
+target_include_directories(mikudancestudio_d3d9rhi
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include) # d3dx9.h declarations
+target_link_libraries(mikudancestudio_d3d9rhi PUBLIC mikudancestudio_effect d3d9 gdi32 user32)
+target_link_libraries(mikudancestudio_core PUBLIC mikudancestudio_d3d9rhi)
+
+# SM6 effects need dxcompiler.dll + dxil.dll next to the EXE.  They are taken
+# from MIKUDANCESTUDIO_DXC_DIR (e.g. the bin/x64 folder of a DirectX Shader
+# Compiler release - preferred for redistribution) or, when unset, from the
+# Windows SDK used for the build.
+set(MIKUDANCESTUDIO_DXC_DIR "" CACHE PATH
+    "Folder containing dxcompiler.dll and dxil.dll (SM6 effects); empty = Windows SDK")
+if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(_mds_dxc_arch x64)
+else()
+    set(_mds_dxc_arch x86)
+endif()
+set(_mds_dxc_hints "${MIKUDANCESTUDIO_DXC_DIR}")
+set(_mds_pf86 "ProgramFiles(x86)")
+if (CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+    list(APPEND _mds_dxc_hints
+        "$ENV{${_mds_pf86}}/Windows Kits/10/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/${_mds_dxc_arch}")
+endif()
+find_file(MIKUDANCESTUDIO_DXCOMPILER_DLL dxcompiler.dll PATHS ${_mds_dxc_hints} NO_DEFAULT_PATH)
+find_file(MIKUDANCESTUDIO_DXIL_DLL dxil.dll PATHS ${_mds_dxc_hints} NO_DEFAULT_PATH)
+if (MIKUDANCESTUDIO_DXCOMPILER_DLL AND MIKUDANCESTUDIO_DXIL_DLL)
+    message(STATUS "SM6 effects: ${MIKUDANCESTUDIO_DXCOMPILER_DLL}")
+else()
+    message(STATUS "SM6 effects: dxcompiler.dll/dxil.dll not found - set MIKUDANCESTUDIO_DXC_DIR "
+                   "(SM6 effects will report that DXC is missing at runtime)")
+endif()
+function(mikudancestudio_copy_dxc target)
+    if (MIKUDANCESTUDIO_DXCOMPILER_DLL AND MIKUDANCESTUDIO_DXIL_DLL)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${MIKUDANCESTUDIO_DXCOMPILER_DLL}" "${MIKUDANCESTUDIO_DXIL_DLL}"
+                    "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
+endfunction()
 
 # ---------------------------------------------------------------------------
 # Porting-era diagnostics.  The MIKUDANCESTUDIO_* environment probes
@@ -266,6 +377,8 @@ target_link_libraries(MikuDanceStudio PRIVATE
     dsound     # original timeline/audio subsystem initialization (0x4C2470)
     user32
 )
+
+mikudancestudio_copy_dxc(MikuDanceStudio)
 
 # gen_resources.res re-embeds the original .rsrc byte-exact; link.exe accepts
 # .res directly as an input file (CMake itself would classify it as <None>).
@@ -355,6 +468,7 @@ target_link_libraries(MMEffect PRIVATE
     shlwapi
     advapi32
 )
+target_link_libraries(MMEffect PRIVATE mikudancestudio_d3d9rhi) # SM6 effects (FxEffect)
 target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
 
 # Resource IDs are distinct from the host. Icon child IDs are explicit too.
@@ -575,6 +689,65 @@ if(BUILD_TESTING)
     add_test(NAME d3d_device_creation COMMAND d3d_device_creation_test)
     set_tests_properties(d3d_device_creation PROPERTIES TIMEOUT 30)
 
+    # DX9 / DX11 / DX12 backend selection (docs/DX11_DX12_PORTING.md).
+    add_executable(render_backend_test tests/render_backend_test.cpp src/render/render_backend.cpp)
+    target_include_directories(render_backend_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(render_backend_test PRIVATE mikudancestudio_d3d9rhi d3d9 user32)
+    add_test(NAME render_backend COMMAND render_backend_test)
+    set_tests_properties(render_backend PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+    add_executable(tangent_space_test tests/tangent_space_test.cpp)
+    add_test(NAME tangent_space COMMAND tangent_space_test)
+
+    add_executable(model_validate_test tests/model_validate_test.cpp src/model/model_validate.cpp)
+    target_include_directories(model_validate_test PRIVATE include)
+    add_test(NAME model_validate COMMAND model_validate_test)
+
+    add_executable(rhi_smoke_test tests/rhi_smoke_test.cpp)
+    target_link_libraries(rhi_smoke_test PRIVATE mikudancestudio_rhi)
+    add_test(NAME rhi_smoke COMMAND rhi_smoke_test)
+    set_tests_properties(rhi_smoke PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+    # Effect front end (pure C++) and the effect runtime on the GPU
+    # (MME SM3 effect on DX11/DX12, SM6.0 effect on DX12 through DXC).
+    # Pure helpers of the MP4 / image-sequence output.
+    add_executable(media_export_test tests/media_export_test.cpp src/app/media_export_util.cpp)
+    target_include_directories(media_export_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    add_test(NAME media_export COMMAND media_export_test)
+    # Writes short MP4 / PNG / EXR files and reads them back.
+    add_executable(long_path_test tests/long_path_test.cpp)
+    target_link_libraries(long_path_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME long_path COMMAND long_path_test)
+    add_executable(media_export_file_test tests/media_export_file_test.cpp)
+    target_link_libraries(media_export_file_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME media_export_file COMMAND media_export_file_test)
+    set_tests_properties(media_export_file PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+    add_executable(fx_parser_test tests/fx_parser_test.cpp)
+    target_link_libraries(fx_parser_test PRIVATE mikudancestudio_effect)
+    add_test(NAME fx_parser COMMAND fx_parser_test)
+    add_executable(fx_states_test tests/fx_states_test.cpp)
+    target_link_libraries(fx_states_test PRIVATE mikudancestudio_effect)
+    add_test(NAME fx_states COMMAND fx_states_test)
+    add_executable(fx_effect_gpu_test tests/fx_effect_gpu_test.cpp)
+    target_link_libraries(fx_effect_gpu_test PRIVATE mikudancestudio_effect)
+    mikudancestudio_copy_dxc(fx_effect_gpu_test)
+    add_test(NAME fx_effect_gpu COMMAND fx_effect_gpu_test)
+    set_tests_properties(fx_effect_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+    # D3D9 emulation: bytecode translation and FFP generation (pure C++),
+    # and D3D9 draws on DX11 / DX12 read back through GetRenderTargetData.
+    add_executable(sm3_translator_test tests/sm3_translator_test.cpp src/d3d9rhi/sm3_translator.cpp)
+    add_test(NAME sm3_translator COMMAND sm3_translator_test)
+    add_executable(ffp_test tests/ffp_test.cpp src/d3d9rhi/ffp.cpp src/d3d9rhi/sm3_translator.cpp)
+    add_test(NAME ffp COMMAND ffp_test)
+    add_executable(d3d9rhi_gpu_test tests/d3d9rhi_gpu_test.cpp)
+    target_link_libraries(d3d9rhi_gpu_test PRIVATE mikudancestudio_d3d9rhi)
+    target_include_directories(d3d9rhi_gpu_test
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include) # d3dx9.h
+    add_test(NAME d3d9rhi_gpu COMMAND d3d9rhi_gpu_test)
+    set_tests_properties(d3d9rhi_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
@@ -604,6 +777,17 @@ if(BUILD_TESTING)
     target_compile_definitions(scene_render_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME scene_render_gpu COMMAND scene_render_gpu_test)
     set_tests_properties(scene_render_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+    # DX11 / DX12 against DX9 (which matches the original, see native_scene_*).
+    # The images are in <build>/backend-compare/index.html.
+    add_executable(image_compare_test tests/image_compare_test.cpp)
+    add_test(NAME image_compare COMMAND image_compare_test)
+    add_executable(backend_compare_gpu_test tests/backend_compare_gpu_test.cpp)
+    target_include_directories(backend_compare_gpu_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(backend_compare_gpu_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    target_compile_definitions(backend_compare_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME backend_compare_gpu COMMAND backend_compare_gpu_test
+        --output ${CMAKE_CURRENT_BINARY_DIR}/backend-compare)
+    set_tests_properties(backend_compare_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 RUN_SERIAL TRUE)
     add_executable(scene_effect_gpu_test tests/scene_effect_gpu_test.cpp)
     target_include_directories(scene_effect_gpu_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(scene_effect_gpu_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
@@ -625,6 +809,12 @@ if(BUILD_TESTING)
     target_include_directories(model_file_io_test PRIVATE src/io)
     target_link_libraries(model_file_io_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME model_file_io COMMAND model_file_io_test)
+    if(MSVC)
+        # The test replaces SeekModelFrame with a probe; the library object that also
+        # defines it is pulled in for other seek helpers (LNK2005), so let the test's
+        # definition win.
+        target_link_options(model_file_io_test PRIVATE /FORCE:MULTIPLE)
+    endif()
     add_executable(scene_edit_dialog_test tests/scene_edit_dialog_test.cpp)
     target_link_libraries(scene_edit_dialog_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(scene_edit_dialog_test MikuDanceStudio)
@@ -648,7 +838,7 @@ if(BUILD_TESTING)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_test(NAME physics_trajectory_d3dx_amd COMMAND physics_trajectory_test --d3dx-dispatch amd --reference-prefix 0)
         set_tests_properties(physics_trajectory_d3dx_amd PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
-        if(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY)
+        if(MIKUDANCESTUDIO_MMD_PHYSICS OR MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY)
             add_test(NAME bullet_kernel_parity COMMAND physics_trajectory_test --kernels 1)
             set_tests_properties(bullet_kernel_parity PROPERTIES TIMEOUT 30 LABELS strict_physics_parity)
             add_test(NAME physics_trajectory_reference_digest COMMAND physics_trajectory_test --reference-prefix 1)

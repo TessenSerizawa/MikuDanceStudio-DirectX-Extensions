@@ -335,6 +335,8 @@ void ResetAppState(MMDApp*);           // VA 0x0044E540
 // read from app storage (+0xD0 WAV, +0x9E1EC AVI, +0x9E448 picture).
 void LoadWaveFile(MMDApp* app);  // VA 0x00418500 (real)
 void SaveSceneFile(MMDApp* app); // VA 0x0041B080 (src/io/pmm_save.cpp)
+bool WriteSceneCopy(MMDApp* app, const wchar_t* path); // auto save (extension)
+void SetSceneTitle(MMDApp* app);                       // auto save (extension)
 void PathToProjectDir(wchar_t* destination, const wchar_t* source); // VA 0x00408870
 void LoadSceneV2(MMDApp* app, int fd);                   // VA 0x00450000 (v2 loader body,
                                                          //  phase 1)

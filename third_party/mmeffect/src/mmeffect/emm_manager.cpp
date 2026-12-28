@@ -17,6 +17,7 @@
 #include "effect_engine.h"
 #include "material_bind.h"   // eager binding build / drop
 #include "mme_context.h"
+#include "mme_dlg.h"
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_util.h"
@@ -1383,6 +1384,9 @@ bool MmeEmmLoad(const char* path)
     for (ModelData* model : ctx->models) {
         if (model == nullptr) continue;
         const auto it = basePaths.find(model);
+        // An object the EMM does not list keeps its same-name .emd mapping
+        // (loaded with the object), like the same-name .fx discovery below.
+        if (it == basePaths.end() && MmeAutoLoadEmdForModel(model)) continue;
         // Native 2DF80 invalidates assignment records; 2CA80 then fills an
         // absent path via 2ACE0 (same-name .fx, embedded name, EMM default).
         // This is essential for scene carriers: 30590 deliberately omits
@@ -1894,6 +1898,39 @@ bool MmeAnyEffectBindingForPath(const std::string& path)
         }
     }
     return false;
+}
+
+std::string MmeFindEmdFileForModel(ModelData* model)
+{
+    if (model == nullptr || model->filename() == nullptr) {
+        return std::string();
+    }
+    char drive[3] = { 0 };
+    char dir[0x100] = { 0 };
+    char base[0x100] = { 0 };
+    if (_splitpath_s(model->filename(), drive, sizeof(drive), dir, sizeof(dir),
+                     base, sizeof(base), nullptr, 0) != 0) {
+        return std::string();
+    }
+    char candidate[0x104];
+    if (_makepath_s(candidate, sizeof(candidate), drive, dir, base, ".emd") == 0 &&
+        _access_s(candidate, 4) == 0) {
+        return std::string(candidate);
+    }
+    return std::string();
+}
+
+bool MmeAutoLoadEmdForModel(ModelData* model)
+{
+    const std::string emdPath = MmeFindEmdFileForModel(model);
+    if (emdPath.empty()) {
+        return false;
+    }
+    MmeLogWrite(("AutoLoading: " + emdPath + "\n\n").c_str(), 0);
+    std::vector<ModelData*> targets(1, model);
+    const bool ok = MmeEmdLoad(emdPath.c_str(), targets);
+    MmeDlgRefreshAssignments(); // an open assignment dialog shows the new rows at once
+    return ok;
 }
 
 std::string MmeFindEffectFileForModel(ModelData* model)

@@ -1,4 +1,5 @@
 #include "mikudancestudio/globals.hpp"
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -53,7 +54,7 @@ bool Good(HRESULT hr, const char* call) {
 int main() {
     Window window;
     Com<IDirect3D9> d3d;
-    d3d.p = Direct3DCreate9(D3D_SDK_VERSION);
+    d3d.p = mikudancestudio::CreateDirect3D9ForTest();
     if (!window.hwnd || !d3d.p)
         return 77;
     D3DPRESENT_PARAMETERS pp{};

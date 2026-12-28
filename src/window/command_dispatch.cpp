@@ -43,6 +43,9 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/pretess_settings.hpp"
+#include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/auto_save.hpp"
 #include "morph_slider.hpp"
 
 namespace mikudancestudio {
@@ -555,6 +558,15 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         // everything else funnels into the per-family TUs by id range (each
         // family switches on its own cases; unlisted ids and the original
         // default region 303..399 are no-ops, matching def_47E903).
+        // Menu items only (lParam == 0): window controls share the WM_COMMAND id space.
+        if (ctrl == nullptr && id == kSettingsTessellation) {
+            ShowPreTessellationDialog(app, hwnd);
+            break;
+        }
+        if (ctrl == nullptr && HandleRenderBackendCommand(hwnd, id)) // File > renderer / GPU / render settings (304..395)
+            break;
+        if (ctrl == nullptr && HandleAutoSaveCommand(hwnd, id)) // File > auto save (360..365)
+            break;
         if (notification == 1 /*CBN_SELCHANGE*/ && DefaultSelChangeChain(app, hwnd, ctrl)) {
             break;
         }

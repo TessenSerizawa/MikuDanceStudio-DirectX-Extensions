@@ -217,6 +217,5 @@ inline const char kJpOpenCaption[] = "\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7\x
 
 // Main-window title format set after every successful load/save (v1 load
 // tail 0x45E2A4 / v2 load tail 0x4582C2 / save tail 0x41E747).
-inline const wchar_t kAppTitleFormat[] = L"MikuDanceStudio [%s]";
 
 } // namespace mikudancestudio::pmm_io

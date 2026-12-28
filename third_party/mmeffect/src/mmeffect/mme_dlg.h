@@ -27,4 +27,8 @@ void MmeDlgCommitAssignment();
 // dialog is open (driven from the frame tick).
 void MmeDlgRefreshIfModelCountChanged();
 
+// MikuDanceStudio extension: rebuild the list now when the dialog is open
+// (assignments changed outside it, e.g. a same-name .emd loaded with a model).
+void MmeDlgRefreshAssignments();
+
 } // namespace mme

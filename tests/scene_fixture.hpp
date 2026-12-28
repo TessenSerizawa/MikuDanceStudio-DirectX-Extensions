@@ -29,6 +29,8 @@ namespace {
 std::filesystem::path referenceDirectory;
 bool crossCheck = false;
 bool complexScene = false;
+// The Direct3D 9 the fixture draws with; backend_compare_gpu puts DX11 / DX12 here.
+IDirect3D9* (*createDirect3D9)() = [] { return Direct3DCreate9(D3D_SDK_VERSION); };
 int dialogs = 0;
 LRESULT CALLBACK CloseUnexpectedDialog(int code, WPARAM window, LPARAM data) {
     if (code == HCBT_ACTIVATE) {
@@ -572,7 +574,7 @@ struct Fixture {
         std::filesystem::create_directory(directory);
         window = CreateWindowW(L"STATIC", L"Scene roundtrip", WS_OVERLAPPED, 0, 0, 900, 900,
                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        d3d = Direct3DCreate9(D3D_SDK_VERSION);
+        d3d = createDirect3D9();
         if (!window || !d3d)
             return;
         D3DPRESENT_PARAMETERS pp{};
