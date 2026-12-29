@@ -149,10 +149,10 @@ constexpr std::uint32_t MaxStageTextures(ShaderStage stage) {
     return stage == ShaderStage::Vertex ? kMaxVertexTextures : kMaxPixelTextures;
 }
 constexpr std::uint32_t kMaxRenderTargets = 4;
-constexpr std::uint32_t kMaxVertexStreams = 10; // D3D9's 4 streams + zero + 5 derived
+constexpr std::uint32_t kMaxVertexStreams = 11; // D3D9's 4 streams + zero + 6 derived
 constexpr std::uint32_t kZeroVertexStream = 4;  // stride-0 zeros for inputs a layout lacks
 constexpr std::uint32_t kDerivedStream = 5;     // first of the derived vertex attributes
-constexpr std::uint32_t kDerivedStreamCount = 5;
+constexpr std::uint32_t kDerivedStreamCount = 6;
 
 // ---- fixed-function state, D3D9 meanings -----------------------------------
 enum class Blend : int {

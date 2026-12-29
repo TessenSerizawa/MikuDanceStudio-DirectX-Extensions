@@ -31,6 +31,7 @@
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
 #include "mikudancestudio/long_path.hpp"
+#include "mikudancestudio/plugin_host.hpp"
 #include "mme_host_api.h"
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
@@ -54,7 +55,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     // MikuDanceStudio extension: leading --renderer=dx9|dx11|dx12 options
     // are consumed here so the remainder is still the startup file path.
+    // --no-plugins may stand on either side of it.
+    ConsumePluginOptions(lpCmdLine);
     SelectRenderBackend(lpCmdLine);
+    ConsumePluginOptions(lpCmdLine);
 
     std::wstring longPath; // startup file with a path beyond the 255-character fields
     if (std::strlen(lpCmdLine) > 255) {
@@ -87,6 +91,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 0;
 
     OfferAutoSaveRecovery(app); // copies of a session that did not end normally
+    StartScenePlugins(app);     // plugins\*.dll
 
     MSG msg;
     std::uint64_t previousTick = timeGetTime();
@@ -144,6 +149,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 #endif
             FrameDriver(g_Block); // 0x46B090
             AutoSaveTick(g_Block);
+            PluginsTick(g_Block);
 #ifdef MIKUDANCESTUDIO_DIAG
             if (pumpStats != nullptr) {
                 statsPumpMs += timeGetTime() - pumpT0;
@@ -173,6 +179,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 
     if (g_Block != nullptr) {
         MMDApp* victim = g_Block;
+        StopPlugins(); // while the scene and the device still exist
         ShutdownCleanup(g_Block); // 0x462C40
         EndAutoSave();
         delete victim;

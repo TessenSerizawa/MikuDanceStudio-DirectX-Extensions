@@ -346,6 +346,168 @@ void RunMirroredTangents(IDirect3DDevice9* device, const char* name) {
         fx->Release();
 }
 
+// A skinned mesh (SetVertexFrames): TANGENT0 and TANGENT1 are computed once in
+// the rest pose and then turned with the vertices.
+class TurnedFrames final : public d3d9rhi::VertexFrames {
+public:
+    explicit TurnedFrames(std::vector<float> rest) : rest_(std::move(rest)) {}
+    bool Rest(float* out) const override {
+        ++reads;
+        std::copy(rest_.begin(), rest_.end(), out);
+        return alive;
+    }
+    bool BoneAxes(float* out) const override {
+        for (std::size_t i = 0; i < rest_.size() / 6; ++i) {
+            out[i * 3] = 3; // 45 degrees out of the surface
+            out[i * 3 + 1] = 0;
+            out[i * 3 + 2] = -3;
+        }
+        return true;
+    }
+    // +X becomes +Y, scaled as blended matrices do.
+    bool Rotate(const float* in, const std::uint32_t*, std::size_t count, float* out) const override {
+        for (std::size_t i = 0; i < count; ++i, in += 4, out += 4) {
+            out[0] = -in[1] * 0.5f;
+            out[1] = in[0] * 0.5f;
+            out[2] = in[2] * 0.5f;
+            out[3] = in[3];
+        }
+        return alive;
+    }
+    mutable int reads = 0;
+    bool alive = true;
+
+private:
+    std::vector<float> rest_;
+};
+
+const char kSkinnedEffect[] = R"(
+struct VSOut { float4 pos : SV_Position; float4 color : COLOR0; };
+VSOut Tangent(float3 pos : POSITION, float4 t : TANGENT0) {
+    VSOut o = { float4(pos, 1), float4(t.xy * 0.5 + 0.5, t.w * 0.5 + 0.5, 1) };
+    return o;
+}
+VSOut Bone(float3 pos : POSITION, float4 t : TANGENT1) {
+    VSOut o = { float4(pos, 1), float4(t.xy * 0.5 + 0.5, t.w, 1) };
+    return o;
+}
+float4 PS(VSOut i) : SV_Target { return i.color; }
+technique T { pass P { VertexShader = compile vs_5_0 Tangent(); PixelShader = compile ps_5_0 PS(); } }
+technique B { pass P { VertexShader = compile vs_5_0 Bone(); PixelShader = compile ps_5_0 PS(); } }
+)";
+
+void RunSkinnedTangents(IDirect3DDevice9* device, const char* name) {
+    struct MmdVertex {
+        float x, y, z, nx, ny, nz, u, v;
+    };
+    // The mirrored quads of RunMirroredTangents; the right half's UVs can move.
+    MmdVertex vertices[6] = {{-1, 1, 0.5f, 0, 0, -1, 0, 0},  {0, 1, 0.5f, 0, 0, -1, 1, 0},
+                             {1, 1, 0.5f, 0, 0, -1, 0, 0},   {-1, -1, 0.5f, 0, 0, -1, 0, 1},
+                             {0, -1, 0.5f, 0, 0, -1, 1, 1},  {1, -1, 0.5f, 0, 0, -1, 0, 1}};
+    const std::uint16_t indices[12] = {0, 1, 3, 3, 1, 4, 1, 2, 4, 4, 2, 5};
+    std::vector<float> rest;
+    for (const MmdVertex& v : vertices)
+        rest.insert(rest.end(), {v.x, v.y, v.z, v.nx, v.ny, v.nz});
+    const auto frames = std::make_shared<TurnedFrames>(rest);
+    wchar_t folder[MAX_PATH], path[MAX_PATH];
+    GetTempPathW(MAX_PATH, folder);
+    GetTempFileNameW(folder, L"mds", 0, path);
+    if (FILE* file = _wfopen(path, L"wb")) {
+        std::fwrite(kSkinnedEffect, 1, sizeof(kSkinnedEffect) - 1, file);
+        std::fclose(file);
+    }
+    ID3DXEffect* fx = nullptr;
+    std::string errors;
+    const HRESULT created = effect::CreateNativeEffect(device, path, nullptr, &fx, &errors);
+    Check(SUCCEEDED(created) && fx != nullptr, name, "skinned tangent effect: " + errors);
+    DeleteFileW(path);
+    IDirect3DVertexBuffer9* vb = nullptr;
+    IDirect3DIndexBuffer9* ib = nullptr;
+    device->CreateVertexBuffer(sizeof(vertices), D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &vb, nullptr);
+    device->CreateIndexBuffer(sizeof(indices), D3DUSAGE_WRITEONLY, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib, nullptr);
+    IDirect3DSurface9 *back = nullptr, *readback = nullptr;
+    device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back);
+    device->CreateOffscreenPlainSurface(64, 64, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &readback, nullptr);
+    if (fx != nullptr && vb != nullptr && ib != nullptr && back != nullptr && readback != nullptr) {
+        void* data = nullptr;
+        ib->Lock(0, 0, &data, 0);
+        std::memcpy(data, indices, sizeof(indices));
+        ib->Unlock();
+        const auto write = [&] {
+            vb->Lock(0, 0, &data, 0);
+            std::memcpy(data, vertices, sizeof(vertices));
+            vb->Unlock();
+        };
+        write();
+        Check(d3d9rhi::SetVertexFrames(device, vb, 6, frames), name, "SetVertexFrames");
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+        device->SetRenderState(D3DRS_ZENABLE, FALSE);
+        device->SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
+        device->SetStreamSource(0, vb, 0, sizeof(MmdVertex));
+        device->SetIndices(ib);
+        const auto expect = [&](const char* technique, int x, int r, int g, int b, const char* what) {
+            fx->SetTechnique(technique);
+            device->BeginScene();
+            device->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_XRGB(0, 0, 0), 1.0f, 0);
+            UINT passes = 0;
+            fx->Begin(&passes, 0);
+            fx->BeginPass(0);
+            device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 6, 0, 4);
+            fx->EndPass();
+            fx->End();
+            device->EndScene();
+            D3DLOCKED_RECT locked{};
+            if (FAILED(device->GetRenderTargetData(back, readback)) ||
+                FAILED(readback->LockRect(&locked, nullptr, D3DLOCK_READONLY)))
+                return;
+            const DWORD p = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(locked.pBits) +
+                                                           20 * locked.Pitch)[x];
+            readback->UnlockRect();
+            char text[160];
+            std::snprintf(text, sizeof(text), "%s at x=%d: 0x%08lX", what, x, static_cast<unsigned long>(p));
+            Check(Near((p >> 16) & 0xFF, r) && Near((p >> 8) & 0xFF, g) && Near(p & 0xFF, b), name, text);
+        };
+        for (int tessellated = 0; tessellated < 2; ++tessellated) {
+            if (tessellated != 0) {
+                const d3d9rhi::PreTessellationRange range{0, 12, 3};
+                Check(d3d9rhi::SetPreTessellation(device, ib, vb, nullptr, 6, &range, 1, true), name,
+                      "pre-tessellation of the skinned quads");
+            }
+            const char* what = tessellated ? "skinned, tessellated" : "skinned";
+            expect("T", 16, 128, 255, 255, what); // +U was +X and turned to +Y
+            expect("T", 48, 128, 0, 0, what);     // mirrored half: -Y, w = -1
+            expect("B", 16, 128, 255, 180, what); // w: sin 45 degrees
+            expect("B", 48, 128, 255, 180, what);
+            const int reads = frames->reads;
+            write(); // a new frame: nothing is computed again
+            expect("T", 16, 128, 255, 255, what);
+            expect("B", 16, 128, 255, 180, what);
+            Check(frames->reads == reads, name, "the rest pose is read once");
+            vertices[2].u = vertices[5].u = 2; // a UV morph unfolds the right half
+            write();
+            expect("T", 48, 128, 255, 255, "skinned, UVs turned over");
+            vertices[2].u = vertices[5].u = 0;
+            write();
+            expect("T", 48, 128, 0, 0, "skinned, UVs turned back");
+        }
+        frames->alive = false; // the model is gone: back to the vertices themselves
+        write();
+        expect("T", 16, 255, 128, 255, "without the model");
+        d3d9rhi::SetPreTessellation(device, ib, vb, nullptr, 6, nullptr, 0, true);
+        d3d9rhi::SetVertexFrames(device, vb, 0, nullptr);
+        write();
+        expect("T", 48, 0, 128, 0, "without skinning");
+        expect("B", 16, 128, 255, 255, "vertical axis of a mesh without bones");
+        device->SetStreamSource(0, nullptr, 0, 0);
+        device->SetIndices(nullptr);
+        device->SetRenderState(D3DRS_ZENABLE, TRUE);
+    }
+    for (IUnknown* object : {static_cast<IUnknown*>(readback), static_cast<IUnknown*>(back),
+                             static_cast<IUnknown*>(ib), static_cast<IUnknown*>(vb), static_cast<IUnknown*>(fx)})
+        if (object != nullptr)
+            object->Release();
+}
+
 void RunTangents(IDirect3DDevice9* device, const char* name, UINT factor) {
     struct MmdVertex {
         float x, y, z, nx, ny, nz, u, v;
@@ -1976,6 +2138,7 @@ bool Run(rhi::Backend backend, const char* name) {
     }
     RunPreTessellation(device, name);
     RunMirroredTangents(device, name);
+    RunSkinnedTangents(device, name);
     RunStageParameters(device, name);
     RunComputeHostSlots(device, name);
     RunSharedParameters(device, name);

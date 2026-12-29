@@ -27,6 +27,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
+#include "mikudancestudio/plugin_host.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
 
@@ -78,6 +79,7 @@ void PostDeviceReset(MMDApp* app) {
     IDirect3DDevice9* device = r->device;
     if (device == nullptr)
         return;
+    PluginsDeviceLost();
     RenderBackendBeforeReset(); // MikuDanceStudio extension: GPU timing queries
     device->Reset(&r->presentParameters); // 0x440F57
 
@@ -92,6 +94,7 @@ void PostDeviceReset(MMDApp* app) {
     mme::OnResetDevice(app);
 
     InitRenderStates(app); // 0x406E90
+    PluginsDeviceReset(device);
 
     const HWND hwnd = static_cast<HWND>(app->state.hwnd);
     const UINT menuState = GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_ANTIALIASING, 0); // 0x440F7C

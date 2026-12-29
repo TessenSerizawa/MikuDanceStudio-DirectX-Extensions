@@ -44,8 +44,8 @@ struct TangentSource {
 // with mirrored UVs) has to become several vertices, so Build() returns a new
 // index list: the original vertices keep their numbers and the copies follow.
 // Which vertices split depends only on the connectivity and UVs, so it is done
-// once; Compute() then follows the skinned positions and normals.  UV morphs
-// can turn triangles over, which UvsMatch() reports: the mesh is then rebuilt.
+// once; Compute() then gives the tangents of a pose.  UV morphs can turn
+// triangles over, which CompareUvs() reports: the mesh is then rebuilt.
 struct TangentMesh {
     static constexpr std::uint32_t kNone = 0xFFFFFFFFu;
     std::uint32_t sourceVertices = 0;
@@ -214,11 +214,12 @@ struct TangentMesh {
             std::memcpy(&uvs[i], s.vertices + i * s.stride + s.texcoordOffset, 8);
     }
 
-    // Whether the split still fits the UVs of `s` (same mesh, new vertices):
-    // false when a triangle was turned over since Build().
-    bool UvsMatch(const TangentSource& s) {
+    // Compares the UVs of `s` (same mesh, new vertices) with the last ones seen.
+    // Turned: a triangle was turned over since Build(), the split no longer fits.
+    enum class Uvs { Same, Moved, Turned };
+    Uvs CompareUvs(const TangentSource& s) {
         if (s.vertexCount != uvs.size())
-            return false;
+            return Uvs::Turned;
         std::atomic<bool> moved{false}, turned{false};
         ParallelFor(static_cast<int>(uvs.size()), [&](int i) {
             std::uint64_t now;
@@ -229,7 +230,7 @@ struct TangentMesh {
             }
         });
         if (!moved)
-            return true;
+            return Uvs::Same;
         ParallelFor(static_cast<int>(orientation.size()), [&](int t) {
             if (cornerGroup[std::size_t(t) * 3] == kNone)
                 return;
@@ -249,7 +250,7 @@ struct TangentMesh {
             if (std::fabs(det) > noise && orientation[t] != (det > 0 ? 1 : -1))
                 turned.store(true, std::memory_order_relaxed);
         });
-        return !turned;
+        return turned ? Uvs::Turned : Uvs::Moved;
     }
 
     // `out` receives 4 floats per vertex, copies included.
@@ -352,6 +353,42 @@ struct TangentMesh {
         });
     }
 };
+
+// Makes tangents (4 floats, w is kept) unit vectors orthogonal to the normals of
+// `s`; tangent i belongs to vertex origin[i], or i when `origin` is null.
+inline void AlignToNormals(const TangentSource& s, const std::uint32_t* origin, std::vector<float>* tangents) {
+    ParallelFor(static_cast<int>(tangents->size() / 4), [&](int i) {
+        float n[3], *t = tangents->data() + std::size_t(i) * 4;
+        const std::size_t vertex = origin != nullptr ? origin[i] : static_cast<std::size_t>(i);
+        std::memcpy(n, s.vertices + vertex * s.stride + s.normalOffset, 12);
+        float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(length > 0)) {
+            n[0] = n[1] = 0;
+            n[2] = -1;
+        } else {
+            for (float& v : n)
+                v /= length;
+        }
+        const float along = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
+        for (int k = 0; k < 3; ++k)
+            t[k] -= n[k] * along;
+        length = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+        if (!(length > 1e-6f)) { // parallel to the normal: any direction will do
+            if (std::fabs(n[1]) < 0.9f) {
+                t[0] = n[2];
+                t[1] = 0;
+                t[2] = -n[0];
+            } else {
+                t[0] = 0;
+                t[1] = -n[2];
+                t[2] = n[1];
+            }
+            length = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+        }
+        for (int k = 0; k < 3; ++k)
+            t[k] /= length;
+    });
+}
 
 // Normals smoothed over every vertex sharing a position (split UV / hard-edge
 // vertices included), weighted by the corner angle of each triangle.  `out`

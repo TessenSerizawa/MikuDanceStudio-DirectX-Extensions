@@ -22,6 +22,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,27 @@ public:
 // read it as PSIZE14 (_EDGESCALE).
 inline constexpr GUID kVertexEdgeScaleData = {
     0x6b1f3c52, 0x9a0d, 0x4e57, {0x9c, 0x31, 0x2d, 0x7a, 0x55, 0x10, 0xe4, 0x8b}};
+
+// How the vertices of a skinned mesh turn.  With it the tangents are computed
+// once, in the rest pose, and then rotated like the normals; without it they
+// are recomputed from the vertices of every frame.
+class VertexFrames {
+public:
+    virtual ~VertexFrames() = default;
+    // The rest pose without any morph: position and normal, 6 floats per vertex.
+    virtual bool Rest(float* out) const = 0;
+    // The direction of the bones moving each vertex in the rest pose: 3 floats
+    // per vertex, any length, 0 when there is none.
+    virtual bool BoneAxes(float* out) const = 0;
+    // Turns vectors (4 floats each, w is kept) as the vertices' normals were
+    // turned for the current contents of the vertex buffer.  Vector i belongs to
+    // vertex origin[i], or i when `origin` is null.
+    virtual bool Rotate(const float* in, const std::uint32_t* origin, std::size_t count, float* out) const = 0;
+};
+// `vertices` starts with `vertexCount` vertices described by `frames` (nullptr:
+// none).  Returns false for non-emulated devices.
+bool SetVertexFrames(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices, UINT vertexCount,
+                     std::shared_ptr<const VertexFrames> frames);
 
 // nullptr ends the native pass.  Returns false for non-emulated devices.
 bool SetNativePass(IDirect3DDevice9* device, NativePass* pass);

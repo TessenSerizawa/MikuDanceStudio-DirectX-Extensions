@@ -17,6 +17,7 @@
 
 #include "mikudancestudio/screen_vertex.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
+#include "mikudancestudio/plugin_host.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
@@ -363,6 +364,11 @@ void RenderFrameScene(MMDApp* app) {
     ComposeSelfShadow(app, sub, device);
     ComposeCallbackTexture(app, device);
 
+    // Plug-ins draw over the finished picture: here for video and image files
+    // (before it is scaled down), after the overlays below on screen.
+    if (app->RecordingWindow() != nullptr)
+        PluginsRender(device, true);
+
     // 0x46DFDE: mirror the full-size capture RT into the secondary-window
     // back buffer.  The original reacquires the back buffer after a reset.
     if (sub->multisampleAvailable == 0 && app->RecordingWindow() != nullptr) {
@@ -409,6 +415,7 @@ void RenderFrameScene(MMDApp* app) {
     DrawTextOverlay(app, device);
     DrawLineOverlay(app, sub, device);
     DrawSpriteOverlay(app, device);
+    PluginsRender(device, false);
     mme::EndScene(app, device);
     DumpAccessoryScreenTexture(app, device);
 }

@@ -195,8 +195,10 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X') {
             const bool loaded = LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
                                         fh); // 0x4B77E0
-            if (loaded)
+            if (loaded) {
+                AttachVertexFrames(modelRecord);
                 ApplyModelPreTessellation(renderer, modelRecord); // "<model>.tess"
+            }
             return loaded;
         }
         _close(fh);
@@ -867,6 +869,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     }
     model.loadComplete = 1;
     PostLoadInit(modelRecord); // 0x49C850
+    AttachVertexFrames(modelRecord);
     ApplyModelPreTessellation(renderer, modelRecord); // "<model>.tess"
     return true;
 }

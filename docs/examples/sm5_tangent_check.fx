@@ -16,9 +16,12 @@
 //                    紫 = 裏返し (w が UV の向きと逆)。灰色 = UV に面積がなく、比べられない
 //    5  法線マップ : NormalMapFile を使って照らす。0 が正しいのにここで凹凸が逆に見えるなら、
 //                    法線マップの Y の向きが違う。FlipNormalMapY を 1 にして確かめる
+//    6  骨の向き   : UV を使わない _BONETANGENT。赤 = 左右, 緑 = 上下, 青 = 前後 に向いている。
+//                    面がボーンと垂直に近く、向きが決まらないところは暗くなる
 //
 //  接線は法線と同じく頂点から面の中へなめらかに補間されるので、丸みの強いところや、粗い
-//  ポリゴンでは 4 が少し黄色くなる。それだけなら異常ではない。
+//  ポリゴンでは 4 が少し黄色くなる。モデルの接線は初期ポーズで求めてボーンで回すので、関節を
+//  曲げたところや、頂点モーフで大きく動いたところも同じ。それだけなら異常ではない。
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -50,10 +53,17 @@ struct VS_OUT {
     float3 Normal  : TEXCOORD1; // 1～4 の色と比較に使う、モデル座標のままの値
     float4 Tangent : TEXCOORD2;
     float3 Local   : TEXCOORD3;
+#if ViewMode == 6
+    float4 Bone    : TEXCOORD4;
+#endif
 };
 
 VS_OUT Check_VS(float4 Pos : POSITION, float3 Normal : NORMAL, float2 Tex : TEXCOORD0,
-                float4 Tangent : TANGENT0)
+                float4 Tangent : TANGENT0
+#if ViewMode == 6
+                , float4 Bone : _BONETANGENT
+#endif
+                )
 {
     VS_OUT Out;
     Out.Pos     = mul(mul(float4(Pos.xyz, 1), WorldMatrix), ViewProjMatrix);
@@ -61,6 +71,9 @@ VS_OUT Check_VS(float4 Pos : POSITION, float3 Normal : NORMAL, float2 Tex : TEXC
     Out.Normal  = Normal;
     Out.Tangent = Tangent;
     Out.Local   = Pos.xyz;
+#if ViewMode == 6
+    Out.Bone    = Bone;
+#endif
     return Out;
 }
 
@@ -120,6 +133,8 @@ float4 Check_PS(VS_OUT In) : SV_Target
         if (dot(cross(n, t) * In.Tangent.w, v) < 0.0)
             color = float3(0.7, 0, 1);
     }
+#elif ViewMode == 6
+    color = abs(normalize(In.Bone.xyz)) * In.Bone.w;
 #elif ViewMode == 5
     float3 n = NormalMap.Sample(NormalSampler, In.Tex).xyz * 2.0 - 1.0;
     n.z = sqrt(saturate(1.0 - dot(n.xy, n.xy))); // 青がない形式 (BC5) でも同じになる

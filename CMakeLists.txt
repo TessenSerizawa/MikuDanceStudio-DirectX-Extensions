@@ -143,6 +143,7 @@ add_library(mikudancestudio_core STATIC
     src/model/key_registrars.cpp
     src/model/morph_apply.cpp
     src/model/model_skinning.cpp
+    src/model/vertex_frames.cpp
     src/model/pmx_load.cpp
     src/model/add_model.cpp
     src/model/model_query_helpers.cpp
@@ -159,6 +160,8 @@ add_library(mikudancestudio_core STATIC
     src/window/frame_range_apply.cpp
     src/io/pmm_save.cpp
     src/app/auto_save.cpp
+    src/plugin/plugin_host.cpp
+    src/plugin/plugin_scene.cpp
     src/app/media_export.cpp
     src/app/media_export_portable.cpp
     src/app/media_export_util.cpp
@@ -489,7 +492,52 @@ target_sources(MikuDanceStudio PRIVATE
 target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
 
 include(CTest)
+# Sample plug-in (docs/PLUGINS.md): plugins/composition_tools.dll beside the EXE.
+option(MIKUDANCESTUDIO_SAMPLE_PLUGINS "Build the sample plug-ins into the plugins folder" ON)
+if (MIKUDANCESTUDIO_SAMPLE_PLUGINS)
+    add_subdirectory(samples/plugins/composition_tools)
+    set_target_properties(composition_tools PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:MikuDanceStudio>/plugins")
+endif()
+
 if(BUILD_TESTING)
+    # Plug-ins: loading and menu with real DLLs, scene access with the real
+    # registrars and undo ring (the user interface is stubbed in the test).
+    set(plugin_fixtures "")
+    set(plugin_fixture_files "")
+    foreach(kind RANGE 1 5)
+        add_library(plugin_fixture_${kind} SHARED tests/plugin_fixture.cpp)
+        target_include_directories(plugin_fixture_${kind} PRIVATE include)
+        target_compile_definitions(plugin_fixture_${kind} PRIVATE PLUGIN_FIXTURE_KIND=${kind})
+        set_target_properties(plugin_fixture_${kind} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/plugins")
+        list(APPEND plugin_fixtures plugin_fixture_${kind})
+        list(APPEND plugin_fixture_files $<TARGET_FILE:plugin_fixture_${kind}>)
+    endforeach()
+    add_executable(plugin_host_test tests/plugin_host_test.cpp src/plugin/plugin_host.cpp)
+    target_include_directories(plugin_host_test PRIVATE include)
+    target_link_libraries(plugin_host_test PRIVATE user32 shell32)
+    add_dependencies(plugin_host_test ${plugin_fixtures})
+    add_test(NAME plugin_host COMMAND plugin_host_test ${plugin_fixture_files})
+    set_tests_properties(plugin_host PROPERTIES TIMEOUT 60)
+    add_executable(plugin_scene_test tests/plugin_scene_test.cpp src/plugin/plugin_scene.cpp
+        src/model/model_keyframe_edit.cpp src/model/key_registrars.cpp
+        src/model/global_key_registration.cpp src/app/app_ctor.cpp src/app/mmd_app.cpp)
+    target_include_directories(plugin_scene_test PRIVATE include
+        ${CMAKE_CURRENT_BINARY_DIR}/generated)
+    target_compile_options(plugin_scene_test PRIVATE /Gy)
+    target_link_options(plugin_scene_test PRIVATE /OPT:REF)
+    target_link_libraries(plugin_scene_test PRIVATE user32 comctl32 BULLET275::BULLET275 D3DXRuntime)
+    add_test(NAME plugin_scene COMMAND plugin_scene_test)
+
+    # Tangents: the model side (rest pose, bone directions, skinned vectors).
+    add_executable(vertex_frames_test tests/vertex_frames_test.cpp src/model/vertex_frames.cpp
+        src/model/model_skinning.cpp src/app/app_ctor.cpp src/app/mmd_app.cpp)
+    target_include_directories(vertex_frames_test PRIVATE include)
+    target_compile_options(vertex_frames_test PRIVATE /Gy)
+    target_link_options(vertex_frames_test PRIVATE /OPT:REF)
+    target_link_libraries(vertex_frames_test PRIVATE user32 BULLET275::BULLET275 D3DXRuntime)
+    add_test(NAME vertex_frames COMMAND vertex_frames_test)
     option(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY
         "Register historical MMD bitwise physics checks for the upstream Bullet build" OFF)
     add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/model/vmd_load.cpp)

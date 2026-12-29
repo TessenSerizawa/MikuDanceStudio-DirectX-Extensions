@@ -388,6 +388,18 @@ bool SetNativePass(IDirect3DDevice9* device, NativePass* pass) {
     return true;
 }
 
+bool SetVertexFrames(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices, UINT vertexCount,
+                     std::shared_ptr<const VertexFrames> frames) {
+    if (EmulatedDevice(device) == nullptr || vertices == nullptr)
+        return false;
+    auto* buffer = static_cast<VertexBuffer9*>(vertices);
+    buffer->frames = std::move(frames);
+    buffer->frameVertices = vertexCount;
+    buffer->boneRest.clear();
+    buffer->derived.reset();
+    return true;
+}
+
 bool SetPreTessellation(IDirect3DDevice9* device, IDirect3DIndexBuffer9* indices,
                         IDirect3DVertexBuffer9* mainVertices, IDirect3DVertexBuffer9* edgeVertices,
                         UINT vertexCount, const PreTessellationRange* ranges, std::size_t count,

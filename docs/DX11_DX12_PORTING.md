@@ -258,6 +258,7 @@ DX9 の描画（`--renderer=dx9`）では渡らない。
 | `_EDGESCALE`（= `PSIZE14`） | float | PMX の頂点ごとのエッジ倍率。PMD は 0 か 1 | なし | モデルのみ |
 | `_SMOOTHNORMAL`（= `NORMAL1`） | float3 | 同じ位置の頂点すべてで平均した法線（角度の重み） | なし | インデックス付き三角形リスト |
 | `_PREVPOSITION`（= `POSITION1`） | float3 | 1 フレーム前（前回の Present まで）の位置 | なし | 頂点バッファーからの描画 |
+| `_BONETANGENT`（= `TANGENT1`） | float4 | ボーンの向きを面に沿わせたもの。UV を使わない（下記） | なし | 頂点バッファーからの描画 |
 
 ```hlsl
 VSOut VS(float4 Pos : POSITION, float3 Normal : NORMAL, float2 Tex : TEXCOORD0,
@@ -276,7 +277,7 @@ VSOut VS(float4 Pos : POSITION, float3 Normal : NORMAL, float2 Tex : TEXCOORD0,
 ```
 
 - 渡らない描画では値が 0（SM2/SM3 の w は 1）。モデル以外の `_EDGESCALE` は 0。
-- `_EDGESCALE` `_SMOOTHNORMAL` `_PREVPOSITION` は DX11 / DX12 だけで定義するので、
+- `_EDGESCALE` `_SMOOTHNORMAL` `_PREVPOSITION` `_BONETANGENT` は DX11 / DX12 だけで定義するので、
   本家でも使うエフェクトは `#ifdef` で分ける。`TANGENT0` は
   `dot(Tangent.xyz, Tangent.xyz) > 0` を確かめて代替を用意する。
 - `TANGENT0` の `xyz` は UV の U が増える向きの単位ベクトル（法線に直交）、`w` は ±1 で
@@ -295,10 +296,22 @@ VSOut VS(float4 Pos : POSITION, float3 Normal : NORMAL, float2 Tex : TEXCOORD0,
   必要ならエフェクト側で保存する。一時停止中は現在の位置と同じになる。
 - UV モーフで三角形の UV が裏返ったときは、頂点の複製をその場で作り直す。UV が動くだけなら
   作り直さない。大きいモデルでは、作り直しのフレームに数十ミリ秒かかることがある。
-- `_SMOOTHNORMAL` と `TANGENT0` は、頂点が書き換わったフレームに CPU の複数スレッドで計算する。
-  結果はスレッド数によらず同じ。
+- モデルの `TANGENT0` は、エフェクトが最初に使うときに初期ポーズで 1 回だけ計算し、以後は法線と
+  同じボーンの重みで回す。UV モーフで UV が動いたときだけ計算し直す。ボーンの回転は CPU の
+  スキニングで済んでいるので、シェーダーで掛けるのは `WorldMatrix` だけでよい。
+- 初期ポーズの接線を回すので、強く曲げた関節や頂点モーフで大きく動いた面では、変形後の UV の
+  向きと少しずれる。法線との直交は毎フレーム取り直す。
+- モデル以外の `TANGENT0` と、すべての `_SMOOTHNORMAL` は、頂点が書き換わったフレームに CPU の
+  複数スレッドで計算する。結果はスレッド数によらず同じ。
+- `_BONETANGENT` の `xyz` は、頂点のボーンの向き（ボーンから接続先へ）を面に沿わせた単位ベクトル
+  （法線に直交）。`w` は 0～1 で、ボーンがどれだけ面に沿っているか。0 に近いところは向きが
+  決まらないので、`w` で効果を弱める。`TANGENT0` の `w`（±1）とは意味が違う。
+- `_BONETANGENT` は軸として使う。根元から毛先への向きになるとは限らない。ボーンのない
+  アクセサリでは縦（Y 軸）を面に沿わせた値になる。
+- 法線マップには `TANGENT0`（UV と同じ向きが必要）、髪のハイライトなど毛の流れに沿う表現には
+  `_BONETANGENT` を使う。使用例は `docs/examples/sm5_hair_highlight.fx`。
 - 接線や法線マップの表示がおかしいときは `docs/examples/sm5_tangent_check.fx` を割り当てる。
-  接線の向き、`w` の符号、UV とのずれを色で確かめられる。
+  接線の向き、`w` の符号、UV とのずれ、ボーンの向きを色で確かめられる。
 - これらは頂点シェーダーの入力。ハル / ドメイン / ジオメトリで使うときは、頂点シェーダーの
   出力に含めて渡す。
 - `_EDGESCALE` `_SMOOTHNORMAL` の使用例は `docs/examples/sm5_outline_smooth.fx`。
@@ -555,6 +568,7 @@ Linux（Wine）での動かし方と、そこでの違いは [LINUX.md](LINUX.md
 * **`d3d9.dll` を使うプラグイン**: EXE と同じフォルダーの `d3d9.dll` は DX9 でだけ使われる。
   使われているかどうかは「描画情報」に表示する。MMD 本体の固定アドレスを書き換えるプラグインは、
   実行ファイルが別物なので対応できない。
+  本体専用のプラグイン（DX9 / DX11 / DX12 共通）は [PLUGINS.md](PLUGINS.md)。
 * **物理演算**: x64 では MMD v9.32 x64 と同じ順序で丸める Bullet を使う
   （[mmd-parity](../recipes/bullet275/mmd-parity/README.md)、CMake の `MIKUDANCESTUDIO_MMD_PHYSICS`、既定 ON）。
 * **ドラッグ&ドロップ**: `.png` は背景画像、`.fx` / `.fxsub` / `.emd` は選択中のモデルに割り当てる。

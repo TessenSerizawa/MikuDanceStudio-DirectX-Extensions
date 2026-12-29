@@ -470,7 +470,8 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
     if (mikudancestudio::d3d9rhi::GetRhiDevice(device) != nullptr) {
         static const char* const kInputs[][2] = {{"_EDGESCALE", "PSIZE14"},
                                                  {"_SMOOTHNORMAL", "NORMAL1"},
-                                                 {"_PREVPOSITION", "POSITION1"}};
+                                                 {"_PREVPOSITION", "POSITION1"},
+                                                 {"_BONETANGENT", "TANGENT1"}};
         for (const auto& input : kInputs) {
             defines[defineCount].Name = input[0];
             defines[defineCount].Definition = input[1];

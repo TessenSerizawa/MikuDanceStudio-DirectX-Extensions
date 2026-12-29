@@ -723,6 +723,65 @@ void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const flo
 
 } // namespace
 
+// Extension: turns extra vectors (tangents) the way the workers above turn the
+// normals.  `in` / `out` hold 4 floats per vector, w is copied; vector i belongs
+// to vertex origin[i], or i without `origin`.
+bool RotateModelVectors(const mdl::ModelRecord& model, const float* in, const std::uint32_t* origin,
+                        std::size_t count, float* out) {
+    const mdl::BoneRecord* bones = model.boneTable;
+    const int boneCount = static_cast<int>(model.boneCount);
+    const bool pmx = model.physicsMode == 2;
+    if (bones == nullptr || (pmx ? model.pmxVertices == nullptr : model.rawVertices == nullptr))
+        return false;
+    d3dx::Api& d3dxApi = d3dx::Get();
+    ParallelFor(static_cast<int>(count), [&](int i) {
+        const std::size_t index = origin != nullptr ? origin[i] : static_cast<std::size_t>(i);
+        const float* source = in + std::size_t(i) * 4;
+        float* result = out + std::size_t(i) * 4;
+        std::memcpy(result, source, 16);
+        if (index >= model.vertexCount)
+            return;
+        if (!pmx) {
+            const mdl::PmdVertex& vertex = model.rawVertices[index];
+            const float weight = static_cast<float>(vertex.weightPercent) * 0.009999999776482582f;
+            const float* matrix0 = PmxSkinMatrix(bones, boneCount, vertex.bone[0]);
+            const float* matrix1 = PmxSkinMatrix(bones, boneCount, vertex.bone[1]);
+            for (int c = 0; c < 3; ++c)
+                result[c] = BlendTransformComponent(source, matrix0, matrix1, c, weight, false);
+            return;
+        }
+        const mdl::PmxVertex& vertex = model.pmxVertices[index];
+        const auto matrix = [&](int k) { return PmxSkinMatrix(bones, boneCount, vertex.bone[k]); };
+        switch (vertex.weightType) {
+        case mdl::PmxWeightType::bdef1:
+            TransformNormal(result, source, matrix(0));
+            break;
+        case mdl::PmxWeightType::bdef2:
+            for (int c = 0; c < 3; ++c)
+                result[c] = BlendTransformComponent(source, matrix(0), matrix(1), c, vertex.weight[0], false);
+            break;
+        case mdl::PmxWeightType::bdef4:
+            for (int c = 0; c < 3; ++c) {
+                result[c] = 0;
+                for (int k = 0; k < 4; ++k)
+                    result[c] += TransformComponent(source, matrix(k), c, false) * vertex.weight[k];
+            }
+            break;
+        case mdl::PmxWeightType::sdef: {
+            mdl::PmxVertex turned = vertex;
+            std::memcpy(turned.normal, source, sizeof(turned.normal));
+            mdl::SkinnedVertexBase skinned{};
+            SkinPmxSdef(d3dxApi, turned, bones, boneCount, skinned);
+            std::memcpy(result, skinned.normal, sizeof(skinned.normal));
+            break;
+        }
+        default: // the workers leave these vertices alone
+            break;
+        }
+    });
+    return true;
+}
+
 void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float frameWorld[16]) {
     if (app == nullptr || model == nullptr || frameWorld == nullptr)
         return;

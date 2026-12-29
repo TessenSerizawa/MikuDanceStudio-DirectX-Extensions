@@ -159,6 +159,10 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND, UINT, WPARAM, LPARAM);
 void SetPhysicsMode(mdl::ModelRecord* model, int afterPhysics, mdl::ModelRecord* const* modelSlots,
                     int physicsMode);           // VA 0x004A9220
 void ModelApplyMorphs(mdl::ModelRecord* model); // VA 0x004970B0
+// Extensions for tangents (DX11 / DX12): vertex_frames.cpp, model_skinning.cpp
+void AttachVertexFrames(mdl::ModelRecord* model); // once its vertex buffer is filled
+bool RotateModelVectors(const mdl::ModelRecord& model, const float* in, const std::uint32_t* origin,
+                        std::size_t count, float* out);
 void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
                               const float frameWorld[16]); // VA 0x004B0C50
 void CreateRigidBody(PhysicsScene* scene, RigidBodyCreationResult& out, int shape, float sx,

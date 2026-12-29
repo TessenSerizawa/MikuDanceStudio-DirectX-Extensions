@@ -29,6 +29,7 @@ constexpr DerivedInput kDerivedInputs[kDerivedCount] = {
     {"PSIZE", D3DDECLUSAGE_PSIZE, 14, 1},       // _EDGESCALE
     {"NORMAL", D3DDECLUSAGE_NORMAL, 1, 3},      // _SMOOTHNORMAL
     {"POSITION", D3DDECLUSAGE_POSITION, 1, 3},  // _PREVPOSITION
+    {"TANGENT", D3DDECLUSAGE_TANGENT, 1, 4},    // _BONETANGENT
 };
 
 // ---- math -------------------------------------------------------------------
@@ -2218,6 +2219,28 @@ void ExpandVertices(const TangentMesh& mesh, const std::uint8_t* vertices, std::
     for (std::size_t i = 0; i < mesh.VertexCount(); ++i)
         std::memcpy(out->data() + i * stride, vertices + mesh.origin[i] * stride, stride);
 }
+
+// The mesh of `source` in the rest pose, with the UVs it has now.
+bool RestSource(const VertexFrames* frames, const TangentSource& source, std::vector<float>* storage,
+                TangentSource* rest) {
+    if (frames == nullptr)
+        return false;
+    std::vector<float> pose(source.vertexCount * 6);
+    if (!frames->Rest(pose.data()))
+        return false;
+    storage->resize(source.vertexCount * 8);
+    for (std::size_t i = 0; i < source.vertexCount; ++i) {
+        std::memcpy(storage->data() + i * 8, pose.data() + i * 6, 24);
+        std::memcpy(storage->data() + i * 8 + 6, source.vertices + i * source.stride + source.texcoordOffset, 8);
+    }
+    *rest = source;
+    rest->vertices = reinterpret_cast<const std::uint8_t*>(storage->data());
+    rest->stride = 32;
+    rest->positionOffset = 0;
+    rest->normalOffset = 12;
+    rest->texcoordOffset = 24;
+    return true;
+}
 } // namespace
 
 // Where stream 0 keeps the data the derived attributes are computed from.
@@ -2249,12 +2272,25 @@ bool Device9::VertexSource(const VertexDeclaration9& decl, TangentSource* source
     return source->vertexCount != 0;
 }
 
+// The skinning of the bound model, when `source` is its whole vertex buffer.
+const VertexFrames* Device9::FramesOf(const TangentSource& source) const {
+    const StreamState& stream = state_.streams[0];
+    const VertexBuffer9* vertices = stream.buffer.Get();
+    return vertices != nullptr && vertices->frames && stream.offset == 0 && source.baseVertex == 0 &&
+                   source.vertexCount == vertices->frameVertices
+               ? vertices->frames.get()
+               : nullptr;
+}
+
 // False when a UV morph turned triangles over since the frames were built.
 bool Device9::TangentsFit(TangentState& state, const TangentSource& source, std::uint64_t revision) {
     if (state.uvRevision == revision)
         return true;
     state.uvRevision = revision;
-    return state.mesh.UvsMatch(source);
+    const TangentMesh::Uvs uvs = state.mesh.CompareUvs(source);
+    if (uvs != TangentMesh::Uvs::Same)
+        state.rest.clear(); // the tangents follow the UVs
+    return uvs != TangentMesh::Uvs::Turned;
 }
 
 // The frames of the bound mesh.  `source` carries the index list.
@@ -2277,7 +2313,9 @@ TangentState* Device9::TangentsFor(const TangentSource& source, std::uint64_t la
         state->key = key;
         state->serial = ++tangentSerial_;
         state->uvRevision = vertices->revision;
-        state->mesh.Build(source);
+        std::vector<float> storage;
+        TangentSource rest;
+        state->mesh.Build(RestSource(FramesOf(source), source, &storage, &rest) ? rest : source);
         indices->tangents = std::move(state);
     }
     return indices->tangents.get();
@@ -2382,6 +2420,75 @@ void Device9::DrawList(const std::vector<std::uint32_t>& list) {
     ctx.DrawIndexed(static_cast<std::uint32_t>(list.size()), 0, 0);
 }
 
+// TANGENT0 of the current pose: the rest pose's tangents turned by the bones
+// when the skinning is known, otherwise computed from the vertices.
+void Device9::PoseTangents(TangentState& state, const TangentSource& source, std::vector<float>* out) {
+    if (const VertexFrames* frames = FramesOf(source)) {
+        if (state.rest.empty()) {
+            std::vector<float> storage;
+            TangentSource rest;
+            if (RestSource(frames, source, &storage, &rest))
+                state.mesh.Compute(rest, &state.rest);
+        }
+        out->resize(state.rest.size());
+        if (!state.rest.empty() &&
+            frames->Rotate(state.rest.data(), state.mesh.origin.data(), state.mesh.origin.size(), out->data())) {
+            AlignToNormals(source, state.mesh.origin.data(), out);
+            return;
+        }
+    }
+    state.mesh.Compute(source, out);
+}
+
+// TANGENT1: the direction of the bones along the surface; w is how much of it
+// lies in the surface.  Meshes without bones take their vertical axis.
+void Device9::BoneTangents(const TangentSource& source, std::vector<float>* out) {
+    const VertexFrames* frames = FramesOf(source);
+    const auto project = [](const TangentSource& s, const std::vector<float>& axes, std::vector<float>* tangents) {
+        tangents->resize(s.vertexCount * 4);
+        ParallelFor(static_cast<int>(s.vertexCount), [&](int i) {
+            float n[3], *t = tangents->data() + std::size_t(i) * 4;
+            std::memcpy(n, s.vertices + std::size_t(i) * s.stride + s.normalOffset, 12);
+            const float* axis = axes.data() + std::size_t(i) * 3;
+            const auto length = [](const float* v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
+            const float nl = length(n), al = length(axis);
+            float along = 0;
+            for (int k = 0; k < 3; ++k) {
+                t[k] = al > 1e-6f ? axis[k] / al : 0.0f;
+                n[k] = nl > 0 ? n[k] / nl : 0.0f;
+                along += t[k] * n[k];
+            }
+            for (int k = 0; k < 3; ++k)
+                t[k] -= n[k] * along;
+            t[3] = (std::min)(length(t), 1.0f);
+        });
+        AlignToNormals(s, nullptr, tangents);
+    };
+    if (frames != nullptr) {
+        std::vector<float>& rest = state_.streams[0].buffer->boneRest;
+        if (rest.empty()) {
+            std::vector<float> pose(source.vertexCount * 6), axes(source.vertexCount * 3);
+            if (frames->Rest(pose.data()) && frames->BoneAxes(axes.data())) {
+                TangentSource s;
+                s.vertices = reinterpret_cast<const std::uint8_t*>(pose.data());
+                s.vertexCount = source.vertexCount;
+                s.stride = 24;
+                s.normalOffset = 12;
+                project(s, axes, &rest);
+            }
+        }
+        out->resize(rest.size());
+        if (!rest.empty() && frames->Rotate(rest.data(), nullptr, source.vertexCount, out->data())) {
+            AlignToNormals(source, nullptr, out);
+            return;
+        }
+    }
+    std::vector<float> up(source.vertexCount * 3, 0.0f);
+    for (std::size_t i = 0; i < source.vertexCount; ++i)
+        up[i * 3 + 1] = 1.0f;
+    project(source, up, out);
+}
+
 void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclaration9& decl,
                      DerivedBinding* binding) {
     const DerivedInput& input = kDerivedInputs[attribute];
@@ -2399,6 +2506,7 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
     const int need = attribute == kDerivedTangent        ? 7
                      : attribute == kDerivedSmoothNormal ? 3
                      : attribute == kDerivedPrevPosition ? 1
+                     : attribute == kDerivedBoneTangent  ? 2
                                                          : 0;
     if ((found & need) != need)
         return;
@@ -2446,6 +2554,9 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
     case kDerivedPrevPosition:
         key = hash({layout, frameNumber_});
         break;
+    case kDerivedBoneTangent:
+        key = hash({layout, stream.buffer->revision});
+        break;
     default:
         key = hash({layout, static_cast<std::uint64_t>(format)});
         break;
@@ -2456,7 +2567,9 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
     if (!cache.buffer || cache.key != key || (copied && cache.cpu.empty())) {
         std::vector<float>& out = derivedScratch_;
         if (attribute == kDerivedTangent) {
-            tangents->mesh.Compute(source, &out);
+            PoseTangents(*tangents, source, &out);
+        } else if (attribute == kDerivedBoneTangent) {
+            BoneTangents(source, &out);
         } else if (attribute == kDerivedSmoothNormal) {
             ComputeSmoothNormals(source, &out);
         } else if (attribute == kDerivedIndex) {
@@ -3028,7 +3141,11 @@ bool Device9::SetPreTessellation(IDirect3DIndexBuffer9* indices, IDirect3DVertex
         auto split = std::make_shared<TangentState>();
         split->serial = ++tangentSerial_;
         split->uvRevision = main->revision;
-        split->mesh.Build(frames);
+        std::vector<float> storage;
+        TangentSource rest;
+        const bool skinned = main->frameVertices == vertexCount &&
+                             RestSource(main->frames.get(), frames, &storage, &rest);
+        split->mesh.Build(skinned ? rest : frames);
         state->frames = split;
         if (split->mesh.Splits()) {
             source = split->mesh.indices;
@@ -3208,7 +3325,8 @@ rhi::Buffer* Device9::PreTessDerived(DerivedAttribute attribute, const DerivedCa
     stream.stride = floats;
     if (attribute == kDerivedIndex) {
         stream.copyMask = 1; // the nearest source vertex's index
-    } else if (attribute == kDerivedTangent || attribute == kDerivedSmoothNormal) {
+    } else if (attribute == kDerivedTangent || attribute == kDerivedSmoothNormal ||
+               attribute == kDerivedBoneTangent) {
         stream.renormalizeOffset = 0;
     } else if (attribute == kDerivedPrevPosition) {
         // The previous positions bend like the current ones, so that a still

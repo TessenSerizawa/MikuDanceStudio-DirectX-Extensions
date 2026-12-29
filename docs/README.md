@@ -10,6 +10,7 @@
 | [架构](ARCHITECTURE.md) | 子系统、模块边界与有意保留的兼容偏差 |
 | [移植与验证状态](PORTING_STATUS.md) | 最近验证结果和仍未覆盖的行为 |
 | [x64 兼容性基准](X64_RECONSTRUCTION.md) | 参考版本、数值兼容要求与验证记录 |
+| [プラグイン](PLUGINS.md) | `plugins` フォルダーの DLL、開発用ヘッダー、見本 |
 | [DX11 / DX12 対応](DX11_DX12_PORTING.md) | 描画バックエンド（dx9/dx11/dx12）、D3D9 互換層、SM6 エフェクト、制限と検証 |
 | [源码格式](FORMATTING.md) | clang-format、VS Code formatter 和批量格式检查命令 |
 | [诊断工具](../tools/README.md) | 保留的手动审计、数据对比和 PageHeap 工具及其适用范围 |

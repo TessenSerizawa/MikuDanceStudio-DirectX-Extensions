@@ -46,6 +46,7 @@
 #include "mikudancestudio/pretess_settings.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
+#include "mikudancestudio/plugin_host.hpp"
 #include "morph_slider.hpp"
 
 namespace mikudancestudio {
@@ -566,6 +567,8 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         if (ctrl == nullptr && HandleRenderBackendCommand(hwnd, id)) // File > renderer / GPU / render settings (304..395)
             break;
         if (ctrl == nullptr && HandleAutoSaveCommand(hwnd, id)) // File > auto save (360..365)
+            break;
+        if (ctrl == nullptr && HandlePluginCommand(id)) // plug-in menu (0x7000..0x7FFF)
             break;
         if (notification == 1 /*CBN_SELCHANGE*/ && DefaultSelChangeChain(app, hwnd, ctrl)) {
             break;

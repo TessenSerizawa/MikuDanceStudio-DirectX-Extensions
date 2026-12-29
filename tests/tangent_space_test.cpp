@@ -135,14 +135,14 @@ int main() {
     Vertex morphed[6];
     std::memcpy(morphed, halves, sizeof(morphed));
     m.vertices = reinterpret_cast<const std::uint8_t*>(morphed);
-    bool fits = mesh.UvsMatch(m);
+    bool fits = mesh.CompareUvs(m) == TangentMesh::Uvs::Same;
     for (auto& v : morphed)
         v.uv[0] += 0.37f;
-    fits = fits && mesh.UvsMatch(m);
+    fits = fits && mesh.CompareUvs(m) == TangentMesh::Uvs::Moved;
     morphed[2].uv[0] = morphed[5].uv[0] = 2.37f;
-    const bool turned = !mesh.UvsMatch(m);
+    const bool turned = mesh.CompareUvs(m) == TangentMesh::Uvs::Turned;
     mesh.Build(m);
-    if (!fits || !turned || mesh.Splits() || !mesh.UvsMatch(m)) {
+    if (!fits || !turned || mesh.Splits() || mesh.CompareUvs(m) != TangentMesh::Uvs::Same) {
         std::printf("FAIL morphed UVs: fits %d turned %d splits %d\n", fits, turned, mesh.Splits());
         ++g_failures;
     }

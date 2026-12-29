@@ -509,6 +509,7 @@ enum DerivedAttribute {
     kDerivedEdgeScale,
     kDerivedSmoothNormal,
     kDerivedPrevPosition,
+    kDerivedBoneTangent,
     kDerivedCount
 };
 static_assert(kDerivedCount == rhi::kDerivedStreamCount, "one stream per derived attribute");
@@ -586,6 +587,9 @@ public:
     std::unique_ptr<DerivedData> derived; // vertex buffers only
     std::shared_ptr<PreTessState> preTess; // index buffers only
     std::shared_ptr<TangentState> tangents; // index buffers only
+    std::shared_ptr<const VertexFrames> frames; // vertex buffers only (SetVertexFrames)
+    UINT frameVertices = 0;
+    std::vector<float> boneRest; // TANGENT1 in the rest pose
 
 private:
     UINT length_;
@@ -609,6 +613,7 @@ struct TangentState {
     std::uint64_t serial = 0;   // new value on every build, unique per device
     std::uint64_t uvRevision = 0; // vertex revision UvsMatch last looked at
     TangentMesh mesh;
+    std::vector<float> rest; // tangents in the rest pose; empty: to be computed
     std::unique_ptr<rhi::Buffer> indices;  // mesh.indices
     std::unique_ptr<rhi::Buffer> vertices; // stream 0 with the copies appended
     std::vector<std::uint8_t> vertexData;
@@ -1067,7 +1072,10 @@ private:
     HRESULT DrawPreTessellated(PreTessState& state, UINT startIndex, UINT primitiveCount);
     // Vertex copies for tangent frames.
     bool VertexSource(const VertexDeclaration9& decl, TangentSource* source, int* found) const;
+    const VertexFrames* FramesOf(const TangentSource& source) const;
     bool TangentsFit(TangentState& state, const TangentSource& source, std::uint64_t revision);
+    void PoseTangents(TangentState& state, const TangentSource& source, std::vector<float>* out);
+    void BoneTangents(const TangentSource& source, std::vector<float>* out);
     TangentState* TangentsFor(const TangentSource& source, std::uint64_t layout);
     bool WantsTangent(const VertexDeclaration9& decl) const;
     TangentState* SplitFor(D3DPRIMITIVETYPE type, INT baseVertex, UINT startIndex);
