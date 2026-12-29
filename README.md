@@ -1,4 +1,19 @@
-# MikuDanceStudio
+# MikuDanceStudio DirectX Extensions
+
+An unofficial fork of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)
+(based on 10.19) that adds DirectX 11 / 12 renderers, SM5 / SM6 effects with
+geometry, hull, domain and compute shaders, and plug-ins.
+
+[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.19）の非公式フォークです。
+DirectX 11 / 12 での描画、SM5 / SM6 エフェクト（ジオメトリ・ハル・ドメイン・コンピュート
+シェーダー）、プラグインに対応しています。DirectX 9 での描画も残しています。
+
+[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（基于 10.19）的非官方分支，
+增加了 DirectX 11 / 12 渲染、SM5 / SM6 效果和插件支持。
+
+- [DirectX 11 / 12](docs/DX11_DX12_PORTING.md)
+- [Plug-ins / プラグイン](docs/PLUGINS.md)
+- [Example effects / エフェクトの例](docs/examples)
 
 Product version: [VERSION](VERSION). Release instructions: [RELEASES.md](docs/RELEASES.md).
 
@@ -56,7 +71,7 @@ cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_F
 cmake --build out/ci/build --config Release
 ```
 
-Artifacts: `out/ci/build/Release/MikuDanceStudio.exe` (the GUI application) and
+Artifacts: `out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe` (the GUI application) and
 `out/ci/build/Release/MMDxShow.dll` (DirectShow push source filter). Place the DLL
 under `Data/` next to the EXE, as the release packager does. Default toon textures
 are embedded; optional `Data/toon01.bmp..toon10.bmp` override them.
@@ -121,7 +136,7 @@ cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_F
 cmake --build out/ci/build --config Release
 ```
 
-产物：`out/ci/build/Release/MikuDanceStudio.exe`（GUI 主程序）、`out/ci/build/Release/MMDxShow.dll`
+产物：`out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe`（GUI 主程序）、`out/ci/build/Release/MMDxShow.dll`
 （DirectShow 推源过滤器）。将 DLL 放入 EXE 旁的 `Data/` 目录；发布打包会自动安排。
 默认 toon 贴图已内嵌，也可以用 `Data/toon01.bmp..toon10.bmp` 覆盖。
 
@@ -190,7 +205,7 @@ cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_F
 cmake --build out/ci/build --config Release
 ```
 
-成果物：`out/ci/build/Release/MikuDanceStudio.exe`（GUI アプリケーション）、
+成果物：`out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe`（GUI アプリケーション）、
 `out/ci/build/Release/MMDxShow.dll`（DirectShow プッシュソースフィルタ）。DLL は EXE の
 隣の `Data/` に配置します。リリース ZIP にはこの配置で含まれます。
 標準 toon は内蔵されており、`Data/toon01.bmp..toon10.bmp` で上書きできます。

@@ -425,11 +425,13 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
 #define MDS_ABOUT_ARCH_TAG "(DirectX9 Version)"
 #endif
         sprintf_s(text, 256,
-                  s.EnglishUI() != 0 ? "MikuDanceStudio Ver.%s\n  " MDS_ABOUT_ARCH_TAG "\n\n"
+                  s.EnglishUI() != 0 ? "MikuDanceStudio DirectX Extensions Ver.%s\n  " MDS_ABOUT_ARCH_TAG "\n"
+                                       "based on MikuDanceStudio Ver.%s\n\n"
                                        "programmed by Yu Higuchi"
-                                     : "MikuDanceStudio Ver.%s\n  " MDS_ABOUT_ARCH_TAG "\n\n"
+                                     : "MikuDanceStudio DirectX Extensions Ver.%s\n  " MDS_ABOUT_ARCH_TAG "\n"
+                                       "based on MikuDanceStudio Ver.%s\n\n"
                                        "programmed by \x94\xF3\x8C\xFB\x97\x44",
-                  kVersion);
+                  kVersion, kUpstreamVersion);
 #undef MDS_ABOUT_ARCH_TAG
         const HWND owner =
             s.state.floatingWindow != 0 ? reinterpret_cast<HWND>(s.state.floatingWindow) : hwnd;

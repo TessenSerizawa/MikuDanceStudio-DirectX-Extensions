@@ -4,7 +4,6 @@ MikuDanceStudio 専用のプラグイン（DLL）を読み込む仕組みです�
 
 * 使う人は「[使い方](#使い方)」だけ読めば足ります。
 * 作る人向けの定義は [mds_plugin.h](../include/mikudancestudio/plugin/mds_plugin.h) の 1 ファイルです（C 言語、標準ヘッダーだけを使用）。
-* 見本は [samples/plugins/composition_tools](../samples/plugins/composition_tools/composition_tools.cpp)。
 
 ## MMD 用プラグインとの違い
 
@@ -15,7 +14,7 @@ MMD 本体のメモリの配置に依存しているので、そのままでは�
 
 ## 使い方
 
-1. `MikuDanceStudio.exe` と同じ場所の `plugins` フォルダーに DLL を置きます。
+1. `MikuDanceStudio-DirectX-Extensions.exe` と同じ場所の `plugins` フォルダーに DLL を置きます。
    `plugins\名前.dll` か `plugins\名前\名前.dll` のどちらかです。
 2. 起動すると読み込まれ、メニューの「プラグイン」にそのプラグインの項目が並びます。
    起動中に置いたときは「プラグイン → フォルダーを再検索」を選びます。
@@ -32,7 +31,7 @@ MMD 本体のメモリの配置に依存しているので、そのままでは�
 ### 起動しなくなったとき
 
 * プラグインの読み込み中に終了した場合は、次の起動でそのプラグインを自動で無効にします。
-* `MikuDanceStudio.exe --no-plugins` で、プラグインを読み込まずに起動できます
+* `MikuDanceStudio-DirectX-Extensions.exe --no-plugins` で、プラグインを読み込まずに起動できます
   （環境変数 `MIKUDANCESTUDIO_NO_PLUGINS=1` でも同じ）。
 * 動作中のプラグインで異常が起きた場合は、そのプラグインだけを止めて本体は続けます。ただし、メモリを壊している
   可能性は残るので、作業内容は別の名前で保存してください。
@@ -68,13 +67,24 @@ MDS_PLUGIN_EXPORT int MDS_CALL MdsPluginMain(const MdsHost* h, MdsPlugin* plugin
 }
 ```
 
-本体のビルドでは、見本が `out\ci\build\Release\plugins\composition_tools.dll` にできます
-（CMake の `MIKUDANCESTUDIO_SAMPLE_PLUGINS=OFF` で作らない）。見本だけを別にビルドすることもできます。
+上のコードを `my_plugin.cpp` として UTF-8 で保存し、同じフォルダーに次の `CMakeLists.txt` を置きます
+（`include` の場所は、このソースを置いた場所に合わせる）。
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(my_plugin CXX)
+add_library(my_plugin SHARED my_plugin.cpp)
+target_include_directories(my_plugin PRIVATE "C:/MikuDanceStudio/include")
+target_compile_features(my_plugin PRIVATE cxx_std_17)
+target_compile_options(my_plugin PRIVATE /utf-8)
+```
 
 ```powershell
-cmake -S samples\plugins\composition_tools -B out\my_plugin -A x64
-cmake --build out\my_plugin --config Release
+cmake -S . -B build -A x64
+cmake --build build --config Release
 ```
+
+できた `build\Release\my_plugin.dll` を `plugins` フォルダーに置きます。
 
 作り直すときは「有効 / 無効の切り替え」で無効にすると、本体を起動したまま DLL を上書きできます。
 

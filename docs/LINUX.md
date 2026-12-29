@@ -16,7 +16,7 @@ DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換する。
 
 ## 使い方
 
-`mikudancestudio.sh` を `MikuDanceStudio.exe` と同じフォルダーに置く
+`mikudancestudio.sh` を `MikuDanceStudio-DirectX-Extensions.exe` と同じフォルダーに置く
 （リポジトリから使うときは `linux/` のままでよい）。
 
 ```sh

@@ -39,7 +39,7 @@ D3D9 と D3D10 以降の違いは変換層で吸収しています。
 ## 使い方
 
 ```text
-MikuDanceStudio.exe --renderer=dx12 "C:\path\scene.pmm"   # コマンドライン（先頭のオプションのみ）
+MikuDanceStudio-DirectX-Extensions.exe --renderer=dx12 "C:\path\scene.pmm"   # コマンドライン（先頭のオプションのみ）
 set MIKUDANCESTUDIO_RENDERER=dx11                           # 環境変数
 Data\Renderer.ini   [Renderer] Backend=dx12                 # EXE 隣の設定ファイル
 ```
@@ -532,9 +532,10 @@ shared texture2D MaskMap : RENDERCOLORTARGET;
 
 `dxcompiler.dll` と `dxil.dll`（署名用。無いと D3D12 が DXIL を拒否する）を EXE と同じフォルダに置きます。
 CMake は `MIKUDANCESTUDIO_DXC_DIR` で指定したフォルダ、未指定ならビルドに使う Windows SDK の
-`bin\<版>\x64` から自動でコピーします。配布物に同梱する場合は
-[DirectX Shader Compiler のリリース](https://github.com/microsoft/DirectXShaderCompiler/releases)
-の DLL を使い、そのライセンス（LICENSE-MS / LICENSE-LLVM）を添付してください。
+`bin\<版>\x64` から自動でコピーします。配布用の ZIP には、`scripts/release.py` が
+NuGet の `Microsoft.Direct3D.DXC` から取り出した DLL とライセンスを入れます
+（[手順](RELEASES.md#package-and-runtime--压缩包与运行环境)）。DXC 1.8.2505 以降は自分で署名するので、
+`dxil.dll` が付いていなくても動きます。
 
 ### アプリでの使い方
 

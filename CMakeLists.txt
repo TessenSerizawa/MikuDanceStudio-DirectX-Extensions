@@ -393,7 +393,7 @@ target_link_options(MikuDanceStudio PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}"
 )
 set_target_properties(MikuDanceStudio PROPERTIES
-    OUTPUT_NAME "MikuDanceStudio"
+    OUTPUT_NAME "MikuDanceStudio-DirectX-Extensions"
     # Export the 37 Exp* symbols from the .def file (ordinals 1..37).
     ENABLE_EXPORTS ON
 )
@@ -492,14 +492,6 @@ target_sources(MikuDanceStudio PRIVATE
 target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
 
 include(CTest)
-# Sample plug-in (docs/PLUGINS.md): plugins/composition_tools.dll beside the EXE.
-option(MIKUDANCESTUDIO_SAMPLE_PLUGINS "Build the sample plug-ins into the plugins folder" ON)
-if (MIKUDANCESTUDIO_SAMPLE_PLUGINS)
-    add_subdirectory(samples/plugins/composition_tools)
-    set_target_properties(composition_tools PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:MikuDanceStudio>/plugins")
-endif()
-
 if(BUILD_TESTING)
     # Plug-ins: loading and menu with real DLLs, scene access with the real
     # registrars and undo ring (the user interface is stubbed in the test).

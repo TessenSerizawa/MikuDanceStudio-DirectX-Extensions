@@ -1,19 +1,22 @@
 # Versions and releases / 版本与发布
 
 The root `VERSION` file is the single editable product version, starting at
-`10.00`. CMake generates the C++ version header and Windows EXE version resource;
+`1.00`. CMake generates the C++ version header and Windows EXE version resource;
 the About dialog, Conan metadata and ZIP filenames read the same value.
 MMD 9.32 remains the behavioral reference, not this project's release number.
+This fork counts its own versions; the upstream MikuDanceStudio version it is based
+on is `kUpstreamVersion` in `cmake/version.hpp.in` and is shown in the About dialog.
+Update it after merging from upstream.
 
-版本只修改根目录 `VERSION`，格式为 `主版本.两位次版本`，例如 `10.00`、
-`10.01`、`10.08`、`11.00`。不要在源码里单独修改版本，不使用浮点数表示版本。
-Windows 数值版本的 `10.00` 为 `10.0.0.0`，显示文本仍为 `10.00`。
+版本只修改根目录 `VERSION`，格式为 `主版本.两位次版本`，例如 `1.00`、
+`1.01`、`1.08`、`2.00`。不要在源码里单独修改版本，不使用浮点数表示版本。
+Windows 数值版本的 `1.00` 为 `1.0.0.0`，显示文本仍为 `1.00`。
 
 ## Release requirements / 发布规范
 
 - Public GitHub Release titles and descriptions must be written in English,
   including change summaries, validation results and installation instructions.
-  Use the title `MikuDanceStudio vMAJOR.MINOR`.
+  Use the title `MikuDanceStudio DirectX Extensions vMAJOR.MINOR`.
 - Release both Windows architectures together: x64 and x86, C++17, `Release`,
   `BUILD_TESTING=ON` and `MIKUDANCESTUDIO_DIAG=OFF`. The release workflow is the
   authoritative build and test gate; both architecture jobs must succeed before
@@ -37,13 +40,13 @@ Windows 数值版本的 `10.00` 为 `10.0.0.0`，显示文本仍为 `10.00`。
 
 Check the working tree and changes since the previous release. Update only the
 root `VERSION` for the product version, validate it with
-`python scripts/release.py --tag v10.00`, and commit the intended changes. Replace
-`10.00` in these examples with the version being released. Push the source commit
+`python scripts/release.py --tag v1.00`, and commit the intended changes. Replace
+`1.00` in these examples with the version being released. Push the source commit
 and its matching annotated tag:
 
 ```sh
-git tag -a v10.00 -m "MikuDanceStudio 10.00"
-git push origin main v10.00
+git tag -a v1.00 -m "MikuDanceStudio DirectX Extensions 1.00"
+git push origin main v1.00
 ```
 
 `.github/workflows/release.yml` checks that the tag exactly matches `VERSION`,
@@ -80,7 +83,7 @@ the release complete; commit titles alone are not the release description. Save
 the reviewed text as a UTF-8 file and update the existing release with:
 
 ```sh
-gh release edit v10.00 --title "MikuDanceStudio v10.00" --notes-file out/release-notes-v10.00.md
+gh release edit v1.00 --title "MikuDanceStudio DirectX Extensions v1.00" --notes-file out/release-notes-v1.00.md
 ```
 
 Example description (replace the changes, test counts and run link with the
@@ -110,14 +113,39 @@ for the required Microsoft runtimes.
 3. Download all four public release assets. Verify each ZIP against its SHA-256
    file, check archive integrity and the packaged file list, and confirm that
    `VERSION` and the EXE version resource match the tag. Check the PE architecture
-   of both `MikuDanceStudio.exe` and `Data/MMDxShow.dll` in each ZIP.
+   of both `MikuDanceStudio-DirectX-Extensions.exe` and `Data/MMDxShow.dll` in each ZIP.
 4. Apply and read back the English release notes, then share the release page
    link and the verified build/test result.
 
 ## Package and runtime / 压缩包与运行环境
 
-Each ZIP contains `MikuDanceStudio.exe`, `Data/MMDxShow.dll`, version/readme and
-license files. MME and the default toon textures are embedded in the executable.
+Each ZIP is built by `scripts/release.py` from an explicit file list, so test
+programs, logs and the settings in the local `Data` folder never get in:
+
+| Path | Contents |
+|---|---|
+| `MikuDanceStudio-DirectX-Extensions.exe`, `Data/MMDxShow.dll` | The program and its AVI source filter |
+| `dxcompiler.dll`, `dxil.dll` | DirectX Shader Compiler for SM6 effects (`dxil.dll` only when the DXC package has one) |
+| `plugins/README.txt` | The plug-in folder with a short note; no plug-ins are included |
+| `effects/*.fx` | Example effects of this repository |
+| `docs/`, `include/` | DX11 / DX12 and plug-in documents, and the plug-in header |
+| `README.md`, `RELEASES.md`, `VERSION`, `res/README.md` | Version and readme files |
+| `LICENSE`, `licenses/` | License files, including DXC's own |
+| `mikudancestudio.sh`, `LINUX.md` | Launcher for Wine (x64 only) |
+
+MME and the default toon textures are embedded in the executable.
+
+The packager downloads the DXC version pinned in `scripts/release.py` from
+nuget.org into `out/dxc` once. Without network access pass a downloaded NuGet
+package, release ZIP or unpacked folder with `--dxc PATH`; `--no-dxc` leaves SM6
+support out. If that DXC has no build for the architecture (x86), the ZIP is still
+written, with a warning, and SM6 effects do not work in it. The Windows SDK copy
+that CMake puts beside the EXE is never packaged. To test with the DLLs that are
+shipped, configure with `-DMIKUDANCESTUDIO_DXC_DIR=<folder of the unpacked DLLs>`.
+
+`full_v1_4_2_sm5.fx`, `full_v1_4_2_sm6.fx`, `sm5_outline.fx` and
+`sm5_outline_smooth.fx` are derived from `full.fx` by other authors. They are left
+out unless `--with-full-fx` is given; check its redistribution terms first.
 `LICENSE` contains the MIT license for MikuDanceStudio's own code.
 `licenses/MikuMikuDance.txt` preserves the original MikuMikuDance permission
 statement and disclaimer; the extracted resources described in `res/README.md`
@@ -125,17 +153,23 @@ retain their original terms. `licenses/Bullet.txt` contains the Bullet license.
 External models, motions and effects are not included. Extract the entire folder
 and keep the `Data` subdirectory next to the EXE.
 
-Install the Microsoft Visual C++ 2015–2022 Redistributable for the chosen
-architecture (x64 needs only its OpenMP runtime, `vcomp140.dll`) and the DirectX
-End-User Runtimes (June 2010). x64 imports `d3dx9_43.dll`;
-x86 imports `d3dx9_32.dll`. These Microsoft runtime installers are not bundled.
+Runtimes, not bundled:
+
+- x64: the DirectX End-User Runtimes (June 2010) for `d3dx9_43.dll`. The C++
+  runtime is linked into the EXE (`MIKUDANCESTUDIO_STATIC_CRT`, on by default), so
+  the Visual C++ Redistributable and `vcomp140.dll` are not needed.
+- x86: the same DirectX runtimes for `d3dx9_32.dll`, and the Microsoft Visual C++
+  2015–2022 Redistributable (x86).
+
+DX11, DX12 and SM4 / SM5 effects also use `d3dcompiler_47.dll`, which is part of
+Windows 10 and later.
 The release workflow installs the checksum-pinned Microsoft runtime on its runner
 before CTest and saves JUnit results plus CTest logs, including on failure. GPU
 tests may explicitly skip with code 77 when the required device is unavailable;
 a skip is not a GPU parity result. Optional local `ray.fx` tests are enabled only
 when `MIKUDANCESTUDIO_RAY_TEST_EFFECT` is configured; CI does not supply that asset.
 
-压缩包需完整解压，运行库未打包。CI 构建不依赖本机安装的 MMD 或任何模型。
+压缩包需完整解压，微软运行库（DirectX June 2010，x86 另需 VC++ 2015–2022）未打包；x64 的 C++ 运行库已静态链接。CI 构建不依赖本机安装的 MMD 或任何模型。
 
 ## Reproduce the release build
 
@@ -160,7 +194,7 @@ cmake --build out/ci/build --config Release --parallel 4
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 ctest --test-dir out/ci/build -C Release --output-on-failure --timeout 90 --no-tests=error
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python scripts/release.py --tag v10.00 --build-dir out/ci/build --arch x64
+python scripts/release.py --tag v1.00 --build-dir out/ci/build --arch x64
 ```
 
 For x86 use `profiles/x86`, `-A Win32`, `--arch x86` and a separate output folder.

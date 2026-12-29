@@ -1,7 +1,7 @@
 /* ===========================================================================
  * MikuDanceStudio plug-in API  (docs/PLUGINS.md)
  *
- * A plug-in is a DLL in the "plugins" folder beside MikuDanceStudio.exe
+ * A plug-in is a DLL in the "plugins" folder beside the program (EXE)
  * (plugins\name.dll or plugins\name\name.dll) of the same architecture as the
  * application, exporting one function:
  *

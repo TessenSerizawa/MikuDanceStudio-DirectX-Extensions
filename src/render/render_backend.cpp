@@ -2108,7 +2108,7 @@ bool HandleSettingsCommand(HWND hwnd, unsigned id) {
 } // namespace
 
 const wchar_t* AppTitleName() {
-    return Settings().mmdTitle ? L"MikuMikuDance" : L"MikuDanceStudio";
+    return Settings().mmdTitle ? L"MikuMikuDance" : L"MikuDanceStudio DirectX Extensions";
 }
 
 bool WriteExrFile(const wchar_t* path, const std::vector<float>& rgba, std::uint32_t width,

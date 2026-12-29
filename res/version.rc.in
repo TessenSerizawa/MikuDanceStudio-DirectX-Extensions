@@ -13,11 +13,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "MikuDanceStudio\0"
+            VALUE "FileDescription", "MikuDanceStudio DirectX Extensions\0"
             VALUE "FileVersion", "@MDS_VERSION@\0"
-            VALUE "InternalName", "MikuDanceStudio\0"
-            VALUE "OriginalFilename", "MikuDanceStudio.exe\0"
-            VALUE "ProductName", "MikuDanceStudio\0"
+            VALUE "InternalName", "MikuDanceStudio-DirectX-Extensions\0"
+            VALUE "OriginalFilename", "MikuDanceStudio-DirectX-Extensions.exe\0"
+            VALUE "ProductName", "MikuDanceStudio DirectX Extensions\0"
             VALUE "ProductVersion", "@MDS_VERSION@\0"
         END
     END

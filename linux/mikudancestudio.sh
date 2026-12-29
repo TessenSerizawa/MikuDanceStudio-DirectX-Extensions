@@ -39,7 +39,7 @@ usage() {
 
 Environment:
   WINE                      wine command (default: wine)
-  MIKUDANCESTUDIO_EXE       path of MikuDanceStudio.exe
+  MIKUDANCESTUDIO_EXE       path of MikuDanceStudio-DirectX-Extensions.exe
   MIKUDANCESTUDIO_PREFIX    Wine prefix to use
   MIKUDANCESTUDIO_DLL_DIR   folder with your own d3dx9_43.dll, d3dcompiler_43.dll and
                             d3dcompiler_47.dll (64-bit); winetricks is not used then
@@ -54,7 +54,7 @@ Environment:
 
 環境変数:
   WINE                      wine コマンド（省略時: wine）
-  MIKUDANCESTUDIO_EXE       MikuDanceStudio.exe の場所
+  MIKUDANCESTUDIO_EXE       MikuDanceStudio-DirectX-Extensions.exe の場所
   MIKUDANCESTUDIO_PREFIX    使用する Wine prefix
   MIKUDANCESTUDIO_DLL_DIR   自分で用意した d3dx9_43.dll、d3dcompiler_43.dll、
                             d3dcompiler_47.dll（64ビット版）のフォルダー。指定すると winetricks を使わない
@@ -85,8 +85,8 @@ case $renderer in '' | dx9 | dx11 | dx12) ;; *) die "--renderer must be dx9, dx1
 exe=${MIKUDANCESTUDIO_EXE:-}
 if [ -z "$exe" ]; then
     for candidate in "$here" "$here/.." "$here/../out/ci/build/Release" "$here/../build/Release"; do
-        if [ -f "$candidate/MikuDanceStudio.exe" ]; then
-            exe=$candidate/MikuDanceStudio.exe
+        if [ -f "$candidate/MikuDanceStudio-DirectX-Extensions.exe" ]; then
+            exe=$candidate/MikuDanceStudio-DirectX-Extensions.exe
             break
         fi
     done
@@ -99,8 +99,8 @@ problem() { problems=$((problems + 1)); printf 'x ' >&2; text "$@" >&2; }
 
 check() {
     [ -n "$exe" ] && [ -f "$exe" ] ||
-        problem "MikuDanceStudio.exe was not found. Put this script next to it, or set MIKUDANCESTUDIO_EXE." \
-            "MikuDanceStudio.exe が見つかりません。このスクリプトを同じフォルダーに置くか、MIKUDANCESTUDIO_EXE で指定してください。"
+        problem "MikuDanceStudio-DirectX-Extensions.exe was not found. Put this script next to it, or set MIKUDANCESTUDIO_EXE." \
+            "MikuDanceStudio-DirectX-Extensions.exe が見つかりません。このスクリプトを同じフォルダーに置くか、MIKUDANCESTUDIO_EXE で指定してください。"
     [ "$(uname -m)" = x86_64 ] ||
         problem "a 64-bit x86 computer is required" "64ビットの x86 パソコンが必要です"
     if ! have "$WINE"; then
