@@ -1,11 +1,10 @@
 # Linux で動かす
-
-MikuDanceStudio は Windows 用のプログラムのまま、Wine の上で動く。DX9 は DXVK、
-DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換する。
+DX9 は DXVK、
+DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換される。
 
 ## 必要なもの
 
-| もの | 補足 |
+| 項目 | 補足 |
 | --- | --- |
 | x86_64 の Linux と Vulkan ドライバー | Mesa 25 以降、または NVIDIA 550 以降が目安 |
 | Wine 11 以降 | 9.0 では DX11 / DX12 の画面が表示されない |
@@ -29,7 +28,7 @@ DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換する。
 
 初回の準備で次のものを取得する。DXVK と VKD3D-Proton は SHA-256 を照合する。
 
-| もの | 取得元 |
+| 項目 | 取得元 |
 | --- | --- |
 | DXVK 2.7.1 | GitHub の doitsujin/dxvk |
 | VKD3D-Proton 3.0.1 | GitHub の HansKristian-Work/vkd3d-proton |
@@ -43,7 +42,7 @@ Microsoft の DLL は MikuDanceStudio には同梱していない。自分で用
 `~/.cache/mikudancestudio`（ダウンロード）の 2 つで、普段使っている `~/.wine` には触らない。
 やり直すときは `--setup`、完全に消すときはこの 2 つのフォルダーを削除する。
 
-## Windows 版と違うところ
+## Windows 版との相違点
 
 * **AVI 出力**: Wine の DirectShow は AVI ファイルを書けないため、組み込みの書き出し処理を使う。
   無圧縮で、コーデックは選べない。1 GB ごとに区切る OpenDML 形式なので、2 GB を超えても読める。
@@ -52,7 +51,7 @@ Microsoft の DLL は MikuDanceStudio には同梱していない。自分で用
 * **物理演算**: 三角関数の丸めを Windows と揃えるため、C ランタイムを EXE に組み込んでいる
   （CMake の `MIKUDANCESTUDIO_STATIC_CRT`、x64 の既定は ON）。
 
-## 困ったとき
+## トラブルシューティング
 
 * **起動直後に落ちる**: 画面のリフレッシュレートが 0 Hz と報告される環境（リモート画面など）では
   DXVK が落ちる。`--desktop 1600x900` を付ける。
