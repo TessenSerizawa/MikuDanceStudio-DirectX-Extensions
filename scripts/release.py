@@ -13,17 +13,12 @@ ROOT = Path(__file__).resolve().parents[1]
 # puts beside the EXE is for local use; packages ship the redistributable one.
 DXC_VERSION = "1.10.2611.19"
 DXC_URL = ("https://www.nuget.org/api/v2/package/Microsoft.Direct3D.DXC/" + DXC_VERSION)
-DXC_SHA256 = ""  # of the .nupkg; empty = only print the value that was downloaded
+DXC_SHA256 = "df55c8830e00dbda9b43331bc9fded0c48f9429f5ca1a5349d8b5aac4bb22a9d"  # of the .nupkg
 
 # The EXE and the ZIP carry the name of this fork.
 PRODUCT = "MikuDanceStudio-DirectX-Extensions"
 
 MACHINES = {"x86": 0x14C, "x64": 0x8664}
-
-# Written on top of full.fx by other authors: left out unless --with-full-fx says
-# that its redistribution terms have been checked.
-FULL_FX_DERIVED = {"full_v1_4_2_sm5.fx", "full_v1_4_2_sm6.fx",
-                   "sm5_outline.fx", "sm5_outline_smooth.fx"}
 
 PLUGINS_NOTE = """\
 MikuDanceStudio 専用のプラグイン (.dll) をこのフォルダーに入れます。
@@ -94,7 +89,8 @@ def read_dxc(source, arch):
             if base in ("dxcompiler.dll", "dxil.dll") and arch in (p.lower() for p in parts[:-1]):
                 found[base] = entries[name]()
                 check_machine(name, found[base], arch)
-            elif re.fullmatch(r"(license|thirdpartynotices).*\.(txt|md|rtf)", base):
+            elif ("include" not in parts and  # headers are not shipped
+                  re.fullmatch(r"(licen[cs]e|thirdpartynotices).*\.(txt|md|rtf)", base)):
                 licenses[f"licenses/DirectXShaderCompiler/{parts[-1]}"] = entries[name]()
     finally:
         if bundle is not None:
@@ -106,7 +102,7 @@ def read_dxc(source, arch):
     return {**found, **licenses}
 
 
-def package(build_dir, arch, output, dxc=None, use_dxc=True, with_full_fx=False):
+def package(build_dir, arch, output, dxc=None, use_dxc=True):
     release = build_dir / "Release"
     files = {
         f"{PRODUCT}.exe": release / f"{PRODUCT}.exe",
@@ -124,8 +120,7 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True, with_full_fx=False)
             ROOT / "include/mikudancestudio/plugin/mds_plugin.h",
     }
     for effect in sorted((ROOT / "docs/examples").glob("*.fx")):
-        if with_full_fx or effect.name not in FULL_FX_DERIVED:
-            files[f"effects/{effect.name}"] = effect
+        files[f"effects/{effect.name}"] = effect
     if arch == "x64":
         files["mikudancestudio.sh"] = ROOT / "linux/mikudancestudio.sh"
         files["LINUX.md"] = ROOT / "docs/LINUX.md"
@@ -180,8 +175,6 @@ def main():
                              f"(default: download {DXC_VERSION} from nuget.org into out/dxc)")
     parser.add_argument("--no-dxc", action="store_true",
                         help="Package without dxcompiler.dll (no SM6 effects)")
-    parser.add_argument("--with-full-fx", action="store_true",
-                        help="Include the example effects derived from full.fx")
     args = parser.parse_args()
     value = version()
     if args.tag is not None and args.tag != f"v{value}":
@@ -189,8 +182,7 @@ def main():
     if args.build_dir:
         if not args.arch:
             parser.error("--build-dir requires --arch")
-        package(args.build_dir, args.arch, args.output, args.dxc, not args.no_dxc,
-                args.with_full_fx)
+        package(args.build_dir, args.arch, args.output, args.dxc, not args.no_dxc)
     else:
         print(value)
 

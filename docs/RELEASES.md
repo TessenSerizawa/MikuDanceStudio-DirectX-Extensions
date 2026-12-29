@@ -144,8 +144,8 @@ that CMake puts beside the EXE is never packaged. To test with the DLLs that are
 shipped, configure with `-DMIKUDANCESTUDIO_DXC_DIR=<folder of the unpacked DLLs>`.
 
 `full_v1_4_2_sm5.fx`, `full_v1_4_2_sm6.fx`, `sm5_outline.fx` and
-`sm5_outline_smooth.fx` are derived from `full.fx` by other authors. They are left
-out unless `--with-full-fx` is given; check its redistribution terms first.
+`sm5_outline_smooth.fx` are derived from `full.fx`, which may be redistributed. Keep the
+credits at the top of these files.
 `LICENSE` contains the MIT license for MikuDanceStudio's own code.
 `licenses/MikuMikuDance.txt` preserves the original MikuMikuDance permission
 statement and disclaimer; the extracted resources described in `res/README.md`

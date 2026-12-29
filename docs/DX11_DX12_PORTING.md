@@ -527,8 +527,8 @@ shared texture2D MaskMap : RENDERCOLORTARGET;
 CMake は `MIKUDANCESTUDIO_DXC_DIR` で指定したフォルダ、未指定ならビルドに使う Windows SDK の
 `bin\<版>\x64` から自動でコピーします。配布用の ZIP には、`scripts/release.py` が
 NuGet の `Microsoft.Direct3D.DXC` から取り出した DLL とライセンスを入れます
-（[手順](RELEASES.md#package-and-runtime--压缩包与运行环境)）。DXC 1.8.2505 以降は自分で署名するので、
-`dxil.dll` が付いていなくても動きます。
+（[手順](RELEASES.md#package-and-runtime--压缩包与运行环境)）。DXC 1.8.2505 以降は内蔵の検証機能で
+署名するとされていますが、`dxil.dll` なしの構成はまだ確かめていません。
 
 ### アプリでの使い方
 

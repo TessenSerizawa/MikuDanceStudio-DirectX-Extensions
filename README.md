@@ -1,234 +1,195 @@
 # MikuDanceStudio DirectX Extensions
 
-An unofficial fork of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)
-(based on 10.19) that adds DirectX 11 / 12 renderers, SM5 / SM6 effects with
-geometry, hull, domain and compute shaders, and plug-ins.
-
-[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.19）の非公式フォークです。
-DirectX 11 / 12 での描画、SM5 / SM6 エフェクト（ジオメトリ・ハル・ドメイン・コンピュート
-シェーダー）、プラグインに対応しています。DirectX 9 での描画も残しています。
-
-[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（基于 10.19）的非官方分支，
-增加了 DirectX 11 / 12 渲染、SM5 / SM6 效果和插件支持。
-
-- [DirectX 11 / 12](docs/DX11_DX12_PORTING.md)
-- [Plug-ins / プラグイン](docs/PLUGINS.md)
-- [Example effects / エフェクトの例](docs/examples)
-
-Product version: [VERSION](VERSION). Release instructions: [RELEASES.md](docs/RELEASES.md).
-
-Documentation / 文档索引 / ドキュメント: [docs](docs/README.md).
-
-[English](#english) | [中文](#中文) | [日本語](#日本語)
-
-MME is compiled directly into the EXE; see [integration](third_party/mmeffect/README.md).
-MME 已静态内置于 EXE；当前对齐状态、修复清单和验证边界见 [PORTING_STATUS](docs/PORTING_STATUS.md)。
-All builds require Python 3 / 所有构建均需要 Python 3 / Python 3 が必要です。
-
----
-
-## English
-
-MikuDanceStudio is a Windows desktop 3D dance animation studio written in C++:
-load PMD/PMX models, VMD motions and VPD poses, edit bones / morphs / camera /
-lighting / accessories in a DirectX 9 viewport, with built-in Bullet 2.75 rigid
-body physics, AVI video recording, VSQ lip-sync import, and animation data
-export.
-
-This project is a continuation of a behavior-level port of
-[MikuMikuDance](https://learnmmd.com/downloads/) v9.32 x64: the observable behavior
-of the original program (UI, file formats, rendering, physics solve order) is
-the alignment target, rebuilt with a modern toolchain
-(MSVC v143 / CMake / Conan 2).
-
-### Features
-
-* **Models**: PMD / PMX loading (incl. BDEF4/SDEF weights), bone trees, IK,
-  morphs, toon rendering
-* **Animation**: VMD load/save, VPD export, frame editor (bone / morph /
-  camera / lighting / self-shadow / accessory tracks), frame playback
-  with physics preview
-* **Physics**: Bullet 2.75 rigid bodies + constraints (6DOF spring),
-  deterministic solve order
-* **Rendering**: DirectX 9 fixed pipeline + optional SM2/SM3 effect chain
-  (HDR RT), toon textures, ground shadows, stereoscopic 3D (NVIDIA 3D Vision)
-* **Multimedia**: WAV playback / AVI recording (DirectShow, incl. the MMDxShow push
-  source filter), VSQ lip-sync import, Kinect skeleton input
-* **UI**: EN/JP bilingual, 168-control main window, timeline, accessory
-  editing, undo/redo
-
-### Building from Source
-
-Dependencies: Windows 10/11, Visual Studio 2022 (v143 toolset + Desktop
-development with C++ workload), [CMake](https://cmake.org/) ≥ 3.21,
-[Conan](https://conan.io/) 2.x, and Python 3 (D3DX import generation and MME resources).
-
-```powershell
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
-cmake --build out/ci/build --config Release
-```
-
-Artifacts: `out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe` (the GUI application) and
-`out/ci/build/Release/MMDxShow.dll` (DirectShow push source filter). Place the DLL
-under `Data/` next to the EXE, as the release packager does. Default toon textures
-are embedded; optional `Data/toon01.bmp..toon10.bmp` override them.
-
-> Note: the Conan profiles under `profiles/` assume a Windows + MSVC host; if
-> your default profile is already set up that way, you can simply
-> `include(default)`.
-
-### Acknowledgments
-
-* [MikuMikuDance](https://learnmmd.com/downloads/) (Yu Higuchi) — the program
-  whose behavior this project aligns to; thank you for two decades of
-  contribution to the creative community
-* [Bullet Physics](https://github.com/bulletphysics/bullet3) (zlib license)
-* The MikuMikuEffect (MME) community effect ecosystem — the 37 `Exp*` APIs in
-  `exports/` are compatible with it
-
-### License
-
-MikuDanceStudio's own code is licensed under the [MIT License](LICENSE).
-Original MikuMikuDance material retains its original terms; the permission
-statement and disclaimer from its readme are preserved in
-[licenses/MikuMikuDance.txt](licenses/MikuMikuDance.txt). The extracted resources
-described in [res/README.md](res/README.md) are outside the MIT grant.
-Third-party components follow their own licenses:
-Bullet Physics (zlib), DirectX SDK / Windows SDK (Microsoft EULA).
-
----
-
-## 中文
-
-MikuDanceStudio 是一个用 C++ 编写的 Windows 桌面 3D 舞蹈动画工作室：加载 PMD/PMX 模型、
-VMD 动作和 VPD 姿态，在 DirectX 9 视口中编辑骨骼/形态/相机/照明/附件，内建 Bullet 2.75
-刚体物理、AVI 视频录制与 VSQ 口型导入，并可导出动画数据。
-
-本工程是 [MikuMikuDance](https://learnmmd.com/downloads/) v9.32 x64 行为级移植的延续：
-以原版程序的可观测行为（UI、文件格式、渲染、物理求解序列）为对齐目标，在现代工具链
-（MSVC v143 / CMake / Conan 2）下重建整个应用程序。
-
-### 功能
-
-* **模型**：PMD / PMX（含 BDEF4/SDEF 权重）加载，骨骼树、IK、形态（morph）、toon 渲染
-* **动画**：VMD 加载/保存、VPD 导出、帧编辑器（骨骼/形态/相机/照明/自阴影/附件轨道）、
-  帧回放与物理预览
-* **物理**：Bullet 2.75 刚体 + 约束（6DOF spring），确定性求解顺序
-* **渲染**：DirectX 9 固定管线 + 可选 SM2/SM3 特效链（HDR RT）、toon 纹理、地面阴影、
-  立体视觉（NVIDIA 3D Vision）
-* **多媒体**：WAV 播放 / AVI 录制（DirectShow，含 MMDxShow 推源过滤器）、VSQ 口型导入、
-  Kinect 骨骼输入
-* **UI**：EN/JP 双语、168 控件主窗口、时间轴、附件编辑、撤销/重做
-
-### 从源码构建
-
-依赖：Windows 10/11、Visual Studio 2022（v143 工具集 + C++ 桌面开发工作负载）、
-[CMake](https://cmake.org/) ≥ 3.21、[Conan](https://conan.io/) 2.x、Python 3。
-
-```powershell
-conan profile detect --force
-conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
-conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
-cmake --build out/ci/build --config Release
-```
-
-产物：`out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe`（GUI 主程序）、`out/ci/build/Release/MMDxShow.dll`
-（DirectShow 推源过滤器）。将 DLL 放入 EXE 旁的 `Data/` 目录；发布打包会自动安排。
-默认 toon 贴图已内嵌，也可以用 `Data/toon01.bmp..toon10.bmp` 覆盖。
-
-> 说明：`profiles/` 下的 Conan profile 假定主机为 Windows + MSVC；若你的默认 profile
-> 已如此设置，可直接 `include(default)`。
-
-### 致谢
-
-* [MikuMikuDance](https://learnmmd.com/downloads/)（樋口優）——
-  本工程对齐行为的目标程序，感谢二十年来对创作社区的贡献
-* [Bullet Physics](https://github.com/bulletphysics/bullet3)（zlib 许可）
-* MikuMikuEffect（MME）社区特效生态 —— `exports/` 的 37 个 `Exp*` API 与之兼容
-
-### 许可
-
-MikuDanceStudio 自有代码采用 [MIT 许可](LICENSE)。原版 MikuMikuDance 的内容保留原有条款，
-其 readme 中的许可声明和免责声明原文保存在
-[licenses/MikuMikuDance.txt](licenses/MikuMikuDance.txt)。
-[res/README.md](res/README.md) 所述的原版提取资源不在 MIT 授权范围内。
-第三方组件遵循各自许可：Bullet Physics（zlib）、
-DirectX SDK / Windows SDK（微软 EULA）。
+[日本語](#日本語) | [English](#english)
 
 ---
 
 ## 日本語
 
-MikuDanceStudio は C++ で書かれた Windows デスクトップ向け 3D ダンスアニメーション
-スタジオです。PMD/PMX モデル、VMD モーションと VPD ポーズを読み込み、DirectX 9
-ビューポート上でボーン／モーフ／カメラ／照明／アクセサリを編集できます。
-Bullet 2.75 剛体物理、AVI 動画録画、VSQ リップシンク、アニメーションデータの
-エクスポートを内蔵しています。
+[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.19）を基に、**DirectX 11 / 12 での描画**と
+**Shader Model 5 / 6 のエフェクト**に対応させた非公式フォークです。
 
-本プロジェクトは [MikuMikuDance](https://learnmmd.com/downloads/) v9.32 x64 の
-動作レベルでの移植を継続するものです。オリジナルの観測可能な動作（UI、ファイル
-フォーマット、レンダリング、物理求解の順序）を合わせ込みの目標とし、現代的な
-ツールチェーン（MSVC v143 / CMake / Conan 2）でアプリケーション全体を再構築します。
+MikuDanceStudio は、MikuMikuDance（MMD）v9.32 の動作を C++ で再現した 3D ダンスアニメーション制作ソフトです。
+PMD / PMX モデル、VMD モーション、PMM プロジェクトを読み込めます。MikuMikuEffect（MME）を内蔵しているので、
+MME 用のエフェクトも追加のインストールなしで使えます。
 
-### 機能
+> MMD、MME、MikuDanceStudio の作者とは関係のない、個人による改造版です。
+> このフォークで起きた不具合は、元の作者ではなくこのリポジトリの Issues へお知らせください。
 
-* **モデル**：PMD / PMX（BDEF4/SDEF ウェイト対応）読み込み、ボーンツリー、IK、
-  モーフ、トゥーンレンダリング
-* **アニメーション**：VMD 読み込み／保存、VPD エクスポート、フレームエディタ
-  （ボーン／モーフ／カメラ／照明／セルフシャドウ／アクセサリトラック）、物理プレビュー付き
-  フレーム再生
-* **物理**：Bullet 2.75 剛体＋コンストレイント（6DOF スプリング）、決定論的な
-  求解順序
-* **レンダリング**：DirectX 9 固定機能パイプライン＋オプションの SM2/SM3
-  エフェクトチェーン（HDR RT）、トゥーンテクスチャ、地面影、立体視
-  （NVIDIA 3D Vision）
-* **マルチメディア**：WAV 再生 / AVI 録画（DirectShow、MMDxShow プッシュソースフィルタ
-  含む）、VSQ リップシンク、Kinect スケルトン入力
-* **UI**：英／日バイリンガル、168 コントロールのメインウィンドウ、タイムライン、
-  アクセサリ編集、元に戻す／やり直し
+### このフォークで加えた機能
 
-### ソースからのビルド
+**描画**
 
-必要環境：Windows 10/11、Visual Studio 2022（v143 ツールセット＋「C++ による
-デスクトップ開発」ワークロード）、[CMake](https://cmake.org/) ≥ 3.21、
-[Conan](https://conan.io/) 2.x、Python 3。
+- DirectX 9 / 11 / 12 の切り替え。DX11 / DX12 でも従来の MME エフェクト（SM2 / SM3）が動きます。
+- 使用する GPU の選択、アンチエイリアス、垂直同期、フレームレート上限
+- 10bit / HDR 出力とトーンマップ
+- モデルや材質ごとのテッセレーション（面を分割して丸める）
+
+**エフェクト**
+
+- SM5（DX11 / DX12）と SM6（DX12）のエフェクト
+- ジオメトリ、ハル、ドメイン、コンピュートシェーダー
+- タンジェント、なめらかな法線、ボーンの向きなどの追加の頂点入力
+- モデルと同じ名前の `.emd` があれば、エフェクトを自動で割り当て
+- パスごとの GPU 処理時間の表示、RenderDoc での取り込み
+
+**本体**
+
+- 専用プラグイン（DLL）
+- MP4（H.264 / H.265）、連番 PNG、連番 EXR の出力
+- 自動保存と、異常終了後の復元
+- Linux（Wine）用の起動スクリプト
+
+### 動作環境
+
+| | |
+|---|---|
+| OS | Windows 10 / 11（64bit） |
+| GPU | DX11 / DX12 は機能レベル 11_0 以上を推奨。SM6 のエフェクトには SM6 対応の GPU とドライバーが必要 |
+| 必要なもの | [DirectX エンドユーザーランタイム（June 2010）](https://www.microsoft.com/en-us/download/details.aspx?id=8109) |
+| Linux | Wine 11 以降（[詳細](docs/LINUX.md)） |
+
+### 使い方
+
+1. [Releases](../../releases) から zip をダウンロードし、**フォルダーごと**展開します。
+2. `MikuDanceStudio-DirectX-Extensions.exe` を起動します。
+3. **最初は DirectX 9 で動きます。** 「ファイル → 描画API」で DirectX 11 か 12 を選び、再起動します。
+   使用中の API は、タイトルバーに `[DX12]` のように表示されます。
+
+画質や出力形式は「ファイル → 描画設定」、GPU は「ファイル → GPU」で変えられます。
+コマンドラインでも指定できます。
+
+```powershell
+.\MikuDanceStudio-DirectX-Extensions.exe --renderer=dx12 "C:\path\scene.pmm"
+```
+
+### エフェクトの対応
+
+| エフェクト | DX9 | DX11 | DX12 |
+|---|:-:|:-:|:-:|
+| SM2 / SM3（従来の MME 用） | ○ | ○ | ○ |
+| SM4 / SM5 | - | ○ | ○ |
+| SM6 | - | - | ○ |
+
+書き方の例を [docs/examples](docs/examples) に入れています（zip では `effects` フォルダー）。
+
+| ファイル | 内容 | 割り当て先 |
+|---|---|---|
+| `full_v1_4_2_sm5.fx` / `full_v1_4_2_sm6.fx` | full.fx の SM5 / SM6 版 | モデル |
+| `sm6_basic.fx` | SM6 の基本形 | モデル |
+| `sm5_outline.fx` / `sm5_outline_smooth.fx` | 画面上で太さが一定の輪郭線 | モデル |
+| `sm5_hair_highlight.fx` | 髪の天使の輪 | 髪の材質 |
+| `sm5_tessellation_gs.fx` | テッセレーションとジオメトリシェーダーの輪郭 | モデル |
+| `sm5_adjacency_lines.fx` | 隣の面を調べて引く輪郭線 | モデル |
+| `sm5_tangent_check.fx` | タンジェントと法線マップの確認用 | モデル |
+| `sm5_compute_softfocus.fx` | コンピュートシェーダーのソフトフォーカス | アクセサリ（.x） |
+| `sm5_compute_histogram.fx` | 画面の明るさの分布を表示 | アクセサリ（.x） |
+| `sm5_indirect_snow.fx` | 雪を降らせる | アクセサリ（.x） |
+| `sm5_layered_viewports.fx` | 画面を 4 分割して見比べる | アクセサリ（.x） |
+
+### 制限
+
+- **MMD 用のプラグインは動きません。** 使うには、このソフト用に作り直す必要があります（[作り方](docs/PLUGINS.md)）。
+- NVIDIA 3D Vision の立体視は DX9 だけで動きます。
+- そのほかの DX11 / DX12 の制限は[こちら](docs/DX11_DX12_PORTING.md#制限ネイティブ-dx11--dx12)にまとめています。
+
+### 不具合の報告
+
+Issues に次のものを添えてください。モデルやモーションは、配布元の規約で再配布できる場合だけ添付してください。
+
+- 使った API（DX9 / DX11 / DX12）と、「描画設定 → 描画情報」の内容
+- 再現する手順と、使ったエフェクトの名前
+- 異常終了した場合は、`Data\CrashDumps` の `.dmp` ファイル（ファイルの場所など、PC の情報が含まれることがあります）
+
+### ビルド
+
+手順は[英語の節](#building-from-source)にあります（コマンドは共通）。配布用 zip の作り方は
+[RELEASES.md](docs/RELEASES.md) を参照してください。
+
+### 文書
+
+- [DX11 / DX12 対応](docs/DX11_DX12_PORTING.md)：設定、エフェクトの書き方、制限
+- [プラグイン](docs/PLUGINS.md)：使い方と作り方
+- [Linux で動かす](docs/LINUX.md)
+- [そのほかの文書](docs/README.md)（主に中国語）
+
+### 謝辞
+
+- [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)：このフォークの基になったソフト
+- [MikuMikuDance](https://learnmmd.com/downloads/)：樋口優 氏
+- MikuMikuEffect：舞力介入P 氏
+- `full.fx`：舞力介入P 氏、改変 beat32lop 氏
+- [Bullet Physics](https://github.com/bulletphysics/bullet3)、
+  [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler)
+
+### ライセンス
+
+独自のコードは [MIT ライセンス](LICENSE)です。次のものは MIT ライセンスの対象外で、それぞれの条件に従います。
+
+- MMD 由来の素材（アイコン、toon など。[許諾文](licenses/MikuMikuDance.txt)、[一覧](res/README.md)）
+- `full.fx` を基にしたエフェクト（`full_v1_4_2_*.fx`、`sm5_outline*.fx`）
+- Bullet Physics（zlib）、DirectX Shader Compiler、DirectX SDK / Windows SDK
+
+---
+
+## English
+
+An unofficial fork of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio) (based on 10.19) that adds
+**DirectX 11 / 12 renderers** and **Shader Model 5 / 6 effects**.
+
+MikuDanceStudio is a C++ reconstruction of MikuMikuDance (MMD) v9.32. It loads PMD / PMX models, VMD motions and
+PMM projects, and has MikuMikuEffect (MME) built in.
+
+> This fork is not affiliated with the authors of MMD, MME or MikuDanceStudio.
+> Please report problems with it here, not to them.
+
+### What this fork adds
+
+- DirectX 9 / 11 / 12 renderers; existing SM2 / SM3 MME effects also run on DX11 and DX12
+- SM5 (DX11 / DX12) and SM6 (DX12) effects with geometry, hull, domain and compute shaders
+- Extra vertex inputs for effects: tangents, smooth normals, bone directions and more
+- GPU selection, MSAA, VSync, frame limit, 10-bit / HDR output, per-material tessellation
+- Per-pass GPU timing and RenderDoc capture
+- Plug-ins, MP4 / PNG / EXR export, automatic saving, and a launcher for Linux (Wine)
+
+### Requirements and use
+
+Windows 10 / 11 (64-bit) and the
+[DirectX End-User Runtimes (June 2010)](https://www.microsoft.com/en-us/download/details.aspx?id=8109).
+SM6 effects need a GPU and driver with SM6 support.
+
+1. Download the ZIP from [Releases](../../releases) and extract the entire folder.
+2. Run `MikuDanceStudio-DirectX-Extensions.exe`.
+3. **It starts with DirectX 9.** Choose DirectX 11 or 12 in the File menu and restart, or pass `--renderer=dx12`.
+
+Example effects are in [docs/examples](docs/examples) (`effects` in the ZIP). Plug-ins made for MMD do not work.
+See [DirectX 11 / 12](docs/DX11_DX12_PORTING.md), [plug-ins](docs/PLUGINS.md) and [Linux](docs/LINUX.md)
+(in Japanese) for details.
+
+### Building from Source
+
+You need Windows 10 / 11, Visual Studio 2022 or later with the "Desktop development with C++" workload,
+[CMake](https://cmake.org/) 3.21 or later, [Conan](https://conan.io/) 2.x and Python 3.
 
 ```powershell
 conan profile detect --force
 conan create recipes/bullet275 --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile=""
 conan install . --profile:all profiles/x64 -s compiler.cppstd=17 -s build_type=Release --build=missing --lockfile="" --output-folder=out/ci
-cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
+cmake -S . -B out/ci/build -A x64 -DCMAKE_TOOLCHAIN_FILE="$PWD/out/ci/build/generators/conan_toolchain.cmake"
 cmake --build out/ci/build --config Release
+ctest --test-dir out/ci/build -C Release --output-on-failure
 ```
 
-成果物：`out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe`（GUI アプリケーション）、
-`out/ci/build/Release/MMDxShow.dll`（DirectShow プッシュソースフィルタ）。DLL は EXE の
-隣の `Data/` に配置します。リリース ZIP にはこの配置で含まれます。
-標準 toon は内蔵されており、`Data/toon01.bmp..toon10.bmp` で上書きできます。
+The program is `out/ci/build/Release/MikuDanceStudio-DirectX-Extensions.exe`. To use AVI output, copy `MMDxShow.dll`
+from the same folder into a `Data` folder beside the EXE. `python scripts/release.py --build-dir out/ci/build --arch x64`
+builds the distribution ZIP; see [RELEASES.md](docs/RELEASES.md).
 
-> 注：`profiles/` 配下の Conan プロファイルはホストが Windows + MSVC であることを
-> 前提としています。デフォルトプロファイルが既にその設定であれば、そのまま
-> `include(default)` できます。
+### License
 
-### 謝辞
+The project's own code is under the [MIT License](LICENSE). Material taken from MikuMikuDance
+([notice](licenses/MikuMikuDance.txt), [list](res/README.md)), effects derived from `full.fx`, Bullet Physics (zlib),
+the DirectX Shader Compiler and the Microsoft SDKs keep their own terms.
 
-* [MikuMikuDance](https://learnmmd.com/downloads/)（樋口優）——
-  本プロジェクトが動作を合わせ込む対象のプログラム。20 年にわたる創作コミュニティへの
-  貢献に感謝します
-* [Bullet Physics](https://github.com/bulletphysics/bullet3)（zlib ライセンス）
-* MikuMikuEffect（MME）コミュニティのエフェクトエコシステム —— `exports/` の
-  37 個の `Exp*` API は互換性を保っています
-
-### ライセンス
-
-MikuDanceStudio 独自のコードは [MIT ライセンス](LICENSE) で提供されます。
-オリジナルの MikuMikuDance に由来する素材には元の条項が適用され、readme に記載された
-許諾文と免責事項の原文は [licenses/MikuMikuDance.txt](licenses/MikuMikuDance.txt) に保存しています。
-[res/README.md](res/README.md) に記載した抽出リソースは MIT 許諾の対象外です。
-サードパーティコンポーネントは
-それぞれのライセンスに従います：Bullet Physics（zlib）、
-DirectX SDK / Windows SDK（マイクロソフト EULA）。
+Thanks to the authors of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio),
+[MikuMikuDance](https://learnmmd.com/downloads/) (Yu Higuchi), MikuMikuEffect and `full.fx`, and
+[Bullet Physics](https://github.com/bulletphysics/bullet3).
