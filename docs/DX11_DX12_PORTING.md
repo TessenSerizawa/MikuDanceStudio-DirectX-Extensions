@@ -3,11 +3,6 @@
 描画コードは `IDirect3DDevice9` を 500 か所以上で直接呼び、内蔵 MMEffect（約 1 MB）は
 `ID3DXEffect` 前提です。
 
-これらを書き換える代わりに、**D3D9 の API を RHI（DX11 / DX12）の上に
-実装**しました（`src/d3d9rhi/`）。既存の描画コード・D3DX（テクスチャ・メッシュ・フォント・
-スプライト・エフェクト）・MMEffect は無改変のまま、デバイスの下だけがネイティブ DX11 / DX12 になります。
-MikuMikuDance と同じ D3D9 の呼び出し列がそのまま流れるので、動作を再現させやすいです。
-
 ```text
  model_renderers / accessory / sprite_overlay / MMEffect / D3DX（無改変）
                  │ IDirect3D9 / IDirect3DDevice9
