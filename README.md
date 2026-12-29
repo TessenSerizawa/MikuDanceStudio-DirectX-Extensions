@@ -101,8 +101,15 @@ Issues に次のものを添えてください。モデルやモーションは�
 
 ### ビルド
 
-手順は[英語の節](#building-from-source)にあります（コマンドは共通）。配布用 zip の作り方は
-[RELEASES.md](docs/RELEASES.md) を参照してください。
+Visual Studio 2022 以降（C++ によるデスクトップ開発）、CMake 3.21 以降、Python 3 を入れて、次を実行します。
+
+```powershell
+python scripts\build.py              # 準備、ビルド、テスト
+python scripts\build.py --package    # 続けて配布用の zip も作る
+```
+
+Conan がない場合は `out\tools` に自動で入れます（ほかの環境には影響しません）。個別の手順は
+[英語の節](#building-from-source)、zip の内容は [RELEASES.md](docs/RELEASES.md) を参照してください。
 
 ### 文書
 
@@ -167,7 +174,14 @@ See [DirectX 11 / 12](docs/DX11_DX12_PORTING.md), [plug-ins](docs/PLUGINS.md) an
 ### Building from Source
 
 You need Windows 10 / 11, Visual Studio 2022 or later with the "Desktop development with C++" workload,
-[CMake](https://cmake.org/) 3.21 or later, [Conan](https://conan.io/) 2.x and Python 3.
+[CMake](https://cmake.org/) 3.21 or later and Python 3.
+
+```powershell
+python scripts/build.py              # prepare, build and test
+python scripts/build.py --package    # and build the distribution ZIP
+```
+
+The script installs [Conan](https://conan.io/) 2.x into `out/tools` when it is not on the PATH. The same steps by hand:
 
 ```powershell
 conan profile detect --force

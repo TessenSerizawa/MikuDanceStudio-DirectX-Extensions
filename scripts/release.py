@@ -159,7 +159,8 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True):
             bundle.writestr(f"{stem}/{name}", data, zipfile.ZIP_DEFLATED)
         contents = sorted(info.filename for info in bundle.infolist())
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii",
+                                               newline="\n")  # sha256sum -c rejects CRLF
     print(*contents, sep="\n")
     print(f"{archive} ({archive.stat().st_size / 1e6:.1f} MB)")
 
