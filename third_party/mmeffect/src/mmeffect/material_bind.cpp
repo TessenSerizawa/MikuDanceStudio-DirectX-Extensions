@@ -982,6 +982,54 @@ const std::string* MmeOffscreenEffectValue(const SasResource& resource,
     return row ? &row->second : nullptr;
 }
 
+// MikuDanceStudio extension: see material_bind.h.
+static bool g_particleGuard = true;
+
+void MmeSetParticleGuard(bool enabled) { g_particleGuard = enabled; }
+
+// A particle effect that moves its pieces itself keeps their positions in a
+// floating-point render target.
+static bool MmeEffectSimulates(ModelData* model)
+{
+    const MaterialBinding* binding = MmeActiveModelBinding(model);
+    if (binding == nullptr || binding->sas == nullptr) return false;
+    for (const SasResource& resource : binding->sas->resources)
+        if (resource.semanticId == 0x26 &&
+            (resource.format == D3DFMT_A32B32G32R32F || resource.format == D3DFMT_A16B16G16R16F ||
+             resource.format == D3DFMT_G32R32F || resource.format == D3DFMT_R32F))
+            return true;
+    return false;
+}
+
+bool MmeIsParticleBody(ModelData* model)
+{
+    // 0 = no, 1 = equal pieces, 2 = a chain of them (ParticleShape). Without an
+    // effect of its own the object is meant to look the way it is.
+    if (model == nullptr || model->particleShape() == 0 || model->renderClass() != 0 ||
+        model->effectFile().empty())
+        return false;
+    return model->particleShape() == 2 || MmeEffectSimulates(model);
+}
+
+bool MmeParticleGuardHides(const SasResource& resource, ModelData* model,
+                           ModelData* owner, int subsetIndex)
+{
+    if (!g_particleGuard || !MmeIsParticleBody(model) || model == owner) return false;
+    for (const int subset : {subsetIndex, -1})
+        if (resource.shownOverrides.count({model->objectId(), subset}) != 0) return false;
+
+    const auto* row = MmeFindDefaultEffectRow(resource.defaultEffectMap, model, owner);
+    if (row == nullptr) return false; // not drawn anyway
+    const std::string stem = row->first.substr(0, row->first.find_last_of('.'));
+    if (stem.empty() || stem.find_first_not_of('*') != std::string::npos)
+        return false; // names the file: the effect knows about it
+    if (row->second == "hide" || row->second == "main_default") return false;
+    // An .emm lists the effect of every object, also where nobody chose it.
+    const std::string* value = MmeOffscreenEffectValue(resource, model, owner, subsetIndex);
+    return value != nullptr && _stricmp(value->c_str(), row->second.c_str()) == 0 &&
+           _stricmp(value->c_str(), model->effectFile().c_str()) != 0;
+}
+
 bool MmeOffscreenObjectShown(const SasResource& resource,
     ModelData* model, ModelData* owner, int subsetIndex)
 {
@@ -992,6 +1040,7 @@ bool MmeOffscreenObjectShown(const SasResource& resource,
     if (it != resource.shownOverrides.end()) return it->second;
     // Scene carriers are hidden by default outside the base scene.
     if (model->renderClass() != 0) return false;
+    if (MmeParticleGuardHides(resource, model, owner, subsetIndex)) return false;
     const auto* value = MmeOffscreenEffectValue(resource, model, owner, subsetIndex);
     if (value && *value == "main_default")
         return MmeEmmEffectiveSubsetShown(model, subsetIndex);

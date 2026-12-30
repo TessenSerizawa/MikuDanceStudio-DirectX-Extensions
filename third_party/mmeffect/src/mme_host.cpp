@@ -28,9 +28,11 @@
 #include "mmeffect/emm_manager.h"
 #include "mmeffect/mme_dlg.h"
 #include "mmeffect/host_object_cache.h"
+#include "mmeffect/material_bind.h"
 #include "mikudancestudio/model_layout.hpp"
 #include "mikudancestudio/subrecord_layout.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
+#include "mikudancestudio/particle_shape.hpp"
 
 extern "C" void __cdecl MmeHostInitializeRuntime(HINSTANCE instance) {
     mme::MmeUiInitializeRuntime(instance);
@@ -70,6 +72,48 @@ MmeHostDeviceState g_host;
 
 // Effect files dropped on the main window, applied once their model is registered.
 std::vector<std::pair<unsigned long long, std::wstring>> g_pendingEffects;
+
+using mikudancestudio::ParticlePoint;
+
+int ModelParticleShape(const mikudancestudio::mdl::ModelRecord* model)
+{
+    if (model == nullptr || model->indices == nullptr)
+        return 0;
+    const bool pmx = model->physicsMode == 2;
+    if (pmx ? model->pmxVertices == nullptr : model->rawVertices == nullptr)
+        return 0;
+    std::vector<ParticlePoint> points(model->vertexCount);
+    for (size_t i = 0; i < points.size(); ++i) {
+        const float* p = pmx ? model->pmxVertices[i].position : model->rawVertices[i].position;
+        points[i] = {p[0], p[1], p[2]};
+    }
+    const std::vector<std::uint32_t> indices(model->indices, model->indices + model->indexCount);
+    return static_cast<int>(mikudancestudio::FindParticleShape(points, indices));
+}
+
+int AccessoryParticleShape(const mikudancestudio::mdl::AccessoryRecord* accessory)
+{
+    ID3DXMesh* mesh = accessory != nullptr ? accessory->mesh : nullptr;
+    if (mesh == nullptr)
+        return 0;
+    const DWORD stride = mesh->GetNumBytesPerVertex();
+    std::vector<ParticlePoint> points(mesh->GetNumVertices());
+    std::vector<std::uint32_t> indices(static_cast<size_t>(mesh->GetNumFaces()) * 3);
+    void* data = nullptr;
+    // A position always comes first in the vertices of an .x file.
+    if (stride < sizeof(ParticlePoint) || FAILED(mesh->LockVertexBuffer(D3DLOCK_READONLY, &data)))
+        return 0;
+    for (size_t i = 0; i < points.size(); ++i)
+        std::memcpy(&points[i], static_cast<const char*>(data) + i * stride, sizeof(ParticlePoint));
+    mesh->UnlockVertexBuffer();
+    if (FAILED(mesh->LockIndexBuffer(D3DLOCK_READONLY, &data)))
+        return 0;
+    const bool wide = (mesh->GetOptions() & 1) != 0; // D3DXMESH_32BIT
+    for (size_t i = 0; i < indices.size(); ++i)
+        indices[i] = wide ? static_cast<const DWORD*>(data)[i] : static_cast<const WORD*>(data)[i];
+    mesh->UnlockIndexBuffer();
+    return static_cast<int>(mikudancestudio::FindParticleShape(points, indices));
+}
 
 void ApplyPendingEffects() {
     if (g_pendingEffects.empty())
@@ -250,6 +294,23 @@ int __cdecl MmeHostMaterialEdge(unsigned long long object_id, int material, floa
     return 1;
 }
 
+void __cdecl MmeHostSetParticleGuard(int enabled)
+{
+    mme::MmeSetParticleGuard(enabled != 0);
+}
+
+int __cdecl MmeHostObjectEffect(unsigned long long object_id, int* scene_effect, int* particle)
+{
+    if (g_host.objectById.find(object_id) == g_host.objectById.end())
+        return 0;
+    mme::ModelData* model = mme::MmeFindOrCreateModelEntry(object_id);
+    if (model == nullptr || (!model->effectFile().empty() && mme::MmeActiveModelBinding(model) == nullptr))
+        return 0;
+    *scene_effect = model->renderClass() != 0 ? 1 : 0;
+    *particle = mme::MmeIsParticleBody(model) ? 1 : 0;
+    return 1;
+}
+
 int __cdecl MmeHostEffectsActive(void)
 {
     return (g_host.initialization.IsReady() && !g_mmh.effectsDisabled) ? 1 : 0;
@@ -374,6 +435,9 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
             if (auto* model = mme::MmeFindOrCreateModelEntry(id))
                 model->setDisplayFilename(widePath);
         }
+        if (auto* model = mme::MmeFindOrCreateModelEntry(id))
+            model->setParticleShape(ModelParticleShape(
+                static_cast<const mikudancestudio::mdl::ModelRecord*>(ExpGetPmdID(i))));
     }
     for (int i = 0; i < acsNum; i++) {
         unsigned long long id = (unsigned long long)(uintptr_t)ExpGetAcsID(i);
@@ -407,6 +471,9 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
             if (auto* model = mme::MmeFindOrCreateModelEntry(id))
                 model->setDisplayFilename(widePath);
         }
+        if (auto* model = mme::MmeFindOrCreateModelEntry(id))
+            model->setParticleShape(AccessoryParticleShape(
+                static_cast<const mikudancestudio::mdl::AccessoryRecord*>(ExpGetAcsID(i))));
     }
 
     ApplyPendingEffects(); // MikuDanceStudio extension: dropped .fx / .emd files

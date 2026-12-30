@@ -277,6 +277,16 @@ bool MmeOffscreenObjectShown(const SasResource& resource,
     ModelData* model, ModelData* owner, int subsetIndex = -1);
 bool MmeHasOffscreenDefaultEffectRow(ModelData* model, int subsetIndex = -1);
 
+// MikuDanceStudio extension, the "renkite" guard. A particle effect's own body
+// (squares that its vertex shader places) must not be drawn by the effect of
+// another object's offscreen target: the squares would show as a chain. The
+// guard hides it where only a catch-all DefaultEffect row ("*", "*.x") picked
+// the effect; rows that name the file and the user's own assignments win.
+bool MmeIsParticleBody(ModelData* model);
+bool MmeParticleGuardHides(const SasResource& resource, ModelData* model,
+                           ModelData* owner, int subsetIndex = -1);
+void MmeSetParticleGuard(bool enabled);
+
 // True when the model's matched offscreen DefaultEffect row is "hide" - the
 // model must not be drawn into the offscreen target at all.
 bool MmeOffscreenDefaultEffectHides(ModelData* model, int subsetIndex = -1);

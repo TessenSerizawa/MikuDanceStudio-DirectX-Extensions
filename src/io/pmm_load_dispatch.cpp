@@ -43,6 +43,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/scene_order.hpp"
 
 namespace mikudancestudio {
 
@@ -106,6 +107,7 @@ void LoadSceneFile() {
     MMDApp* app = g_Block;
     char box[0x100];
 
+    g_sceneOrderLoaded = true; // extension: keep the draw order of the file
     app->SceneModified() = 0; // 0x458FE6
     int fd = -1;
     const errno_t err = _wsopen_s(&fd, app->EnvFileName(), 0x8000, 0x40, 0x80);

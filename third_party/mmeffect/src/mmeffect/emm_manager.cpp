@@ -730,7 +730,8 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObje
                             MmeFindDefaultEffectRow(resource.defaultEffectMap, row.model, owner->model);
                         const auto shown = resource.shownOverrides.find({id, -1});
                         entry.hasShow =
-                            shown != resource.shownOverrides.end() || (declared && declared->second == "hide");
+                            shown != resource.shownOverrides.end() || (declared && declared->second == "hide") ||
+                            MmeParticleGuardHides(resource, row.model, owner->model);
                         entry.shown = MmeOffscreenObjectShown(resource, row.model, owner->model);
                         if (row.model->renderClass() == 0)
                         {

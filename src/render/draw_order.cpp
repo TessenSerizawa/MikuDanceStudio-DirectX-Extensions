@@ -16,6 +16,7 @@
 
 #include "draw_order_settings.hpp"
 #include "draw_order_sort.hpp"
+#include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/draw_order.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -111,8 +112,9 @@ IDirect3DTexture9* CachedTexture(D3DRenderer* renderer, const wchar_t* path) {
 
 // Reads the texture where the material's triangles use it: an atlas holds
 // transparent parts that belong to other materials.
-bool TranslucentTexture(IDirect3DTexture9* texture, const mdl::ModelRecord& model, std::uint32_t first,
-                        std::uint32_t count) {
+// corners(triangle, p, uv) gives the three corners, or false.
+template <class Corners>
+bool TranslucentTexture(IDirect3DTexture9* texture, std::uint32_t triangles, const Corners& corners) {
     D3DSURFACE_DESC desc{};
     D3DLOCKED_RECT rect{};
     if (texture == nullptr || FAILED(texture->GetLevelDesc(0, &desc)) || desc.Format != D3DFMT_A8R8G8B8 ||
@@ -128,21 +130,11 @@ bool TranslucentTexture(IDirect3DTexture9* texture, const mdl::ModelRecord& mode
         return static_cast<unsigned>(static_cast<const unsigned char*>(rect.pBits)[std::size_t(y) * rect.Pitch + x * 4 + 3]);
     };
     draw_order::AlphaCoverage coverage;
-    const std::uint32_t triangles = count / 3;
     const std::uint32_t step = triangles / kAlphaTriangles + 1;
     for (std::uint32_t t = 0; t < triangles; t += step) {
         const float* p[3];
         const float* uv[3];
-        bool good = true;
-        for (int k = 0; k < 3; ++k) {
-            const std::uint32_t vertex = static_cast<std::uint32_t>(model.indices[first + t * 3 + k]);
-            good = good && vertex < model.vertexCount;
-            if (!good)
-                break;
-            p[k] = model.physicsMode == 2 ? model.pmxVertices[vertex].position : model.rawVertices[vertex].position;
-            uv[k] = model.physicsMode == 2 ? model.pmxVertices[vertex].uv : model.rawVertices[vertex].uv;
-        }
-        if (!good)
+        if (!corners(t, p, uv))
             continue;
         double a[3], b[3];
         for (int c = 0; c < 3; ++c) {
@@ -162,6 +154,20 @@ bool TranslucentTexture(IDirect3DTexture9* texture, const mdl::ModelRecord& mode
     }
     texture->UnlockRect(0);
     return coverage.Translucent();
+}
+
+bool TranslucentTexture(IDirect3DTexture9* texture, const mdl::ModelRecord& model, std::uint32_t first,
+                        std::uint32_t count) {
+    return TranslucentTexture(texture, count / 3, [&](std::uint32_t t, const float** p, const float** uv) {
+        for (int k = 0; k < 3; ++k) {
+            const std::uint32_t vertex = static_cast<std::uint32_t>(model.indices[first + t * 3 + k]);
+            if (vertex >= model.vertexCount)
+                return false;
+            p[k] = model.physicsMode == 2 ? model.pmxVertices[vertex].position : model.rawVertices[vertex].position;
+            uv[k] = model.physicsMode == 2 ? model.pmxVertices[vertex].uv : model.rawVertices[vertex].uv;
+        }
+        return true;
+    });
 }
 
 void Analyse(D3DRenderer* renderer, const mdl::ModelRecord& model, ModelOrder* order) {
@@ -255,6 +261,51 @@ std::vector<bool> TransparentMaterials(D3DRenderer* renderer, const mdl::ModelRe
     for (std::uint32_t i = 0; i < model->materialCount; ++i)
         result[i] = Transparent(*model, order, i);
     return result;
+}
+
+float TranslucentShare(D3DRenderer* renderer, const mdl::ModelRecord* model) {
+    const std::vector<bool> transparent = TransparentMaterials(renderer, model);
+    double all = 0, seeThrough = 0;
+    for (std::uint32_t i = 0; model->materials != nullptr && i < model->materialCount; ++i) {
+        if (model->materials[i].diffuse[3] <= 0.0f)
+            continue; // a part that is shown by a morph
+        const double count = static_cast<double>(model->materials[i].faceVertexCount);
+        all += count;
+        if (transparent[i])
+            seeThrough += count;
+    }
+    return all > 0 ? static_cast<float>(seeThrough / all) : 0.0f;
+}
+
+float TranslucentShare(D3DRenderer* renderer, const mdl::AccessoryRecord* accessory, const AccessoryMesh& mesh) {
+    if (accessory->opacity < 0.98f)
+        return 1.0f;
+    double seeThrough = 0;
+    for (std::uint32_t i = 0; i < accessory->materialCount; ++i) {
+        std::vector<std::uint32_t> triangles;
+        for (std::uint32_t t = 0; t < mesh.materials.size(); ++t)
+            if (mesh.materials[t] == i)
+                triangles.push_back(t);
+        bool translucent = accessory->materials[i].Diffuse.a < 0.98f;
+        // Texture types: 0 plain, 1 / 2 sphere, 3 screen, 4 / 5 plain and sphere.
+        const std::uint8_t type = accessory->textureTypes[i];
+        if (!translucent && (type == 0 || type >= 4) && accessory->texturePaths[i].primary[0] != L'\0')
+            translucent = TranslucentTexture(
+                CachedTexture(renderer, accessory->texturePaths[i].primary), static_cast<std::uint32_t>(triangles.size()),
+                [&](std::uint32_t t, const float** p, const float** uv) {
+                    for (int k = 0; k < 3; ++k) {
+                        const std::uint32_t vertex = mesh.indices[triangles[t] * 3 + k];
+                        if (vertex >= mesh.vertices.size())
+                            return false;
+                        p[k] = mesh.vertices[vertex].position;
+                        uv[k] = mesh.vertices[vertex].uv;
+                    }
+                    return true;
+                });
+        if (translucent)
+            seeThrough += static_cast<double>(triangles.size());
+    }
+    return mesh.materials.empty() ? 0.0f : static_cast<float>(seeThrough / static_cast<double>(mesh.materials.size()));
 }
 
 std::vector<MaterialRun> PlanMaterialRuns(MMDApp* app, IDirect3DDevice9* device) {

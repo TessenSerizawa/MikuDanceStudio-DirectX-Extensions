@@ -44,6 +44,8 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/draw_order.hpp"
+#include "mikudancestudio/scene_order.hpp"
+#include "mme_host_api.h"
 #include "mikudancestudio/pretess_settings.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
@@ -571,8 +573,17 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
             ShowDrawOrderDialog(app, hwnd);
             break;
         }
-        if (ctrl == nullptr && HandleRenderBackendCommand(hwnd, id)) // File > renderer / GPU / render settings (304..395)
+        if (ctrl == nullptr && id == kSettingsSceneOrder) {
+            ShowSceneOrderDialog(app, hwnd);
             break;
+        }
+        if (ctrl == nullptr && HandleRenderBackendCommand(hwnd, id)) { // File > renderer / GPU / render settings (304..395)
+            if (id == kSettingsParticleGuard) {
+                MmeHostSetParticleGuard(RenderBackendParticleGuard() ? 1 : 0);
+                app->state.messageSeen = 1; // draw a frame
+            }
+            break;
+        }
         if (ctrl == nullptr && HandleAutoSaveCommand(hwnd, id)) // File > auto save (360..365)
             break;
         if (ctrl == nullptr && HandlePluginCommand(id)) // plug-in menu (0x7000..0x7FFF)

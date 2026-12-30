@@ -32,6 +32,7 @@
 #include "mikudancestudio/auto_save.hpp"
 #include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/plugin_host.hpp"
+#include "mikudancestudio/scene_order.hpp"
 #include "mme_host_api.h"
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
@@ -148,6 +149,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
 #endif
             FrameDriver(g_Block); // 0x46B090
+            SceneOrderTick(g_Block);
             AutoSaveTick(g_Block);
             PluginsTick(g_Block);
 #ifdef MIKUDANCESTUDIO_DIAG

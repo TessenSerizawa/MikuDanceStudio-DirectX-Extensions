@@ -481,6 +481,8 @@ struct RenderSettings {
     int tonemap = 0;        // 0 none, 1 soft, 2 ACES (10-bit / HDR output)
     int dpi = 0;            // 0 bitmap scaling by Windows (as MMD), 1 the same with sharp text, 2 no scaling
     bool mmdTitle = false;  // window title "MikuMikuDance [...]"
+    bool sceneOrderAuto = true; // sort added models / accessories into the draw order
+    bool particleGuard = true;  // see MmeHostSetParticleGuard
 };
 
 bool SettingsIniPath(char* path, DWORD size);
@@ -513,6 +515,8 @@ RenderSettings LoadSettings() {
     if (r.dpi < 0 || r.dpi > 2)
         r.dpi = 0;
     r.mmdTitle = ReadInt("MmdTitle", 0) != 0;
+    r.sceneOrderAuto = ReadInt("SceneOrderAuto", 1) != 0;
+    r.particleGuard = ReadInt("ParticleGuard", 1) != 0;
     {
         char path[MAX_PATH], text[16] = {};
         if (SettingsIniPath(path, MAX_PATH))
@@ -906,6 +910,14 @@ void SelectRenderBackend(char* commandLine) {
 unsigned RenderBackendMsaaLimit() {
     const int msaa = Settings().msaa;
     return msaa < 0 ? 8u : static_cast<unsigned>(msaa);
+}
+
+bool RenderBackendSceneOrderAuto() {
+    return Settings().sceneOrderAuto;
+}
+
+bool RenderBackendParticleGuard() {
+    return Settings().particleGuard;
 }
 
 bool RenderBackendVSync() {
@@ -1380,6 +1392,7 @@ void CheckSettingsItems(HMENU menu) {
         CheckMenuItem(menu, kSettingsDpiFirst + i,
                       MF_BYCOMMAND | (static_cast<int>(i) == r.dpi ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsMmdTitle, MF_BYCOMMAND | (r.mmdTitle ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(menu, kSettingsParticleGuard, MF_BYCOMMAND | (r.particleGuard ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsShaderCache, MF_BYCOMMAND | (r.shaderCache ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsLog, MF_BYCOMMAND | (r.log ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsDebugLayer, MF_BYCOMMAND | (r.debug ? MF_CHECKED : MF_UNCHECKED));
@@ -1611,6 +1624,10 @@ HMENU BuildSettingsMenu(bool english) {
                 english ? L"Open the latest capture in RenderDoc" : L"\u6700\u65B0\u306E\u53D6\u308A\u8FBC\u307F\u3092 RenderDoc \u3067\u958B\u304F");
     AppendMenuW(menu, MF_STRING, kSettingsTessellation,
                 english ? L"Tessellation of the selected model(&T)..." : L"\u9078\u629E\u30E2\u30C7\u30EB\u306E\u30C6\u30C3\u30BB\u30EC\u30FC\u30B7\u30E7\u30F3(&T)...");
+    AppendMenuW(menu, MF_STRING, kSettingsSceneOrder,
+                english ? L"Draw order of models and accessories(&M)..." : L"\u30E2\u30C7\u30EB\u30FB\u30A2\u30AF\u30BB\u30B5\u30EA\u306E\u63CF\u753B\u9806(&M)...");
+    AppendMenuW(menu, MF_STRING, kSettingsParticleGuard,
+                english ? L"Keep particles out of other effects' targets(&K)" : L"\u9023\u51E7\u3092\u9632\u3050(&K)");
     AppendMenuW(menu, MF_STRING, kSettingsDrawOrder,
                 english ? L"Transparent draw order of the selected model(&P)..." : L"\u9078\u629E\u30E2\u30C7\u30EB\u306E\u900F\u660E\u6750\u8CEA\u306E\u63CF\u753B\u9806(&P)...");
     AppendMenuW(menu, MF_STRING, kSettingsGpuTiming,
@@ -2051,6 +2068,10 @@ bool HandleSettingsCommand(HWND hwnd, unsigned id) {
         GetWindowTextW(hwnd, title, 0x200);
         if (before.compare(0, before.size(), title, (std::min)(before.size(), wcslen(title))) == 0)
             SetWindowTextW(hwnd, (AppTitleName() + std::wstring(title + before.size())).c_str());
+    } else if (id == kSettingsParticleGuard) {
+        r.particleGuard = !r.particleGuard;
+        if (!WriteRendererSetting(hwnd, "ParticleGuard", r.particleGuard ? "1" : "0"))
+            return true;
     } else if (id == kSettingsSaveExr) {
         SaveScreenExr(hwnd, english);
         return true;
@@ -2170,6 +2191,11 @@ void ShutdownRenderBackend() {
         FreeLibrary(s.d3d12Module);
         s.d3d12Module = nullptr;
     }
+}
+
+bool SetRenderBackendSceneOrderAuto(HWND hwnd, bool enabled) {
+    Settings().sceneOrderAuto = enabled;
+    return WriteRendererSetting(hwnd, "SceneOrderAuto", enabled ? "1" : "0");
 }
 
 } // namespace mikudancestudio

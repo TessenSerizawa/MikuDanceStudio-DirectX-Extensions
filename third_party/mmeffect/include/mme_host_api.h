@@ -132,6 +132,16 @@ void __cdecl MmeHostAssignEffectFile(unsigned long long object_id, const wchar_t
 // Returns 0 when the object is no model or has no such material.
 int __cdecl MmeHostMaterialEdge(unsigned long long object_id, int material, float* colour, float* info);
 
+// MikuDanceStudio extension: hide particle bodies in other effects' offscreen
+// targets unless they are assigned there on purpose (on by default).
+void __cdecl MmeHostSetParticleGuard(int enabled);
+
+// MikuDanceStudio extension: what the effect of an object does.  Returns 0 while
+// the engine does not know yet (before the object was drawn once).
+//   scene_effect: 1 for pre- / post-processing effects
+//   particle:     1 for the body of a particle effect
+int __cdecl MmeHostObjectEffect(unsigned long long object_id, int* scene_effect, int* particle);
+
 #ifdef __cplusplus
 }
 #endif

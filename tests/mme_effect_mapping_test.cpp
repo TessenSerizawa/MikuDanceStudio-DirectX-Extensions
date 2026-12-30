@@ -121,6 +121,40 @@ int main() {
           && mme::MmeOffscreenObjectShown(target, &sky, &ray, 7), "Explicit subset wins over inherited parent");
     mme::MmeEmmClearSubsetShows(&sky);
 
+    // The body of a particle effect stays out of other effects' targets, unless
+    // it was assigned there on purpose.
+    mme::ModelData rain(nullptr, 20, "C:\\effects\\RainLite.x", 0, 1, nullptr);
+    rain.setEffectFile("C:\\effects\\RainLite.fx");
+    const auto shown = [&](const Rows& rows, const char* assigned = nullptr) {
+        mme::SasResource resource;
+        resource.defaultEffectMap = rows;
+        if (assigned != nullptr) resource.effectOverrides[{rain.objectId(), -1}] = assigned;
+        return mme::MmeOffscreenObjectShown(resource, &rain, &ray);
+    };
+    const Rows everything = {{"self", "hide"}, {"*", "C:\\light\\draw.fx"}};
+    check(shown(everything), "Ordinary meshes are drawn by the other effect");
+    rain.setParticleShape(1);
+    check(shown(everything), "Equal pieces alone do not make a particle effect");
+    rain.setParticleShape(2);
+    check(!shown(everything) && !shown({{"*.x", "none"}}), "Particle body hidden behind a catch-all row");
+    check(shown({{"Rain*.x", "C:\\light\\rain.fx"}, {"*", "none"}}), "A row that names the particles wins");
+    check(shown({{"*", "main_default"}}), "Its own effect may draw it");
+    check(!shown(everything, "c:\\light\\DRAW.fx"), "An .emm repeating the default is no choice");
+    check(shown(everything, "C:\\light\\rain.fx"), "Another effect was chosen on purpose");
+    {
+        mme::SasResource resource;
+        resource.defaultEffectMap = everything;
+        check(!mme::MmeOffscreenObjectShown(resource, &rain, &ray, 0), "Its materials are hidden too");
+        resource.shownOverrides[{rain.objectId(), -1}] = true;
+        check(mme::MmeOffscreenObjectShown(resource, &rain, &ray)
+              && mme::MmeOffscreenObjectShown(resource, &rain, &ray, 0), "The check box of the dialog wins");
+    }
+    mme::MmeSetParticleGuard(false);
+    check(shown(everything), "The guard can be switched off");
+    mme::MmeSetParticleGuard(true);
+    rain.setEffectFile("");
+    check(shown(everything), "Without an effect of its own it is ordinary geometry");
+
     // The host passes the wide loaded filename through the engine's own
     // code page, never the fixed-size SJIS export or CRT C-locale fallback.
     const std::wstring wideName = L"C:\\stage\\\u573a\u666f_\u7a7a.pmx";

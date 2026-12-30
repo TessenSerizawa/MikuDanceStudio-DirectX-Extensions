@@ -6,6 +6,7 @@
 //   material.6=transparent # sort it even when it looks opaque
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace mikudancestudio {
 
 class D3DRenderer;
 namespace mdl {
+struct AccessoryRecord;
 struct ModelRecord;
 }
 
@@ -35,5 +37,19 @@ bool SaveDrawOrder(const mdl::ModelRecord* model, const DrawOrderSettings& setti
 
 // Per material: whether it is sorted at the moment (rules applied).
 std::vector<bool> TransparentMaterials(D3DRenderer* renderer, const mdl::ModelRecord* model);
+
+// Triangles of an accessory, copied out of its mesh.
+struct AccessoryMesh {
+    struct Vertex { // the format accessory.cpp converts every mesh to
+        float position[3], normal[3], uv[2];
+    };
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> materials; // per triangle
+};
+
+// Share of the triangles that are drawn see-through, 0..1.
+float TranslucentShare(D3DRenderer* renderer, const mdl::ModelRecord* model);
+float TranslucentShare(D3DRenderer* renderer, const mdl::AccessoryRecord* accessory, const AccessoryMesh& mesh);
 
 } // namespace mikudancestudio

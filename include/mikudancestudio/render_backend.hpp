@@ -127,7 +127,9 @@ constexpr unsigned kSettingsDpiLast = 352;
 constexpr unsigned kSettingsMmdTitle = 353;    // window title "MikuMikuDance" for tools that look for it
 constexpr unsigned kSettingsTessellation = 354; // pre-tessellation of the selected model
 constexpr unsigned kSettingsDrawOrder = 355;    // transparent draw order of the selected model
-constexpr unsigned kSettingsLast = 355;
+constexpr unsigned kSettingsSceneOrder = 356;   // draw order of the models and accessories
+constexpr unsigned kSettingsParticleGuard = 357; // keep particle bodies out of other effects' targets
+constexpr unsigned kSettingsLast = 357;
 static_assert(kSettingsLast < kRendererMenuDx9, "render settings ids must stay below 390");
 
 // Highest MSAA sample count to use at device creation (0 = off).
@@ -137,6 +139,11 @@ unsigned RenderBackendMsaaLimit();
 // MMD's own drawing.  The emulated DX11 / DX12 devices time inside d3d9rhi.
 bool RenderBackendNativeTimingActive();
 void RenderBackendNativeTimingSection(const char* label);
+// Added models / accessories go to their place in the draw order (SceneOrderAuto).
+bool RenderBackendSceneOrderAuto();
+bool SetRenderBackendSceneOrderAuto(HWND hwnd, bool enabled);
+// Particle bodies are hidden in other effects' offscreen targets (ParticleGuard).
+bool RenderBackendParticleGuard();
 // Present with vertical sync (D3DPRESENT_INTERVAL_ONE).
 bool RenderBackendVSync();
 // Frame-rate limiter; call right before IDirect3DDevice9::Present.

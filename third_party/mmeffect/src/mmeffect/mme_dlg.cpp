@@ -361,6 +361,9 @@ SasResource& DlgResource(OffscreenTab* tab)
 void DlgUpsertOffscreenRow(OffscreenTab* tab, ModelData* model,
                          const char* value, int subset = -1)
 {
+    // Choosing an effect here also means "draw it" to the particle guard.
+    if (MmeParticleGuardHides(DlgResource(tab), model, tab->owner, subset))
+        DlgResource(tab).shownOverrides[{model->objectId(), subset}] = true;
     DlgResource(tab).effectOverrides[{model->objectId(), subset}] = value;
 }
 

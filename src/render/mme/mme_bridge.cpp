@@ -155,6 +155,7 @@ void OnDeviceCreated(MMDApp* app, HWND hwnd) {
     if (window == nullptr)
         window = static_cast<HWND>(app->Hwnd());
     MmeHostSetPathProviders(&MmdModelPathW, &MmdAcsPathW);
+    MmeHostSetParticleGuard(RenderBackendParticleGuard() ? 1 : 0);
     MmeHostSetMainWindow(window);
     MmeHostSetDrawnWindow(window);
     MmeHostSetStandardEffect(renderer->effect);

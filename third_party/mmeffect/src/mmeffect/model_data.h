@@ -54,6 +54,10 @@ public:
     const std::wstring& displayFilename() const { return displayFilename_; }
     void setDisplayFilename(const wchar_t* path) { displayFilename_ = path ? path : L""; }
 
+    // MikuDanceStudio extension: mikudancestudio::ParticleShape of the mesh.
+    int particleShape() const { return particleShape_; }
+    void setParticleShape(int value) { particleShape_ = value; }
+
     // +0x364 render-class flag: 0 = normal object, 1/2 = special pass
     // (post-effect / self-shadow class) [180059ba0 L36, 18005d340 L106].
     // Written when a scene/sceneorobject effect is assigned to the object:
@@ -209,6 +213,7 @@ private:
     int                   materialCount_;       // +0x38
     IUnknown*             reserved_;            // +0x40 (AddRef'd)
     std::wstring          displayFilename_; // original loaded wide path for UI
+    int                   particleShape_ = 0;
     std::string           name_;                // +0x48 (basename+extension; "(null)" fallback)
     std::map<std::string, int> nameToIndex_;    // +0x70
     std::vector<std::wstring> materialNamesJp_; // +0xa0 (fun_18005fea0 pushes wstrings)
