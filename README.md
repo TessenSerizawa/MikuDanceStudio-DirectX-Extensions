@@ -23,6 +23,7 @@ MME用のエフェクトも追加のインストールなしで使えます。
 - DirectX 9 / 11 / 12 の切り替え、DX11 / DX12 上での従来の MME エフェクト（SM2 / SM3）の動作
 - 使用する GPU の選択、アンチエイリアス、垂直同期、フレームレート上限
 - 10bit / HDR 出力とトーンマップ
+- 透明な材質を奥から順に描く並べ替え（モデルごとに切り替え）
 
 **エフェクト**
 
@@ -154,6 +155,7 @@ PMM projects, and has MikuMikuEffect (MME) built in.
 - SM5 (DX11 / DX12) and SM6 (DX12) effects with geometry, hull, domain and compute shaders
 - Extra vertex inputs for effects: tangents, smooth normals, bone directions and more
 - GPU selection, MSAA, VSync, frame limit, 10-bit / HDR output, per-material tessellation
+- Far-to-near sorting of transparent materials, per model
 - Per-pass GPU timing and RenderDoc capture
 - Plug-ins, MP4 / PNG / EXR export, automatic saving, and a launcher for Linux (Wine)
 

@@ -782,6 +782,51 @@ bool RotateModelVectors(const mdl::ModelRecord& model, const float* in, const st
     return true;
 }
 
+// Extension: where the workers above put the given vertices (3 floats each).
+bool SkinModelPositions(const mdl::ModelRecord& model, const std::uint32_t* vertices, std::size_t count,
+                        float* out) {
+    const mdl::BoneRecord* bones = model.boneTable;
+    const int boneCount = static_cast<int>(model.boneCount);
+    const bool pmx = model.physicsMode == 2;
+    if (bones == nullptr || (pmx ? model.pmxVertices == nullptr : model.rawVertices == nullptr))
+        return false;
+    for (std::size_t i = 0; i < count; ++i) {
+        float* result = out + i * 3;
+        if (vertices[i] >= model.vertexCount)
+            return false;
+        if (!pmx) {
+            const mdl::PmdVertex& vertex = model.rawVertices[vertices[i]];
+            const float weight = static_cast<float>(vertex.weightPercent) * 0.009999999776482582f;
+            const float* matrix0 = PmxSkinMatrix(bones, boneCount, vertex.bone[0]);
+            const float* matrix1 = PmxSkinMatrix(bones, boneCount, vertex.bone[1]);
+            for (int c = 0; c < 3; ++c)
+                result[c] = BlendTransformComponent(vertex.position, matrix0, matrix1, c, weight, true);
+            continue;
+        }
+        const mdl::PmxVertex& vertex = model.pmxVertices[vertices[i]];
+        mdl::SkinnedVertexBase skinned{};
+        std::memcpy(skinned.position, vertex.position, sizeof(skinned.position));
+        switch (vertex.weightType) {
+        case mdl::PmxWeightType::bdef1:
+            SkinPmxBdef1(vertex, bones, boneCount, skinned);
+            break;
+        case mdl::PmxWeightType::bdef2:
+            SkinPmxBdef2(vertex, bones, boneCount, skinned);
+            break;
+        case mdl::PmxWeightType::bdef4:
+            SkinPmxBdef4(vertex, bones, boneCount, skinned);
+            break;
+        case mdl::PmxWeightType::sdef:
+            SkinPmxSdef(d3dx::Get(), vertex, bones, boneCount, skinned);
+            break;
+        default: // the workers leave these vertices alone
+            break;
+        }
+        std::memcpy(result, skinned.position, sizeof(skinned.position));
+    }
+    return true;
+}
+
 void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float frameWorld[16]) {
     if (app == nullptr || model == nullptr || frameWorld == nullptr)
         return;

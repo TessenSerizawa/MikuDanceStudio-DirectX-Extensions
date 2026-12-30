@@ -18,6 +18,7 @@
 #include "fx_slots.hpp"
 #include "model_materials.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/draw_order.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
@@ -772,7 +773,8 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
 
 } // namespace
 
-void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly) {
+void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly,
+                        const std::vector<std::uint32_t>* list) {
     if (model == nullptr || model->loadComplete == 0)
         return;
     mdl::ModelRecord& state = *model;
@@ -802,10 +804,19 @@ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, b
     }
     UINT firstIndex = 0;
     state.currentMaterial = static_cast<std::uint32_t>(-1);
-    for (UINT i = 0; i < state.materialCount; ++i) {
+    const UINT drawCount = list != nullptr ? static_cast<UINT>(list->size()) : state.materialCount;
+    for (UINT n = 0; n < drawCount; ++n) {
+        const UINT i = list != nullptr ? (*list)[n] : n;
+        if (list != nullptr) {
+            if (i >= state.materialCount)
+                continue;
+            firstIndex = 0;
+            for (UINT before = 0; before < i; ++before)
+                firstIndex += static_cast<UINT>(materials[before].faceVertexCount);
+        }
         const mdl::ModelMaterialRecord& record = materials[i];
         const UINT indexCount = static_cast<UINT>(record.faceVertexCount);
-        ++state.currentMaterial;
+        state.currentMaterial = i;
         if (indexCount == 0)
             continue;
 
@@ -1287,17 +1298,13 @@ void RenderModelsFixed(MMDApp* app) { // 0x425D20
     // calling sub_7FF7CB4D6D70 at 0x4C0902 (gated by model loadComplete
     // @0x4C08E7): order and slot both run to 0xFF (cmp edi,0FFh @0x4C0910 /
     // cmp edx,0FFh @0x4C08AC).
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->comboSelIndex != order)
-                continue;
-            app->ActiveRenderObject() = model;
-            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-            DrawModelMaterials(app, model, false, false);
-            app->ActiveRenderObject() = nullptr;
-            break;
-        }
+    // Extension: PlanMaterialRuns yields that walk, or moves the transparent
+    // materials of models with a .draworder file to the end.
+    for (const MaterialRun& run : PlanMaterialRuns(app, device)) {
+        app->ActiveRenderObject() = run.model;
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+        DrawModelMaterials(app, run.model, false, false, run.all ? nullptr : &run.materials);
+        app->ActiveRenderObject() = nullptr;
     }
     if (materialCapture)
         EndMaterialStateCapture();
@@ -1434,24 +1441,20 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     // x64 twin sub_7FF7CB4C1E60+0x4C3570..0x4C36D0 (toonFlag dispatch at
     // model+0x3B68): order and slot both run to 0xFF (cmp edi,0FFh
     // @0x4C36CA / cmp edx,0FFh @0x4C359C).
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->comboSelIndex != order)
-                continue;
-            if (app->ModelNonDisplayMode() != 0)
-                break;
-            app->ActiveRenderObject() = model;
-            if (model->toonFlag != 0) {
+    // Extension: see the fixed frame.
+    if (app->ModelNonDisplayMode() == 0) {
+        for (const MaterialRun& run : PlanMaterialRuns(app, device)) {
+            const std::vector<std::uint32_t>* list = run.all ? nullptr : &run.materials;
+            app->ActiveRenderObject() = run.model;
+            if (run.model->toonFlag != 0) {
                 app->ActiveRenderPass() = AccessoryRenderPass::Effect;
                 device->SetTexture(0, sub->hdrTexture);
-                DrawModelMaterials(app, model, true, false);
+                DrawModelMaterials(app, run.model, true, false, list);
             } else {
                 app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-                DrawModelMaterials(app, model, false, false);
+                DrawModelMaterials(app, run.model, false, false, list);
             }
             app->ActiveRenderObject() = nullptr;
-            break;
         }
     }
     fx::SetBool(effect, "transp", 0);

@@ -1611,6 +1611,8 @@ HMENU BuildSettingsMenu(bool english) {
                 english ? L"Open the latest capture in RenderDoc" : L"\u6700\u65B0\u306E\u53D6\u308A\u8FBC\u307F\u3092 RenderDoc \u3067\u958B\u304F");
     AppendMenuW(menu, MF_STRING, kSettingsTessellation,
                 english ? L"Tessellation of the selected model(&T)..." : L"\u9078\u629E\u30E2\u30C7\u30EB\u306E\u30C6\u30C3\u30BB\u30EC\u30FC\u30B7\u30E7\u30F3(&T)...");
+    AppendMenuW(menu, MF_STRING, kSettingsDrawOrder,
+                english ? L"Transparent draw order of the selected model(&P)..." : L"\u9078\u629E\u30E2\u30C7\u30EB\u306E\u900F\u660E\u6750\u8CEA\u306E\u63CF\u753B\u9806(&P)...");
     AppendMenuW(menu, MF_STRING, kSettingsGpuTiming,
                 english ? L"GPU time per pass(&G)..." : L"\u30D1\u30B9\u3054\u3068\u306E GPU \u51E6\u7406\u6642\u9593(&G)...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

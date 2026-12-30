@@ -406,6 +406,24 @@ void TestColorAndOrder() {
               f.device.states[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL,
           "frame sorts sparse slots by draw order and publishes/restores object and states");
 }
+void TestMaterialList() {
+    Fixture f;
+    f.model->materialCount = 4;
+    f.materials[1].faceVertexCount = 6;
+    f.materials[3].faceVertexCount = 9;
+    f.materials[1].diffuse[3] = 0.5f;
+    for (const bool effectPass : {false, true}) {
+        const std::vector<std::uint32_t> list = {3, 1};
+        f.device.draws.clear();
+        DrawModelMaterials(f.app.get(), f.model.get(), effectPass, false, &list);
+        Check(f.device.draws.size() == 2 && f.device.draws[0].start == 12 && f.device.draws[0].count == 3 &&
+                  f.device.draws[0].material == 3 && f.device.draws[1].start == 3 &&
+                  f.device.draws[1].count == 2 && f.device.draws[1].material == 1 &&
+                  f.model->currentMaterial == UINT32_MAX &&
+                  f.device.states[D3DRS_CULLMODE] == (effectPass ? D3DCULL_NONE : D3DCULL_CCW),
+              "a material list keeps every material's own index and range");
+    }
+}
 void TestAccessoryEffectInputs() {
     Fixture f;
     std::array<void*, 4> meshTable{};
@@ -464,6 +482,7 @@ int main() {
     TestTextureStages();
     TestEffectAndShadows();
     TestColorAndOrder();
+    TestMaterialList();
     TestAccessoryEffectInputs();
     return failures ? 1 : 0;
 }

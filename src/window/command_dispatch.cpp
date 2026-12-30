@@ -43,6 +43,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/draw_order.hpp"
 #include "mikudancestudio/pretess_settings.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
@@ -564,6 +565,10 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
         // Menu items only (lParam == 0): window controls share the WM_COMMAND id space.
         if (ctrl == nullptr && id == kSettingsTessellation) {
             ShowPreTessellationDialog(app, hwnd);
+            break;
+        }
+        if (ctrl == nullptr && id == kSettingsDrawOrder) {
+            ShowDrawOrderDialog(app, hwnd);
             break;
         }
         if (ctrl == nullptr && HandleRenderBackendCommand(hwnd, id)) // File > renderer / GPU / render settings (304..395)

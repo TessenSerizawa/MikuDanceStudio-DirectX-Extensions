@@ -126,7 +126,8 @@ constexpr unsigned kSettingsDpiFirst = 350;    // + 0 Windows scaling, 1 sharp t
 constexpr unsigned kSettingsDpiLast = 352;
 constexpr unsigned kSettingsMmdTitle = 353;    // window title "MikuMikuDance" for tools that look for it
 constexpr unsigned kSettingsTessellation = 354; // pre-tessellation of the selected model
-constexpr unsigned kSettingsLast = 354;
+constexpr unsigned kSettingsDrawOrder = 355;    // transparent draw order of the selected model
+constexpr unsigned kSettingsLast = 355;
 static_assert(kSettingsLast < kRendererMenuDx9, "render settings ids must stay below 390");
 
 // Highest MSAA sample count to use at device creation (0 = off).

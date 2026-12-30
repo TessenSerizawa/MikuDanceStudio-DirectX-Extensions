@@ -163,6 +163,9 @@ void ModelApplyMorphs(mdl::ModelRecord* model); // VA 0x004970B0
 void AttachVertexFrames(mdl::ModelRecord* model); // once its vertex buffer is filled
 bool RotateModelVectors(const mdl::ModelRecord& model, const float* in, const std::uint32_t* origin,
                         std::size_t count, float* out);
+// Extension for the transparent-material sort (draw_order.cpp).
+bool SkinModelPositions(const mdl::ModelRecord& model, const std::uint32_t* vertices, std::size_t count,
+                        float* out);
 void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
                               const float frameWorld[16]); // VA 0x004B0C50
 void CreateRigidBody(PhysicsScene* scene, RigidBodyCreationResult& out, int shape, float sx,

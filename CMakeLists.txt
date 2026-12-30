@@ -113,6 +113,8 @@ add_library(mikudancestudio_core STATIC
     src/render/d3d_init.cpp
     src/render/render_backend.cpp
     src/render/pretess_settings.cpp
+    src/render/draw_order.cpp
+    src/render/draw_order_dialog.cpp
     src/render/render_states.cpp
     src/render/stereo_nvapi.cpp
     src/render/frame_scene.cpp
@@ -530,6 +532,13 @@ if(BUILD_TESTING)
     target_link_options(vertex_frames_test PRIVATE /OPT:REF)
     target_link_libraries(vertex_frames_test PRIVATE user32 BULLET275::BULLET275 D3DXRuntime)
     add_test(NAME vertex_frames COMMAND vertex_frames_test)
+    add_executable(draw_order_test tests/draw_order_test.cpp src/render/draw_order.cpp
+        src/model/model_skinning.cpp src/app/app_ctor.cpp src/app/mmd_app.cpp)
+    target_include_directories(draw_order_test PRIVATE include)
+    target_compile_options(draw_order_test PRIVATE /Gy)
+    target_link_options(draw_order_test PRIVATE /OPT:REF)
+    target_link_libraries(draw_order_test PRIVATE user32 BULLET275::BULLET275 D3DXRuntime)
+    add_test(NAME draw_order COMMAND draw_order_test)
     option(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY
         "Register historical MMD bitwise physics checks for the upstream Bullet build" OFF)
     add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/model/vmd_load.cpp)
