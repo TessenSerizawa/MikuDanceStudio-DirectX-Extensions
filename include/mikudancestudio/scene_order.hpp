@@ -14,5 +14,7 @@ inline bool g_sceneOrderLoaded = false;
 void ShowSceneOrderDialog(MMDApp* app, HWND owner);
 // Once per main loop: puts a model / accessory that was just added in its place.
 void SceneOrderTick(MMDApp* app);
+// Writes the model names into the lists of the main window again.
+void RefillModelLists(MMDApp* app);
 
 } // namespace mikudancestudio

@@ -47,7 +47,7 @@ void PushBoneEditUndo(MMDApp* app) { // VA 0x0042D6E0
     model->undoDirty = 1;
     model->redoDirty = 0;
     auto& ringIndex = model->UndoCursor();
-    if (++ringIndex >= mdl::kUndoHistoryDepth)
+    if (++ringIndex >= mdl::UndoHistoryDepth())
         ringIndex = 0;
     model->LatestUndoCursor() = ringIndex;
 

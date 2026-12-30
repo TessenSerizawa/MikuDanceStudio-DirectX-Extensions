@@ -483,6 +483,8 @@ struct RenderSettings {
     bool mmdTitle = false;  // window title "MikuMikuDance [...]"
     bool sceneOrderAuto = true; // sort added models / accessories into the draw order
     bool particleGuard = true;  // see MmeHostSetParticleGuard
+    bool smoothOutline = false; // see SetSkinningOptions
+    bool gpuSkinning = false;
 };
 
 bool SettingsIniPath(char* path, DWORD size);
@@ -517,6 +519,8 @@ RenderSettings LoadSettings() {
     r.mmdTitle = ReadInt("MmdTitle", 0) != 0;
     r.sceneOrderAuto = ReadInt("SceneOrderAuto", 1) != 0;
     r.particleGuard = ReadInt("ParticleGuard", 1) != 0;
+    r.smoothOutline = ReadInt("SmoothOutline", 0) != 0;
+    r.gpuSkinning = ReadInt("GpuSkinning", 0) != 0;
     {
         char path[MAX_PATH], text[16] = {};
         if (SettingsIniPath(path, MAX_PATH))
@@ -918,6 +922,14 @@ bool RenderBackendSceneOrderAuto() {
 
 bool RenderBackendParticleGuard() {
     return Settings().particleGuard;
+}
+
+bool RenderBackendSmoothOutline() {
+    return Settings().smoothOutline;
+}
+
+bool RenderBackendGpuSkinning() {
+    return Settings().gpuSkinning;
 }
 
 bool RenderBackendVSync() {
@@ -1393,6 +1405,8 @@ void CheckSettingsItems(HMENU menu) {
                       MF_BYCOMMAND | (static_cast<int>(i) == r.dpi ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsMmdTitle, MF_BYCOMMAND | (r.mmdTitle ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsParticleGuard, MF_BYCOMMAND | (r.particleGuard ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(menu, kSettingsSmoothOutline, MF_BYCOMMAND | (r.smoothOutline ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(menu, kSettingsGpuSkinning, MF_BYCOMMAND | (r.gpuSkinning ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsShaderCache, MF_BYCOMMAND | (r.shaderCache ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsLog, MF_BYCOMMAND | (r.log ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(menu, kSettingsDebugLayer, MF_BYCOMMAND | (r.debug ? MF_CHECKED : MF_UNCHECKED));
@@ -1624,6 +1638,10 @@ HMENU BuildSettingsMenu(bool english) {
                 english ? L"Open the latest capture in RenderDoc" : L"\u6700\u65B0\u306E\u53D6\u308A\u8FBC\u307F\u3092 RenderDoc \u3067\u958B\u304F");
     AppendMenuW(menu, MF_STRING, kSettingsTessellation,
                 english ? L"Tessellation of the selected model(&T)..." : L"\u9078\u629E\u30E2\u30C7\u30EB\u306E\u30C6\u30C3\u30BB\u30EC\u30FC\u30B7\u30E7\u30F3(&T)...");
+    AppendMenuW(menu, MF_STRING, kSettingsSmoothOutline,
+                english ? L"Outline without gaps (smoothed normals)(&E)" : L"\u8F2A\u90ED\u7DDA\u306E\u9014\u5207\u308C\u3092\u9632\u3050 (\u5E73\u6ED1\u6CD5\u7DDA)(&E)");
+    AppendMenuW(menu, MF_STRING, kSettingsGpuSkinning,
+                english ? L"Skin models on the GPU (DX11/DX12)(&U)" : L"\u30E2\u30C7\u30EB\u306E\u5909\u5F62\u3092 GPU \u3067\u8A08\u7B97 (DX11/DX12)(&U)");
     AppendMenuW(menu, MF_STRING, kSettingsSceneOrder,
                 english ? L"Draw order of models and accessories(&M)..." : L"\u30E2\u30C7\u30EB\u30FB\u30A2\u30AF\u30BB\u30B5\u30EA\u306E\u63CF\u753B\u9806(&M)...");
     AppendMenuW(menu, MF_STRING, kSettingsParticleGuard,
@@ -2071,6 +2089,14 @@ bool HandleSettingsCommand(HWND hwnd, unsigned id) {
     } else if (id == kSettingsParticleGuard) {
         r.particleGuard = !r.particleGuard;
         if (!WriteRendererSetting(hwnd, "ParticleGuard", r.particleGuard ? "1" : "0"))
+            return true;
+    } else if (id == kSettingsSmoothOutline) {
+        r.smoothOutline = !r.smoothOutline;
+        if (!WriteRendererSetting(hwnd, "SmoothOutline", r.smoothOutline ? "1" : "0"))
+            return true;
+    } else if (id == kSettingsGpuSkinning) {
+        r.gpuSkinning = !r.gpuSkinning;
+        if (!WriteRendererSetting(hwnd, "GpuSkinning", r.gpuSkinning ? "1" : "0"))
             return true;
     } else if (id == kSettingsSaveExr) {
         SaveScreenExr(hwnd, english);

@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <string>
 
 #include <fcntl.h>
 #include <io.h>
@@ -38,6 +39,7 @@
 #include <sys/stat.h>
 
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/media_decode.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -172,8 +174,24 @@ void LoadAviFile(MMDApp* app) {
              paths.resolvedPath); // 0x506292
 
     PAVIFILE file = nullptr;
-    if (AVIFileOpenW(&file, path, 0x40 /* OF_SHARE_DENY_NONE */,
-                     nullptr) != 0) { // 0x522E80
+    PAVISTREAM best = nullptr;
+    PGETFRAME pgf = nullptr;
+    // Extension: other formats through Media Foundation, with the same interfaces.
+    const bool video = IsVideoFile(path);
+    std::wstring problem;
+    if (video && !OpenVideo(path, &best, &pgf, &problem)) {
+        MessageBoxW(hwnd,
+                    ((s.EnglishUI() != 0 ? L"The video cannot be opened:\n"
+                                         : L"\u52D5\u753B\u3092\u958B\u3051\u307E\u305B\u3093"
+                                           L"\u3067\u3057\u305F:\n") +
+                     problem)
+                        .c_str(),
+                    L"MikuDanceStudio", MB_OK | MB_ICONWARNING);
+        AviFailTail(app);
+        return;
+    }
+    if (!video && AVIFileOpenW(&file, path, 0x40 /* OF_SHARE_DENY_NONE */,
+                               nullptr) != 0) { // 0x522E80
         MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file!!" : kMsgAviOpenFailJp,
                     s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
                     0);        // 0x4332FB
@@ -190,7 +208,7 @@ void LoadAviFile(MMDApp* app) {
     wcscpy_s(s.AviBackgroundPath(), 0x100, path);
 
     AVIFILEINFOA info{};
-    if (AVIFileInfoA(file, &info, 0x6C) != 0) { // 0x522E7A
+    if (!video && AVIFileInfoA(file, &info, 0x6C) != 0) { // 0x522E7A
         MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot read AVIFILEINFO!!" : kMsgAviInfoFailJp,
                     s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
                     0);       // 0x43337C
@@ -203,7 +221,6 @@ void LoadAviFile(MMDApp* app) {
     // stream scan 0x4333CC..0x43346E: keep the 'vids' stream with the
     // LOWEST wPriority (initial best 0xFFFF); non-video streams are
     // released immediately.
-    PAVISTREAM best = nullptr;
     unsigned short bestPrio = 0xFFFF;
     for (DWORD i = 0; i < info.dwStreams; ++i) {
         PAVISTREAM stream = nullptr;
@@ -252,7 +269,8 @@ void LoadAviFile(MMDApp* app) {
     }
     s.AviStream() = best;
 
-    PGETFRAME pgf = AVIStreamGetFrameOpen(best, nullptr); // 0x522E68 (2 args; the
+    if (!video)
+        pgf = AVIStreamGetFrameOpen(best, nullptr);       // 0x522E68 (2 args; the
                                                           // VC9 header carried a 3rd, ignored)
     s.AviFrameReader() = pgf;                             // 0x433540
     if (pgf == nullptr) {
@@ -279,7 +297,8 @@ void LoadAviFile(MMDApp* app) {
         s.AviFrameReader() = nullptr;
         AVIStreamRelease(best);
         s.AviStream() = nullptr;
-        AVIFileRelease(file);
+        if (file != nullptr)
+            AVIFileRelease(file);
         s.AviFile() = nullptr;
         MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file" : kMsgAviOpenFail2Jp,
                     s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,

@@ -41,7 +41,13 @@
 #include <io.h>
 #include <cstdlib>
 
+#include "mikudancestudio/buffered_file.hpp"
+#include "mikudancestudio/load_guard.hpp"
+#include "mikudancestudio/edit_history.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/scenes.hpp"
+#include "mikudancestudio/model.hpp"
+#include "pmm_io_common.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_order.hpp"
 
@@ -101,6 +107,80 @@ void FontSubInit(MMDApp* app, const wchar_t* directory) {
     PathToProjectDir(paths.projectDirectory, paths.executableDirectory);
 }
 
+// The seek and the editor rely on it: the first key is at frame 0, the others follow in
+// order and point back.  `warned`: the caller reports a wrong link back itself.
+template <class Key> static void EndChainInOrder(Key* keys, std::uint32_t first, bool warned) {
+    if (keys == nullptr)
+        return;
+    keys[first].frame = 0;
+    keys[first].previous = 0;
+    for (std::uint32_t at = first, next; (next = keys[at].next) != 0; at = next) {
+        const bool linked = static_cast<std::uint32_t>(keys[next].previous) == at;
+        if (!linked && warned)
+            return;
+        if (!linked || static_cast<std::int32_t>(keys[next].frame) <
+                           static_cast<std::int32_t>(keys[at].frame)) {
+            keys[at].next = 0;
+            return;
+        }
+    }
+}
+
+static bool g_loadedToTheEnd = false; // not cancelled or given up
+
+void pmm_io::RepairLoadedScene(MMDApp* app) {
+    g_loadedToTheEnd = true;
+    const auto check = [app](auto& modelIndex, auto& boneIndex) {
+        if (modelIndex < 0)
+            return;
+        const mdl::ModelRecord* const parent =
+            modelIndex < kModelSlotCount ? app->ModelSlot(modelIndex) : nullptr;
+        if (parent == nullptr) {
+            modelIndex = -1;
+            boneIndex = 0;
+        } else if (boneIndex < 0 || static_cast<std::uint32_t>(boneIndex) >= parent->boneCount) {
+            boneIndex = 0;
+        }
+    };
+    EndChainInOrder(app->CameraKeys(), 0, false);
+    EndChainInOrder(app->LightKeys(), 0, false);
+    EndChainInOrder(app->ShadowKeys(), 0, false);
+    EndChainInOrder(app->GravityKeys(), 0, false);
+    check(app->state.cameraParentModel, app->state.cameraParentBone);
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
+        check(app->CameraKeys()[i].parentModel, app->CameraKeys()[i].parentBone);
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+        mdl::AccessoryRecord* const accessory = app->AccessorySlot(slot);
+        mdl::AccessoryKey* const keys = app->AccessoryKeys(slot);
+        if (accessory == nullptr || keys == nullptr)
+            continue;
+        check(accessory->parentModel, accessory->parentBone);
+        EndChainInOrder(keys, 0, false);
+        std::uint32_t key = 0;
+        do {
+            check(keys[key].parentModel, keys[key].parentBone);
+            key = keys[key].next;
+        } while (key != 0);
+    }
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        mdl::ModelRecord* const model = app->ModelSlot(slot);
+        if (model == nullptr)
+            continue;
+        for (std::uint32_t b = 0; b < model->boneCount; ++b)
+            EndChainInOrder(model->boneKeys, b, true);
+        for (std::uint32_t m = 0; m < model->morphCount; ++m)
+            EndChainInOrder(model->morphKeys, m, false);
+        EndChainInOrder(model->displayKeys, 0, true);
+        for (std::uint32_t r = 0; r < model->boneOrderCount; ++r)
+            check(model->boneOrderTable[r].linkedModel, model->boneOrderTable[r].linkedBone);
+        for (std::size_t k = 0; k < mdl::kDisplayKeyCapacity; ++k) {
+            mdl::BoneReference* const references = mdl::SelectorStates(model->displayKeys[k]);
+            for (std::uint32_t r = 0; references != nullptr && r < model->boneOrderCount; ++r)
+                check(references[r].modelIndex, references[r].boneIndex);
+        }
+    }
+}
+
 // VA 0x00458F80 - PMM load shell (phase A).
 void LoadSceneFile() {
 
@@ -121,11 +201,15 @@ void LoadSceneFile() {
         return;
     }
 
+    const LoadGuard guard(static_cast<HWND>(app->Hwnd()));
+    ForgetSceneHistory();
+    scenes::Forget();
+    g_loadedToTheEnd = false;
     app->state.windowLayoutReady = 0;                       // 0x459055
     PathToProjectDir(app->PathWorkspace().projectDirectory, // 0x45905C
                      app->EnvFileName());
 
-    char hdr[0x1E];
+    char hdr[0x40]{};     // extension: ends in zeros, also when the file is shorter
     _read(fd, hdr, 0x1E); // 0x459070
     // x64 @0x7FF7CB4A2D1E: the signature is located via strstr, and the
     // version field sits at the match point + 0x14 (0x7FF7CB4A2D91/DA5
@@ -144,13 +228,19 @@ void LoadSceneFile() {
     // version field at signature+0x14 (5-byte compare incl. NUL as the
     // original's `repe cmpsb ecx,5`).
     if (strncmp(signature + 0x14, "0001", 5) == 0) {
+        const ReadAhead buffer(fd);
         // The inline v1 loader body (0x45916D..0x45E7F7) owns the fd and
         // closes it on every path itself (pmm_load_v1.cpp).
         LoadSceneV1(app, fd);
+        if (g_loadedToTheEnd)
+            scenes::ReadBeside(app, app->EnvFileName());
         return;
     }
     if (strncmp(signature + 0x14, "0002", 5) == 0) {
+        const ReadAhead buffer(fd);
         LoadSceneV2(app, fd); // 0x459106
+        if (g_loadedToTheEnd)
+            scenes::ReadBeside(app, app->EnvFileName());
         return;               // 0x45E7F7
     }
     MessageBoxA(reinterpret_cast<HWND>(app->Hwnd()),

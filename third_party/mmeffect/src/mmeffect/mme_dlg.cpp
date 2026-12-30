@@ -1617,6 +1617,27 @@ void DlgApplyAnchors(HWND dlg)
     g_hasSavedWindowRect = true;
 }
 
+bool DlgTurnTabs(POINT at, int delta) {
+    HWND tab = GetDlgItem(g_hookDialogHwnd, kDlgTab);
+    RECT area;
+    if (tab == nullptr || !IsWindowVisible(tab) || !GetWindowRect(tab, &area) ||
+        !PtInRect(&area, at))
+        return false;
+    RECT page = area;
+    SendMessageA(tab, TCM_ADJUSTRECT, FALSE, reinterpret_cast<LPARAM>(&page));
+    if (at.y >= page.top)
+        return false; // over the list
+    const int count = static_cast<int>(SendMessageA(tab, TCM_GETITEMCOUNT, 0, 0));
+    const int current = static_cast<int>(SendMessageA(tab, TCM_GETCURSEL, 0, 0));
+    const int next = current + (delta < 0 ? 1 : -1);
+    if (next >= 0 && next < count) {
+        SendMessageA(tab, TCM_SETCURSEL, static_cast<WPARAM>(next), 0);
+        NMHDR changed = {tab, static_cast<UINT_PTR>(kDlgTab), static_cast<UINT>(TCN_SELCHANGE)};
+        SendMessageA(g_hookDialogHwnd, WM_NOTIFY, kDlgTab, reinterpret_cast<LPARAM>(&changed));
+    }
+    return true;
+}
+
 // --- the WH_GETMESSAGE keyboard router [FUN_18003fb70] ----------------------
 
 LRESULT CALLBACK MmeAssignmentGetMessageProc(int code, WPARAM wParam, LPARAM lParam)
@@ -1632,6 +1653,10 @@ LRESULT CALLBACK MmeAssignmentGetMessageProc(int code, WPARAM wParam, LPARAM lPa
                 message->wParam = 0;
             }
         }
+        // MikuDanceStudio extension: the wheel over the tabs shows the next one.
+        if (message != nullptr && message->message == WM_MOUSEWHEEL &&
+            DlgTurnTabs(message->pt, GET_WHEEL_DELTA_WPARAM(message->wParam)))
+            message->message = WM_NULL;
     }
     return CallNextHookEx(g_getMessageHook, code, wParam, lParam);
 }

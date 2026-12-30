@@ -64,7 +64,8 @@ struct Fixture {
         model->boneTable = bones.data();
         model->boneSelection = selected.data();
         model->bonePhysicsState = physics.data();
-        model->UndoCursor() = model->LatestUndoCursor() = 29;
+        model->UndoCursor() = model->LatestUndoCursor() =
+            static_cast<std::uint32_t>(mdl::UndoHistoryDepth() - 1);
         model->redoDirty = 1;
         app->BonePoseClipboard() = copies.data();
         for (int i = 0; i < static_cast<int>(bones.size()); ++i) {
@@ -304,8 +305,9 @@ int main() {
     {
         Fixture f;
         f.Paste(0);
-        Check(f.model->UndoCursor() == 29 && f.model->redoDirty == 1 && f.selected[0] == 1 &&
-                  refreshes.empty() && f.app->PhysicsResetPending() == 0,
+        Check(f.model->UndoCursor() + 1 == static_cast<unsigned>(mdl::UndoHistoryDepth()) &&
+                  f.model->redoDirty == 1 && f.selected[0] == 1 && refreshes.empty() &&
+                  f.app->PhysicsResetPending() == 0,
               "Empty clipboard must leave selection, undo and refresh state unchanged");
     }
     return failures == 0 ? 0 : 1;

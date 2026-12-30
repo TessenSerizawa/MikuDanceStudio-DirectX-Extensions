@@ -236,7 +236,7 @@ void TestVmdModel() {
     target.boneTable[1].trans[0] = 9;
     target.edited[1] = 7;
     target.selected[1] = 3;
-    target.record->UndoCursor() = mdl::kUndoHistoryDepth - 1;
+    target.record->UndoCursor() = mdl::UndoHistoryDepth() - 1;
     f.Select(target);
     f.app->state.currentFrame = 100;
     Check(LoadVmdMotion(f.app.get(), file.path) == 42 && soughtModel == target.record.get() &&
@@ -609,7 +609,7 @@ void TestVpd() {
         model.boneTable[i].trans[0] = 10.f + i;
         model.edited[i] = static_cast<unsigned char>(4 + i);
     }
-    model.record->UndoCursor() = mdl::kUndoHistoryDepth - 1;
+    model.record->UndoCursor() = mdl::UndoHistoryDepth() - 1;
     file.Write("Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
                "Bone0{target\n  1,2,3;\n  0.36,-0.48,0,0.8;\n}\n\n"
                "Bone1{missing\n  4,5,6;\n  0,0,0,1;\n}\n\n");

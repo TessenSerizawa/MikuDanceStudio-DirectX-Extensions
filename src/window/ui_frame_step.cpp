@@ -17,6 +17,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
@@ -117,7 +118,8 @@ void RefreshFrameContext(MMDApp* app) {
 
 void RefreshTimeline(MMDApp* app, bool forward) {
     const std::uint32_t frame = static_cast<std::uint32_t>(app->state.currentFrame);
-    const std::uint32_t visible = static_cast<std::uint32_t>((app->SidebarWidth() - 0x54) / 0x1A);
+    const std::uint32_t visible =
+        static_cast<std::uint32_t>((app->SidebarWidth() - TimelineNameExtra(app) - 0x54) / 0x1A);
     app->state.timelineStartFrame =
         frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
     PanelPaint(app);
@@ -186,7 +188,8 @@ void RefreshAfterFrameApply(MMDApp* app) {
     SnapshotAndClearPoseEdits(app);
 
     const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t visible = static_cast<std::uint32_t>((app->SidebarWidth() - 84) / 26);
+    const std::uint32_t visible =
+        static_cast<std::uint32_t>((app->SidebarWidth() - TimelineNameExtra(app) - 84) / 26);
     app->state.timelineStartFrame =
         frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
     PanelPaint(app);

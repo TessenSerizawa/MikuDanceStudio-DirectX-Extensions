@@ -366,6 +366,8 @@ static unsigned char LoadSceneV1_ModelPrePass(PmmV1LoadContext& ctx, int fd) {
     // ---- model count / combo resets (0x45964A..0x45979E) ----------------
     s->state.projectedShadowBlendEnabled = 0; // 0x459640
     Rd(fd, &s->SelectedModelSlot(), 1);       // 0x45964A
+    if (s->SelectedModelSlot() >= kModelSlotCount)
+        s->SelectedModelSlot() = 0;
     unsigned char modelCount = 0;
     Rd(fd, &modelCount, 1); // 0x45965B
 
@@ -395,6 +397,7 @@ static unsigned char LoadSceneV1_ModelPrePass(PmmV1LoadContext& ctx, int fd) {
     // per-model 20-byte name pre-pass (0x4597C6..0x459841)
     for (unsigned char i = 0; i < modelCount; ++i) {
         Rd(fd, text, 0x14); // 0x4597C6
+        text[0x14] = 0;
         SendMessageA(GetDlgItem(main, panel::kMainComboModel), CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(text));
         SendMessageA(GetDlgItem(main, panel::kMainComboGround), CB_ADDSTRING, 0,
@@ -422,6 +425,10 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
 
     unsigned char slotByte = 0;
     Rd(fd, &slotByte, 1); // 0x459861
+    if (slotByte >= kModelSlotCount || slots[slotByte] != nullptr) {
+        AbortV1Load(s, fd);
+        return false;
+    }
     mdl::ModelRecord* nm = static_cast<mdl::ModelRecord*>(operator new(mdl::kSize));
     if (nm != nullptr)
         IdentityCtor(nm);                        // 0x459888
@@ -432,6 +439,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
     char name20[0x14];
     Rd(fd, name20, 0x14);  // 0x4598E4
     Rd(fd, mbPath, 0x100); // 0x4598FB
+    mbPath[0xFF] = 0;
     ResolveAnsiUserFile(wrap, mbPath, widePath, 0x100,
                         paths); // 0x459925
 
@@ -476,14 +484,21 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
             ExtractDirFromPath(ofnTitle, ofnFile);                                    // 0x459B3F
             wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirModel), 0x3E8, ofnTitle); // 0x459B51
         }
+        // Extension: nothing of the failed attempt stays in the record.
+        ModelDispose(model);
+        std::memset(model, 0, mdl::kSize);
+        ModelInitDefaults(model);
         if (!ModelLoadPMD( // 0x459B94
                 model, main, ofnFile, wrap,
                 static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)), 0,
                 s->EnglishUI(), s->Physics(), paths)) {
-            // retry failed: box + CONTINUE (no abort)   // 0x459BCC
+            // retry failed (0x459BCC).  The original goes on with a model that
+            // has no tables.
             MessageBoxA(main,
                         s->EnglishUI() != 0 ? "Cannot open the model file" : kJpCannotOpenModel,
                         s->EnglishUI() != 0 ? "open file" : kJpOpenCaption, 0);
+            AbortV1Load(s, fd);
+            return false;
         }
     }
 
@@ -504,6 +519,11 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
     Rd(fd, &record->selectedBone, sizeof(record->selectedBone));
     for (std::int32_t& selectedMorph : model->selectedMorphs)
         Rd(fd, &selectedMorph, sizeof(selectedMorph)); // 0x459CAB
+    if (record->selectedBone >= static_cast<std::int32_t>(record->boneCount))
+        record->selectedBone = -1;
+    for (std::int32_t& selectedMorph : model->selectedMorphs)
+        if (selectedMorph >= static_cast<std::int32_t>(record->morphCount))
+            selectedMorph = -1;
     // The PMM stores one visibility byte per display group.  In the
     // original x86 object these lived at model+0x26D0/0x26D4.  Those
     // are pointer-sized fields, so using the literal offsets on x64
@@ -532,30 +552,41 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
         mdl::BoneKey* keys = model->boneKeys;
         for (std::int32_t i = 0; i < boneCnt; ++i) {
             ReadPmmBoneKey<PmmStream::V1>(fd, keys[i]);
+            CheckKeyLinks(keys[i], mdl::kBoneKeyCapacity);
         }
         // Sparse records name a bone-key pool index, not a timeline
         // frame.  The first boneCount entries are the dense heads.
         // (0x459F18..0x45A0D6)
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4);
+        ReadCount(fd, &cnt);
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t keyIndex = 0;
             Rd(fd, &keyIndex, 4);
-            ReadPmmBoneKey<PmmStream::V1>(fd, keys[keyIndex]);
+            mdl::BoneKey spare{};
+            mdl::BoneKey& key =
+                KeyInTable(keyIndex, mdl::kBoneKeyCapacity) ? keys[keyIndex] : spare;
+            ReadPmmBoneKey<PmmStream::V1>(fd, key);
+            CheckKeyLinks(key, mdl::kBoneKeyCapacity);
         }
     }
     // dense + sparse morph keys (0x26E4 array, 0x14 stride)
     {
         const std::int32_t morphCnt = static_cast<std::int32_t>(record->morphCount);
         mdl::MorphKey* keys = model->morphKeys;
-        for (std::int32_t i = 0; i < morphCnt; ++i) // 0x45A0D7
+        for (std::int32_t i = 0; i < morphCnt; ++i) { // 0x45A0D7
             ReadPmmMorphKey(fd, keys[i]);
+            CheckKeyLinks(keys[i], mdl::kMorphKeyCapacity);
+        }
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x45A107
+        ReadCount(fd, &cnt); // 0x45A107
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t keyIndex = 0;
             Rd(fd, &keyIndex, 4);
-            ReadPmmMorphKey(fd, keys[keyIndex]);
+            mdl::MorphKey spare{};
+            mdl::MorphKey& key =
+                KeyInTable(keyIndex, mdl::kMorphKeyCapacity) ? keys[keyIndex] : spare;
+            ReadPmmMorphKey(fd, key);
+            CheckKeyLinks(key, mdl::kMorphKeyCapacity);
         }
     }
 
@@ -567,6 +598,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &keys[0].frame, 4);
         Rd(fd, &keys[0].previous, 4);
         Rd(fd, &keys[0].next, 4);
+        CheckKeyLinks(keys[0], mdl::kDisplayKeyCapacity);
         unsigned char visible = 0;
         Rd(fd, &visible, 1);
         keys[0].visible = visible == 1;
@@ -581,14 +613,21 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
             keys[0].allocated = b == 1;
         }
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x45A23E
+        ReadCount(fd, &cnt); // 0x45A23E
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t keyIndex = 0;
             Rd(fd, &keyIndex, 4);
+            if (!KeyInTable(keyIndex, mdl::kDisplayKeyCapacity)) {
+                unsigned char skipped = 0; // frame, links, visible, IK states, selected
+                for (std::uint32_t k = 0; k < 14 + record->ikChainCount; ++k)
+                    Rd(fd, &skipped, 1);
+                continue;
+            }
             mdl::DisplayKey& key = keys[keyIndex];
             Rd(fd, &key.frame, 4);
             Rd(fd, &key.previous, 4);
             Rd(fd, &key.next, 4);
+            CheckKeyLinks(key, mdl::kDisplayKeyCapacity);
             unsigned char visible = 0;
             Rd(fd, &visible, 1);
             key.visible = visible == 1;
@@ -651,6 +690,8 @@ static void LoadSceneV1_RegisterCombo(PmmV1LoadContext& ctx) {
 
     // ---- register-combo 0x1B1 (0x45A6D3..0x45AA89) -----------------------
     SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_RESETCONTENT, 0, 0); // 0x45A6D3
+    if (s->CameraMode() == 0 && slots[s->SelectedModelSlot()] == nullptr)
+        s->CameraMode() = 1; // extension: the selected model is not in the file
     if (s->CameraMode() == 0) {
         // model-edit mode: 5 entries + reselect current model
         if (s->EnglishUI() == 0) {
@@ -776,12 +817,18 @@ static void LoadSceneV1_CameraTrack(PmmV1LoadContext& ctx, int fd) {
         // config tail reregister pass).  Shape lives in
         // pmm_io_common.hpp ReadPmmCameraKey.
         ReadPmmCameraKey<PmmStream::V1>(fd, cameraKeys[0]);
+        CheckKeyLinks(cameraKeys[0], mdl::kTimelineKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x45AD51
+        ReadCount(fd, &cnt); // 0x45AD51
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t timelineFrame = 0;
             Rd(fd, &timelineFrame, 4);
-            ReadPmmCameraKey<PmmStream::V1>(fd, cameraKeys[timelineFrame]);
+            mdl::CameraKey spare{};
+            mdl::CameraKey& key = KeyInTable(timelineFrame, mdl::kTimelineKeyCapacity)
+                                      ? cameraKeys[timelineFrame]
+                                      : spare;
+            ReadPmmCameraKey<PmmStream::V1>(fd, key);
+            CheckKeyLinks(key, mdl::kTimelineKeyCapacity);
         }
     }
     LogV1Stage("camtrack-done", _tell(fd));
@@ -834,12 +881,18 @@ static void LoadSceneV1_LightTrack(PmmV1LoadContext& ctx, int fd) {
         // Record shape (37 stream bytes) lives in pmm_io_common.hpp
         // ReadPmmLightKey - byte-identical to the v2 reader.
         ReadPmmLightKey(fd, lightKeys[0]);
+        CheckKeyLinks(lightKeys[0], mdl::kTimelineKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x45B185
+        ReadCount(fd, &cnt); // 0x45B185
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t timelineFrame = 0;
             Rd(fd, &timelineFrame, 4);
-            ReadPmmLightKey(fd, lightKeys[timelineFrame]);
+            mdl::LightKey spare{};
+            mdl::LightKey& key = KeyInTable(timelineFrame, mdl::kTimelineKeyCapacity)
+                                     ? lightKeys[timelineFrame]
+                                     : spare;
+            ReadPmmLightKey(fd, key);
+            CheckKeyLinks(key, mdl::kTimelineKeyCapacity);
         }
     }
     // light misc (0x45B326..0x45B385)
@@ -907,6 +960,7 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
     // shadow name list (0x45B814..0x45B837)
     for (unsigned char i = 0; i < accCount; ++i) {
         Rd(fd, text, 100);
+        text[99] = 0;
         SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(text));
     }
@@ -915,6 +969,10 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
     for (unsigned char i = 0; i < accCount; ++i) {
         unsigned char accSlot = 0;
         Rd(fd, &accSlot, 1); // 0x45B867
+        if (accSlot >= mdl::kAccessorySlotCount) {
+            AbortV1Load(s, fd);
+            return false;
+        }
         auto* acc = static_cast<mdl::AccessoryRecord*>(operator new(
             sizeof(mdl::AccessoryRecord))); // 0x45B871
         if (acc != nullptr)
@@ -923,7 +981,9 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
         std::memset(accs[accSlot], 0, sizeof(mdl::AccessoryRecord));
         InitAccessoryRecord(accs[accSlot]); // 0x45B8D6
         Rd(fd, accName, 100);               // 0x45B8EA
+        accName[99] = 0;
         Rd(fd, mbPath, 0x100);              // 0x45B901
+        mbPath[0xFF] = 0;
         ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100,
                             paths);                            // 0x45B92B
         if (!LoadAccessoryObject(s, accs[accSlot], wideTmp)) { // 0x45B961
@@ -979,13 +1039,19 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
         // in pmm_io_common.hpp ReadPmmAccessoryKey - byte-identical to v2.
         auto* const accessoryKeys = reinterpret_cast<mdl::AccessoryKey*>(accTracks[accSlot]);
         ReadPmmAccessoryKey(fd, accessoryKeys[0]);
+        CheckKeyLinks(accessoryKeys[0], mdl::kTimelineKeyCapacity);
         {
             std::int32_t cnt = 0;
-            Rd(fd, &cnt, 4); // 0x45BE2B
+            ReadCount(fd, &cnt); // 0x45BE2B
             for (std::int32_t k = 0; k < cnt; ++k) {
                 std::int32_t timelineFrame = 0;
                 Rd(fd, &timelineFrame, 4);
-                ReadPmmAccessoryKey(fd, accessoryKeys[timelineFrame]);
+                mdl::AccessoryKey spare{};
+                mdl::AccessoryKey& key = KeyInTable(timelineFrame, mdl::kTimelineKeyCapacity)
+                                             ? accessoryKeys[timelineFrame]
+                                             : spare;
+                ReadPmmAccessoryKey(fd, key);
+                CheckKeyLinks(key, mdl::kTimelineKeyCapacity);
             }
         }
         {
@@ -1099,6 +1165,7 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &b, 1);               // 0x45CA40
         s->state.waveEnabled = b ? 1 : 0;
         Rd(fd, mbPath, 0x100); // 0x45CA71
+        mbPath[0xFF] = 0;
         ResolveAnsiUserFile(wrap, mbPath, reinterpret_cast<wchar_t*>(s->state.wavPath), 0x100,
                             paths); // 0x45CA9A
         if (s->state.waveEnabled != 0)
@@ -1108,6 +1175,7 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &w2, 4);                                                          // 0x45CACF
         Rd(fd, &w3, 4);                                                          // 0x45CAE3
         Rd(fd, mbPath, 0x100);                                                   // 0x45CAFA
+        mbPath[0xFF] = 0;
         ResolveAnsiUserFile(wrap, mbPath, s->AviBackgroundPath(), 0x100, paths); // 0x45CB23
         if (mbPath[0] != 0)
             LoadAviFile(s); // 0x45CB34
@@ -1151,6 +1219,7 @@ static void LoadSceneV1_ConfigBlock(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &p2, 4);                                                              // 0x45CC70
         Rd(fd, &p3, 4);                                                              // 0x45CC84
         Rd(fd, mbPath, 0x100);                                                       // 0x45CC9B
+        mbPath[0xFF] = 0;
         ResolveAnsiUserFile(wrap, mbPath, s->PictureBackgroundPath(), 0x100, paths); // 0x45CCC4
         s->PictureBackgroundEnabled() = 0;
         if (mbPath[0] != 0)
@@ -1419,12 +1488,19 @@ static void LoadSceneV1_ReadGatedTail(PmmV1LoadContext& ctx, int fd) {
                                 // (24-byte records); shape lives in
                                 // pmm_io_common.hpp ReadPmmSelfShadowKey.
                                 ReadPmmSelfShadowKey(fd, selfShadowKeys[0]);
+                                CheckKeyLinks(selfShadowKeys[0], mdl::kTimelineKeyCapacity);
                                 std::int32_t cnt = 0;
-                                Rd(fd, &cnt, 4); // 0x45D8C7
+                                ReadCount(fd, &cnt); // 0x45D8C7
                                 for (std::int32_t i = 0; i < cnt; ++i) {
                                     std::int32_t timelineFrame = 0;
                                     Rd(fd, &timelineFrame, 4);
-                                    ReadPmmSelfShadowKey(fd, selfShadowKeys[timelineFrame]);
+                                    mdl::SelfShadowKey spare{};
+                                    mdl::SelfShadowKey& key =
+                                        KeyInTable(timelineFrame, mdl::kTimelineKeyCapacity)
+                                            ? selfShadowKeys[timelineFrame]
+                                            : spare;
+                                    ReadPmmSelfShadowKey(fd, key);
+                                    CheckKeyLinks(key, mdl::kTimelineKeyCapacity);
                                 }
                                 unsigned char outlineColorSectionPresent = 0;
                                 const int outlineColorFlagBytesRead =
@@ -1478,14 +1554,18 @@ static void LoadSceneV1_ReadGatedTail(PmmV1LoadContext& ctx, int fd) {
                                                 parentModelIndex > -1 && parentModelIndex < 1000) {
 
                                                 std::int32_t cnt = 0;
-                                                Rd(fd, &cnt, 4); // 0x45DBD3
+                                                ReadCount(fd, &cnt); // 0x45DBD3
                                                 for (std::int32_t i = 0; i < cnt; ++i) {
                                                     std::int32_t timelineFrame = 0;
                                                     Rd(fd, &timelineFrame, 4);
-                                                    Rd(fd, &cameraKeys[timelineFrame].parentModel,
-                                                       4); // 0x45DC14
-                                                    Rd(fd, &cameraKeys[timelineFrame].parentBone,
-                                                       4); // 0x45DC32
+                                                    mdl::CameraKey spare{};
+                                                    mdl::CameraKey& key =
+                                                        KeyInTable(timelineFrame,
+                                                                   mdl::kTimelineKeyCapacity)
+                                                            ? cameraKeys[timelineFrame]
+                                                            : spare;
+                                                    Rd(fd, &key.parentModel, 4); // 0x45DC14
+                                                    Rd(fd, &key.parentBone, 4);  // 0x45DC32
                                                 }
                                                 Rd(fd, &s->state.cameraParentModel, 4); // 0x45DC59
                                                 Rd(fd, &s->state.cameraParentBone, 4);  // 0x45DC6C
@@ -1493,17 +1573,25 @@ static void LoadSceneV1_ReadGatedTail(PmmV1LoadContext& ctx, int fd) {
                                                     s->state.cameraParentModel;
                                                 const std::int32_t selectedParentBone =
                                                     s->state.cameraParentBone;
-                                                if (selectedParentModel >= 0) {
+                                                const bool parentLoaded =
+                                                    selectedParentModel >= 0 &&
+                                                    selectedParentModel < kModelSlotCount &&
+                                                    slots[selectedParentModel] != nullptr &&
+                                                    selectedParentBone >= 0 &&
+                                                    static_cast<std::uint32_t>(selectedParentBone) <
+                                                        slots[selectedParentModel]->boneCount;
+                                                if (parentLoaded) {
                                                     SendMessageA(
                                                         GetDlgItem(main, panel::kMainComboNormal),
                                                         CB_SETCURSEL,
                                                         slots[selectedParentModel]->comboSelIndex,
                                                         0); // 0x45DC9D
                                                 }
-                                                RefillBoneRegisterCombo(
-                                                    s, selectedParentModel); // 0x45DCAE
+                                                RefillBoneRegisterCombo(s, parentLoaded
+                                                                               ? selectedParentModel
+                                                                               : -1); // 0x45DCAE
 
-                                                if (selectedParentModel >= 0) {
+                                                if (parentLoaded) {
                                                     const LRESULT n = SendMessageA(
                                                         GetDlgItem(main, panel::kBoneRegisterCombo),
                                                         CB_GETCOUNT, 0,
@@ -1660,6 +1748,7 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
     // SetSceneTitle also serves the v2 load and pmm_save.cpp.
     SetSceneTitle(s); // 0x45E2A4
 
+    RepairLoadedScene(s); // extension
     // Display/IK key-chain integrity (x86 model+0x26E8, 0x1C stride)
     // (0x45E2C2..0x45E3C0)
     for (int mi = 0; mi < kModelSlotCount; ++mi) {

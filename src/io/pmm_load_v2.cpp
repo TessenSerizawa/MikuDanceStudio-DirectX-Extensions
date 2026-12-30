@@ -336,6 +336,13 @@ static void FreeRecordArrays(PmmModelLoadWorkspace* workspaces, unsigned char mo
     }
 }
 
+// The loaded model's bone for a bone number of the saved one; -2 when the file names
+// a bone that was not there (no bone or selector has that number).
+static std::int32_t MappedBone(const PmmModelLoadWorkspace& workspace, std::int32_t source) {
+    return source >= 0 && source < workspace.boneCount ? workspace.boneNameMap[source].mappedIndex
+                                                       : -2;
+}
+
 static void AbortV2Load(MMDApp* s, int fd, PmmModelLoadWorkspace* workspaces,
                         unsigned char modelCount) {
     _close(fd);
@@ -446,16 +453,18 @@ static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
                                  mdl::DisplayKey* keys) {
     const auto readKey = [&](std::int32_t index) {
         mdl::DisplayKey discarded{};
-        mdl::DisplayKey& key = keys ? keys[index] : discarded;
+        const bool keep = keys != nullptr && KeyInTable(index, mdl::kDisplayKeyCapacity);
+        mdl::DisplayKey& key = keep ? keys[index] : discarded;
         Rd(fd, &key.frame, 4);
         Rd(fd, &key.previous, 4);
         Rd(fd, &key.next, 4);
+        CheckKeyLinks(key, mdl::kDisplayKeyCapacity);
         std::uint8_t flag = 0;
         Rd(fd, &flag, 1);
         key.visible = flag == 1;
         for (int i = 0; i < workspace.ikCount; ++i) {
             Rd(fd, &flag, 1);
-            const int mapped = keys ? workspace.ikIndexMap[i].mappedIndex : -1;
+            const int mapped = keep ? workspace.ikIndexMap[i].mappedIndex : -1;
             if (mapped >= 0)
                 mdl::IkStates(key)[mapped] = flag == 1;
         }
@@ -463,7 +472,7 @@ static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
             mdl::BoneReference parent{};
             Rd(fd, &parent.modelIndex, 4);
             Rd(fd, &parent.boneIndex, 4);
-            const int mapped = keys ? workspace.selectorIndexMap[i].mappedIndex : -1;
+            const int mapped = keep ? workspace.selectorIndexMap[i].mappedIndex : -1;
             if (mapped >= 0) {
                 auto* parents = mdl::SelectorStates(key);
                 if (index == 0)
@@ -477,7 +486,7 @@ static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
 
     readKey(0);
     std::int32_t count = 0;
-    Rd(fd, &count, 4);
+    ReadCount(fd, &count);
     if (keys)
         LogPmmModelStage(fd, "sparse-physics-count", count, workspace.selectorCount, keys);
     for (std::int32_t i = 0; i < count; ++i) {
@@ -502,24 +511,24 @@ static void SkipModelRecord(int fd, mdl::ModelRecord*& slot, PmmModelLoadWorkspa
     workspace.skipped = 1;
     if (position == ModelRecordPosition::GroupCount) {
         Rd(fd, &workspace.boneGroupCount, 1);
-        Rd(fd, &workspace.boneCount, 4); // 0x450951
+        ReadCount(fd, &workspace.boneCount, mdl::kBoneKeyCapacity); // 0x450951
         for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
             unsigned char len = 0;
             Rd(fd, &len, 1);
             Rd(fd, text, len);
         }
-        Rd(fd, &workspace.morphCount, 4); // 0x4509B1
+        ReadCount(fd, &workspace.morphCount, mdl::kMorphKeyCapacity); // 0x4509B1
         for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
             unsigned char len = 0;
             Rd(fd, &len, 1);
             Rd(fd, text, len);
         }
-        Rd(fd, &workspace.ikCount, 4); // 0x450A11
+        ReadCount(fd, &workspace.ikCount, mdl::kBoneKeyCapacity); // 0x450A11
         for (std::int32_t i = 0; i < workspace.ikCount; ++i) {
             std::int32_t v = 0;
             Rd(fd, &v, 4);
         }
-        Rd(fd, &workspace.selectorCount, 4); // 0x450A5D
+        ReadCount(fd, &workspace.selectorCount, mdl::kBoneKeyCapacity); // 0x450A5D
         for (std::int32_t i = 0; i < workspace.selectorCount; ++i) {
             std::int32_t v = 0;
             Rd(fd, &v, 4);
@@ -544,7 +553,7 @@ static void SkipModelRecord(int fd, mdl::ModelRecord*& slot, PmmModelLoadWorkspa
     }
     {
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x450C6A
+        ReadCount(fd, &cnt); // 0x450C6A
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t discardedKeyIndex = 0;
             Rd(fd, &discardedKeyIndex, 4);
@@ -556,7 +565,7 @@ static void SkipModelRecord(int fd, mdl::ModelRecord*& slot, PmmModelLoadWorkspa
     }
     {
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x450E02
+        ReadCount(fd, &cnt); // 0x450E02
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t discardedKeyIndex = 0;
             Rd(fd, &discardedKeyIndex, 4);
@@ -625,6 +634,8 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     }
     Rd(fd, &model->selectedBone,
        sizeof model->selectedBone); // 0x452B18
+    if (model->selectedBone >= workspace.boneCount)
+        model->selectedBone = -1;
     if (model->selectedBone >= 0) {
         const std::int32_t m = boneMappings[model->selectedBone].mappedIndex;
         model->selectedBone = m >= 0 ? m : -1;
@@ -634,7 +645,7 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     for (std::int32_t& selectedMorph : model->selectedMorphs) {
         std::int32_t v = 0;
         Rd(fd, &v, 4); // 0x452B6F
-        if (workspace.morphsMatch != 0)
+        if (workspace.morphsMatch != 0 && v < workspace.morphCount)
             selectedMorph = v;
     }
     {
@@ -666,6 +677,7 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
         LogPmmModelStage(fd, "display-key-item", i, workspace.bonesMatch, &keys[i]);
         if (workspace.bonesMatch != 0) {
             ReadPmmBoneKey<PmmStream::V2>(fd, keys[i]);
+            CheckKeyLinks(keys[i], mdl::kBoneKeyCapacity);
         } else {
             const std::int32_t m = mapping.mappedIndex;
             if (m < 0) {
@@ -678,6 +690,7 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
                 ReadPmmBoneKey<PmmStream::V2>(fd, keys[m]);
                 if (keys[m].next != 0)
                     keys[m].next += extraDisp;
+                CheckKeyLinks(keys[m], mdl::kBoneKeyCapacity);
             }
         }
         LogPmmModelStage(fd, "display-key-done", i, workspace.bonesMatch, &keys[i]);
@@ -685,18 +698,23 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     // sparse display-frame keys (0x453087..0x453265)
     {
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4);
+        ReadCount(fd, &cnt);
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
             frame += extraDisp;
             mdl::BoneKey* keys = model->boneKeys;
+            if (!KeyInTable(frame, mdl::kBoneKeyCapacity)) {
+                DiscardPmmBoneKey(fd);
+                continue;
+            }
             LogPmmModelStage(fd, "sparse-display-item", i, frame, &keys[frame]);
             ReadPmmBoneKey<PmmStream::V2>(fd, keys[frame]);
             if (keys[frame].previous >= static_cast<std::uint32_t>(workspace.boneCount))
                 keys[frame].previous += extraDisp;
             if (keys[frame].next != 0)
                 keys[frame].next += extraDisp;
+            CheckKeyLinks(keys[frame], mdl::kBoneKeyCapacity);
             LogPmmModelStage(fd, "sparse-display-done", i, frame, &keys[frame]);
         }
     }
@@ -708,7 +726,8 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
             const NameMapping& mapping = boneMappings[i];
             const std::int32_t m = mapping.mappedIndex;
             if (m < 0) {
-                for (std::int32_t j = mapping.frameOffset; j != 0;) {
+                for (std::int32_t j = mapping.frameOffset;
+                     j != 0 && KeyInTable(j, mdl::kBoneKeyCapacity);) {
                     const std::int32_t next = keys[j].next;
                     // x64 0x7FF7CB49C470..0x7FF7CB49C563:
                     // the dead-key sweep also zeroes next
@@ -737,6 +756,7 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
         NameMapping& mapping = morphMappings[i];
         if (workspace.morphsMatch != 0) {
             ReadPmmMorphKey(fd, keys[i]);
+            CheckKeyLinks(keys[i], mdl::kMorphKeyCapacity);
         } else {
             const std::int32_t m = mapping.mappedIndex;
             if (m < 0) {
@@ -749,23 +769,29 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
                 ReadPmmMorphKey(fd, keys[m]);
                 if (keys[m].next != 0)
                     keys[m].next += extraMorph;
+                CheckKeyLinks(keys[m], mdl::kMorphKeyCapacity);
             }
         }
     }
     {
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x4535C2
+        ReadCount(fd, &cnt); // 0x4535C2
         LogPmmModelStage(fd, "sparse-morph-count", cnt, workspace.morphCount, model->morphKeys);
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
             frame += extraMorph;
             mdl::MorphKey* keys = model->morphKeys;
+            if (!KeyInTable(frame, mdl::kMorphKeyCapacity)) {
+                DiscardPmmMorphKey(fd);
+                continue;
+            }
             ReadPmmMorphKey(fd, keys[frame]);
             if (keys[frame].previous >= static_cast<std::uint32_t>(workspace.morphCount))
                 keys[frame].previous += extraMorph;
             if (keys[frame].next != 0)
                 keys[frame].next += extraMorph;
+            CheckKeyLinks(keys[frame], mdl::kMorphKeyCapacity);
         }
     }
     if (workspace.morphsMatch == 0) { // 0x45369C
@@ -774,7 +800,8 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
             const NameMapping& mapping = morphMappings[i];
             const std::int32_t m = mapping.mappedIndex;
             if (m < 0) {
-                for (std::int32_t j = mapping.frameOffset; j != 0;) {
+                for (std::int32_t j = mapping.frameOffset;
+                     j != 0 && KeyInTable(j, mdl::kMorphKeyCapacity);) {
                     const std::int32_t next = keys[j].next;
                     // x64 0x7FF7CB49C8A1..0x7FF7CB49C8E8:
                     // frame/previous/next (+0/+4/+8), the
@@ -910,7 +937,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
     wchar_t* const ofnTitle = ctx.ofnTitle;
     unsigned char slotByte = 0;
     Rd(fd, &slotByte, 1); // 0x4504C2
-    if (slotByte >= kModelSlotCount) {
+    if (slotByte >= kModelSlotCount || slots[slotByte] != nullptr) {
         AbortV2Load(s, fd, workspaces, modelCount);
         return false;
     }
@@ -938,6 +965,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
         strcpy_s(workspace.sourceName, 0x100, text);
     }
     Rd(fd, text, 0x100); // 0x4505EF
+    text[0xFF] = 0;
     ResolveAnsiUserFile(wrap, text, widePath, 0x100, paths);
 
     mdl::ModelRecord* model = slots[slotByte];
@@ -949,6 +977,14 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
     LogPmmModelAttempt(text, widePath, wrap, s->Physics(), loaded);
     LogPmmModelStage(fd, "model-loaded", 0, 0, model);
     LogPmmHeapState(fd, "after-model-load");
+
+    // Extension: a model that was renamed keeps the name of the project.
+    if (loaded && workspace.modelName[0] != '\0' &&
+        strlen(workspace.modelName) < sizeof model->name)
+        strcpy_s(model->name, workspace.modelName);
+    if (loaded && workspace.sourceName[0] != '\0' &&
+        strlen(workspace.sourceName) < sizeof model->nameEn)
+        strcpy_s(model->nameEn, workspace.sourceName);
 
     if (!loaded) {
         if (s->EnglishUI() != 0)
@@ -994,6 +1030,10 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 wchar_t* d = ExtractDirFromPath(paths.projectDirectory, ofnFile);
                 wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirModel), 0x3E8, d);
             }
+            // Extension: nothing of the failed attempt stays in the record.
+            ModelDispose(model);
+            std::memset(model, 0, mdl::kSize);
+            ModelInitDefaults(model);
             if (!ModelLoadPMD(model, main, ofnFile, wrap,
                               static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)),
                               0, s->EnglishUI(), s->Physics(),
@@ -1005,11 +1045,12 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 AbortV2Load(s, fd, workspaces, modelCount);
                 return false;
             }
-        } else if (r == 3) {
+        } else {
+            // 3, and (extension) every other result: the original goes on with a
+            // model that has no tables.
             SkipModelRecord(fd, slots[slotByte], workspace, text, ModelRecordPosition::GroupCount);
             return true;
         }
-        // other results fall through to the success path
     }
 
     Rd(fd, &workspace.boneGroupCount, 1);
@@ -1024,7 +1065,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
         for (;;) {             // ring retries only re-map
             if (firstPass) {
                 // disp count + translation array (0x4511F5..0x4514B9)
-                Rd(fd, &workspace.boneCount, 4);
+                ReadCount(fd, &workspace.boneCount, mdl::kBoneKeyCapacity);
                 LogPmmModelStage(fd, "display-count", workspace.boneCount, loadedModel->boneCount,
                                  loadedModel->boneTable);
                 workspace.bonesMatch = workspace.boneCount == loadedModel->boneCount ? 1 : 0;
@@ -1061,7 +1102,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                     }
                 }
                 // morph count + translation array (0x4514C5..0x451789)
-                Rd(fd, &workspace.morphCount, 4);
+                ReadCount(fd, &workspace.morphCount, mdl::kMorphKeyCapacity);
                 LogPmmModelStage(fd, "morph-count", workspace.morphCount, loadedModel->morphCount,
                                  loadedModel->morphs);
                 workspace.morphsMatch = workspace.morphCount == loadedModel->morphCount ? 1 : 0;
@@ -1104,7 +1145,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 // array first (movsxd rcx,[r11+rsi+4]; imul rcx,108h;
                 // mov r9d,[rcx+rax+100h]; cmp r9d,[rax]) before
                 // comparing with the loaded IK chain's bone index.
-                Rd(fd, &workspace.ikCount, 4);
+                ReadCount(fd, &workspace.ikCount, mdl::kBoneKeyCapacity);
                 LogPmmModelStage(fd, "ik-count", workspace.ikCount, loadedModel->ikChainCount,
                                  loadedModel->ikChains);
                 workspace.ikIndexMap = static_cast<IndexMapping*>(
@@ -1116,14 +1157,14 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                     mapping.mappedIndex = -1;
                     for (std::int32_t j = 0;
                          j < static_cast<std::int32_t>(loadedModel->ikChainCount); ++j)
-                        if (boneMappings[mapping.sourceIndex].mappedIndex ==
+                        if (MappedBone(workspace, mapping.sourceIndex) ==
                             model->ikChains[j].boneIndex) {
                             mapping.mappedIndex = j;
                             break;
                         }
                 }
                 // rigid remap array, 1-based (0x451892..0x45199E)
-                Rd(fd, &workspace.selectorCount, 4);
+                ReadCount(fd, &workspace.selectorCount, mdl::kBoneKeyCapacity);
                 LogPmmModelStage(fd, "rigid-count", workspace.selectorCount,
                                  loadedModel->boneOrderCount, loadedModel->boneOrderTable);
                 workspace.selectorIndexMap = static_cast<IndexMapping*>(
@@ -1139,7 +1180,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                         if (loadedModel->boneOrderCount > 1) {
                             for (std::int32_t j = 1;
                                  j < static_cast<std::int32_t>(loadedModel->boneOrderCount); ++j)
-                                if (boneMappings[mapping.sourceIndex].mappedIndex ==
+                                if (MappedBone(workspace, mapping.sourceIndex) ==
                                     model->boneOrderTable[j].boneIndex) {
                                     mapping.mappedIndex = j;
                                     break;
@@ -1317,7 +1358,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 // indirection as the first pass above.
                 for (std::int32_t j = 0; j < static_cast<std::int32_t>(reloadedModel->ikChainCount);
                      ++j)
-                    if (boneMappings[mapping.sourceIndex].mappedIndex ==
+                    if (MappedBone(workspace, mapping.sourceIndex) ==
                         model->ikChains[j].boneIndex) {
                         mapping.mappedIndex = j;
                         break;
@@ -1334,7 +1375,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                         mdl::BoneOrderEntry* const selectors = model->boneOrderTable;
                         for (std::int32_t j = 1;
                              j < static_cast<std::int32_t>(model->boneOrderCount); ++j)
-                            if (boneMappings[mapping.sourceIndex].mappedIndex ==
+                            if (MappedBone(workspace, mapping.sourceIndex) ==
                                 selectors[j].boneIndex) {
                                 mapping.mappedIndex = j;
                                 break;
@@ -1523,10 +1564,8 @@ static void LoadSceneV2_ReallocateTracks(PmmV2LoadContext& ctx) {
     for (std::size_t i = 0; i < kGlobalKeyCapacity; ++i) // 0x454D92
         ctx.cameraKeys[i].parentModel = -1;
     for (int i = 0; i < 255; ++i) { // 0x454D9A
-        auto* const keys = static_cast<mdl::AccessoryKey*>(operator new(sizeof(mdl::AccessoryKey) *
-                                                                        kGlobalKeyCapacity));
+        auto* const keys = mdl::NewZeroed<mdl::AccessoryKey>(kGlobalKeyCapacity);
         accTracks[i] = keys;
-        std::memset(keys, 0, sizeof(mdl::AccessoryKey) * kGlobalKeyCapacity);
         keys[0].visible = 1;
         keys[0].parentModel = -1;
         keys[0].scale = 1.0f;
@@ -1546,12 +1585,16 @@ static void LoadSceneV2_CameraTrack(PmmV2LoadContext& ctx, int fd) {
         // Record shape (0x28 head + parent dwords + interpolation + tail)
         // lives in pmm_io_common.hpp ReadPmmCameraKey.
         ReadPmmCameraKey<PmmStream::V2>(fd, cameraKeys[0]);
+        CheckKeyLinks(cameraKeys[0], kGlobalKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x454F23
+        ReadCount(fd, &cnt); // 0x454F23
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
-            ReadPmmCameraKey<PmmStream::V2>(fd, cameraKeys[frame]);
+            mdl::CameraKey spare{};
+            mdl::CameraKey& key = KeyInTable(frame, kGlobalKeyCapacity) ? cameraKeys[frame] : spare;
+            ReadPmmCameraKey<PmmStream::V2>(fd, key);
+            CheckKeyLinks(key, kGlobalKeyCapacity);
         }
     }
     // camera misc (0x4550F5..0x45518C)
@@ -1596,12 +1639,16 @@ static void LoadSceneV2_LightTrack(PmmV2LoadContext& ctx, int fd) {
         // Record shape (37 stream bytes) lives in pmm_io_common.hpp
         // ReadPmmLightKey - byte-identical to the v1 reader.
         ReadPmmLightKey(fd, lightKeys[0]);
+        CheckKeyLinks(lightKeys[0], kGlobalKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x455353
+        ReadCount(fd, &cnt); // 0x455353
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
-            ReadPmmLightKey(fd, lightKeys[frame]);
+            mdl::LightKey spare{};
+            mdl::LightKey& key = KeyInTable(frame, kGlobalKeyCapacity) ? lightKeys[frame] : spare;
+            ReadPmmLightKey(fd, key);
+            CheckKeyLinks(key, kGlobalKeyCapacity);
         }
     }
     // light misc + rgb/direction UI (0x4554D3..0x45592E)
@@ -1670,6 +1717,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
     LogPmmModelStage(fd, "accessory-count", accCount, 0, s->OverlayVertices());
     for (unsigned char i = 0; i < accCount; ++i) {
         Rd(fd, text, 0x64); // 0x4559EB
+        text[0x63] = 0;
         SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_ADDSTRING, 0,
                      reinterpret_cast<LPARAM>(text));
     }
@@ -1690,7 +1738,9 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
         std::memset(accs[accSlot], 0, sizeof(mdl::AccessoryRecord));
         InitAccessoryRecord(accs[accSlot]); // 0x4C4760
         Rd(fd, accName, 0x64);              // 0x455ABE
-        Rd(fd, mbPath, 0x100);              // 0x455AD1
+        accName[0x63] = 0;
+        Rd(fd, mbPath, 0x100); // 0x455AD1
+        mbPath[0xFF] = 0;
         ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100, paths);
         if (!LoadAccessoryObject(s, accs[accSlot], wideTmp)) { // 0x4C5F40
             if (s->EnglishUI() != 0)
@@ -1745,13 +1795,18 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
         // in pmm_io_common.hpp ReadPmmAccessoryKey - byte-identical to v1.
         auto* const accessoryKeys = reinterpret_cast<mdl::AccessoryKey*>(accTracks[accSlot]);
         ReadPmmAccessoryKey(fd, accessoryKeys[0]);
+        CheckKeyLinks(accessoryKeys[0], kGlobalKeyCapacity);
         {
             std::int32_t cnt = 0;
-            Rd(fd, &cnt, 4); // 0x455FC6
+            ReadCount(fd, &cnt); // 0x455FC6
             for (std::int32_t k = 0; k < cnt; ++k) {
                 std::int32_t frame = 0;
                 Rd(fd, &frame, 4);
-                ReadPmmAccessoryKey(fd, accessoryKeys[frame]);
+                mdl::AccessoryKey spare{};
+                mdl::AccessoryKey& key =
+                    KeyInTable(frame, kGlobalKeyCapacity) ? accessoryKeys[frame] : spare;
+                ReadPmmAccessoryKey(fd, key);
+                CheckKeyLinks(key, kGlobalKeyCapacity);
             }
         }
         {
@@ -1857,6 +1912,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &b, 1);               // 0x456C16
     s->state.waveEnabled = b ? 1 : 0;
     Rd(fd, mbPath, 0x100); // 0x456C43
+    mbPath[0xFF] = 0;
     ResolveAnsiUserFile(wrap, mbPath, reinterpret_cast<wchar_t*>(s->state.wavPath), 0x100, paths);
     if (s->state.waveEnabled != 0)
         LoadWaveFile(s); // 0x418500 (app-taking; path at +0xD0)
@@ -1865,6 +1921,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &w2, 4);
     Rd(fd, &w3, 4);
     Rd(fd, mbPath, 0x100); // 0x456CBF
+    mbPath[0xFF] = 0;
     ResolveAnsiUserFile(wrap, mbPath, s->AviBackgroundPath(), 0x100, paths);
     if (mbPath[0] != 0)
         LoadAviFile(s); // 0x433250 (app-taking; path at +0x9E1EC)
@@ -1902,6 +1959,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &p2, 4);
     Rd(fd, &p3, 4);
     Rd(fd, mbPath, 0x100); // 0x456E58
+    mbPath[0xFF] = 0;
     ResolveAnsiUserFile(wrap, mbPath, s->PictureBackgroundPath(), 0x100, paths);
     s->PictureBackgroundEnabled() = 0;
     if (mbPath[0] != 0)
@@ -2128,14 +2186,19 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, int fd,
         // Record shape (34 stream bytes) lives in pmm_io_common.hpp
         // ReadPmmGravityKey (v2-only track).
         ReadPmmGravityKey(fd, gravityKeys[0]);
+        CheckKeyLinks(gravityKeys[0], kGlobalKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x457861
+        ReadCount(fd, &cnt); // 0x457861
         LogPmmModelStage(fd, "selection-count", cnt, 0, gravityKeys);
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
             LogPmmModelStage(fd, "selection-frame", i, frame, &gravityKeys[frame]);
-            ReadPmmGravityKey(fd, gravityKeys[frame]);
+            mdl::GravityKey spare{};
+            mdl::GravityKey& key =
+                KeyInTable(frame, kGlobalKeyCapacity) ? gravityKeys[frame] : spare;
+            ReadPmmGravityKey(fd, key);
+            CheckKeyLinks(key, kGlobalKeyCapacity);
         }
     }
     {
@@ -2151,12 +2214,17 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, int fd,
     // record shape lives in pmm_io_common.hpp ReadPmmSelfShadowKey.
     {
         ReadPmmSelfShadowKey(fd, selfShadowKeys[0]);
+        CheckKeyLinks(selfShadowKeys[0], kGlobalKeyCapacity);
         std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x457AD4
+        ReadCount(fd, &cnt); // 0x457AD4
         for (std::int32_t i = 0; i < cnt; ++i) {
             std::int32_t frame = 0;
             Rd(fd, &frame, 4);
-            ReadPmmSelfShadowKey(fd, selfShadowKeys[frame]);
+            mdl::SelfShadowKey spare{};
+            mdl::SelfShadowKey& key =
+                KeyInTable(frame, kGlobalKeyCapacity) ? selfShadowKeys[frame] : spare;
+            ReadPmmSelfShadowKey(fd, key);
+            CheckKeyLinks(key, kGlobalKeyCapacity);
         }
     }
     // model color sweep (0x457BEE..0x457C76)
@@ -2179,12 +2247,18 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, int fd,
     }
     Rd(fd, &s->state.cameraParentModel, 4); // 0x457CD2
     Rd(fd, &s->state.cameraParentBone, 4);
-    if (s->state.cameraParentModel >= 0) {
+    const auto cameraParent = [&]() -> mdl::ModelRecord* { // null: the model was skipped
+        const std::int32_t slot = s->state.cameraParentModel;
+        return slot >= 0 && slot < kModelSlotCount ? slots[slot] : nullptr;
+    };
+    if (cameraParent() != nullptr) {
         SendMessageA(GetDlgItem(main, panel::kMainComboNormal), CB_SETCURSEL,
                      slots[s->state.cameraParentModel]->comboSelIndex, 0);
     }
-    RefillBoneRegisterCombo(s, s->state.cameraParentModel); // 0x457D27
-    if (s->state.cameraParentModel >= 0) {
+    RefillBoneRegisterCombo(s, cameraParent() != nullptr ? s->state.cameraParentModel
+                                                         : -1); // 0x457D27
+    if (cameraParent() != nullptr && s->state.cameraParentBone >= 0 &&
+        static_cast<std::uint32_t>(s->state.cameraParentBone) < cameraParent()->boneCount) {
         const LRESULT n =
             SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_GETCOUNT, 0, 0);
         mdl::ModelRecord* m = slots[s->state.cameraParentModel];
@@ -2295,11 +2369,11 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
     for (unsigned char i = 0; i < modelCount; ++i) {
         PmmModelLoadWorkspace& workspace = workspaces[i];
         if (workspace.skipped == 0) {
-            if (workspace.bonesMatch != 0)
+            if (workspace.bonesMatch != 0 || slots[workspace.modelSlot] == nullptr)
                 continue; // table matched: identity map
             NameMapping* const boneMappings = workspace.boneNameMap;
             const auto remapBoneIndex = [&](std::int32_t sourceIndex) {
-                const std::int32_t mapped = boneMappings[sourceIndex].mappedIndex;
+                const std::int32_t mapped = MappedBone(workspace, sourceIndex);
                 return mapped < 0 ? 0 : mapped;
             };
             // Remap external-parent bone indices through the name translation table.
@@ -2426,6 +2500,7 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
             }
         }
     }
+    RepairLoadedScene(s); // extension
     // key-chain integrity checks (0x458996..0x458BB8)
     for (int mi = 0; mi < kModelSlotCount; ++mi) {
         mdl::ModelRecord* m = slots[mi];

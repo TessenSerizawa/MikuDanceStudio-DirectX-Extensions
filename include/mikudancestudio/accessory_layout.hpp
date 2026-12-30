@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "mikudancestudio/zeroed_table.hpp"
+
 struct ID3DXMesh;
 typedef struct _D3DMATERIAL9 D3DMATERIAL9;
 

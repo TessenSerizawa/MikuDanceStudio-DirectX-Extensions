@@ -347,7 +347,7 @@ int LoadVmdMotion(MMDApp* app, const wchar_t* fileName) { // VA 0x00434B60
     record.undoDirty = 1;
     record.redoDirty = 0;
     std::uint32_t& ringIdx = record.UndoCursor();
-    if (++ringIdx >= mdl::kUndoHistoryDepth)
+    if (++ringIdx >= mdl::UndoHistoryDepth())
         ringIdx = 0;
     record.LatestUndoCursor() = ringIdx;
 

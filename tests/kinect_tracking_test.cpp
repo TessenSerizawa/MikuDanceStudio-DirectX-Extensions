@@ -97,7 +97,7 @@ void Registration() {
                 model.ikChains[1].enabled = static_cast<unsigned char>(!ikState);
             }
             f.Trace();
-            model.UndoCursor() = mdl::kUndoHistoryDepth - 1;
+            model.UndoCursor() = mdl::UndoHistoryDepth() - 1;
             Check(RegisterKinectPoseCapture(&model, 10), "capture registration succeeds");
             const auto* c = f.Key(0, 10);
             const auto* u = f.Key(1, 11);

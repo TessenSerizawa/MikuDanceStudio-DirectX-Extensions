@@ -23,6 +23,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/surface_paste.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio {
@@ -565,6 +566,7 @@ void SetupFrameWorldTransform(MMDApp* app) {
     Matrix view;
     api.lookAtLH(&view, eye, at, up);
     device->SetTransform(D3DTS_VIEW, reinterpret_cast<const D3DMATRIX*>(&view));
+    surface_paste::NoteView(&world.m[0][0], &view.m[0][0]);
 }
 
 } // namespace mikudancestudio

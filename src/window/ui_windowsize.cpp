@@ -44,6 +44,8 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include <Windows.h>
 
+#include <algorithm>
+
 #include <cstdint>
 
 #include "mikudancestudio/mmd_app.hpp"
@@ -80,13 +82,20 @@ void HandleWindowSize(MMDApp* app) {
     const HWND hwnd = static_cast<HWND>(app->Hwnd()); // 657080 (0xA06B8)
 
     // --- clamp the window to 2560 x 1920 (0x44331B..0x443391) --------------
+    // Extension: or to the largest monitor (4K and ultrawide), the size of the
+    // back buffer.  A maximized window reaches a frame's width beyond it.
+    const int frame = 2 * (GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER));
+    const int widest =
+        std::max(2560, (s.Renderer() != nullptr ? s.Renderer()->screenWidth : 0) + frame);
+    const int highest =
+        std::max(1920, (s.Renderer() != nullptr ? s.Renderer()->screenHeight : 0) + frame);
     RECT wr;
     GetWindowRect(hwnd, &wr);
-    if (wr.right - wr.left > 2560)
-        SetWindowPos(hwnd, nullptr, wr.left, wr.top, 2560, wr.bottom - wr.top, SWP_NOZORDER);
+    if (wr.right - wr.left > widest)
+        SetWindowPos(hwnd, nullptr, wr.left, wr.top, widest, wr.bottom - wr.top, SWP_NOZORDER);
     GetWindowRect(hwnd, &wr);
-    if (wr.bottom - wr.top > 1920)
-        SetWindowPos(hwnd, nullptr, wr.left, wr.top, wr.right - wr.left, 1920, SWP_NOZORDER);
+    if (wr.bottom - wr.top > highest)
+        SetWindowPos(hwnd, nullptr, wr.left, wr.top, wr.right - wr.left, highest, SWP_NOZORDER);
 
     // --- sidebar width (0x4433A4..0x4433F2) --------------------------------
     RECT cr1;

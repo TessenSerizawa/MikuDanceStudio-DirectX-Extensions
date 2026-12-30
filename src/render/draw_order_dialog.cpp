@@ -10,6 +10,7 @@
 #include "draw_order_settings.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/draw_order.hpp"
+#include "mikudancestudio/load_guard.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mme_host_api.h"
@@ -171,7 +172,7 @@ LRESULT CALLBACK OrderProc(HWND window, UINT message, WPARAM wParam, LPARAM lPar
         return 0;
     case WM_ACTIVATE:
         // Follow the model selected in the main window.
-        if (LOWORD(wParam) != WA_INACTIVE && g_order.status != nullptr &&
+        if (LOWORD(wParam) != WA_INACTIVE && !LoadGuard::Active() && g_order.status != nullptr &&
             (!ModelStillThere() || g_order.app->SelectedModel() != g_order.model))
             ShowSelectedModel();
         break;

@@ -21,10 +21,12 @@
 // ===========================================================================
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <io.h>
 
 #include "mikudancestudio/accessory_layout.hpp"
+#include "mikudancestudio/buffered_file.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/model.hpp"
 
@@ -39,9 +41,32 @@ enum class PmmStream {
 // _read thunk shape shared by both loader bodies (v1 0x4593F9-region /
 // v2 0x450208-region call pattern); the result is only tested by the v1
 // read-gated tail and the load shell.
-inline int Rd(int fd, void* buf, unsigned int count) {
-    return _read(fd, buf, count);
+inline int Rd(int fd, void* buf, unsigned int count) { return ReadBuffered(fd, buf, count); }
+
+// Reads the number of records that follow.  A damaged number would keep the loader
+// busy for minutes or ask for gigabytes: every record takes at least one byte.
+inline void ReadCount(int fd, std::int32_t* count, std::size_t most = 0x7FFFFFFF) {
+    Rd(fd, count, 4);
+    if (const ReadAhead* const reader = ReadAhead::For(fd))
+        most = std::min(most, reader->Left());
+    if (*count < 0 || static_cast<std::size_t>(*count) > most)
+        *count = *count < 0 ? 0 : static_cast<std::int32_t>(most);
 }
+
+// Key numbers come from the file: one outside the table must not be used.
+inline bool KeyInTable(std::int64_t index, std::size_t capacity) {
+    return index >= 0 && static_cast<std::uint64_t>(index) < capacity;
+}
+template <class Key> inline void CheckKeyLinks(Key& key, std::size_t capacity) {
+    if (!KeyInTable(static_cast<std::int32_t>(key.next), capacity))
+        key.next = 0;
+    if (!KeyInTable(static_cast<std::int32_t>(key.previous), capacity))
+        key.previous = 0;
+}
+
+// Drops parents that name a model or bone the scene does not have, and ends key
+// chains where they stop being in order (pmm_load_dispatch.cpp).
+void RepairLoadedScene(MMDApp* app);
 
 // ---- record readers (stream byte order is the original's) -----------------
 

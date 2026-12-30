@@ -128,6 +128,7 @@ programs, logs and the settings in the local `Data` folder never get in:
 | `dxcompiler.dll`, `dxil.dll` | DirectX Shader Compiler for SM6 effects (`dxil.dll` only when the DXC package has one) |
 | `plugins/README.txt` | The plug-in folder with a short note; no plug-ins are included |
 | `effects/*.fx` | Example effects of this repository |
+| `effects/scene_switch/scene_switch.pmx` | Model whose morphs switch scenes during playback |
 | `docs/`, `include/` | DX11 / DX12 and plug-in documents, and the plug-in header |
 | `README.md`, `RELEASES.md`, `VERSION`, `res/README.md` | Version and readme files |
 | `LICENSE`, `licenses/` | License files, including DXC's own |

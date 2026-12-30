@@ -81,7 +81,8 @@ void InitFlagSubsystem(MMDApp* app);                  // VA 0x00461E00
 
 // ---- file loaders reached from startup dispatch ---------------------------
 void LoadSceneFile();                                 // VA 0x00458F80 (.pmm)
-void LoadModelFile(MMDApp* app, const wchar_t* path); // VA 0x00460430 (.pmd/.pmx)
+void LoadModelFile(MMDApp* app, const wchar_t* path,
+                   bool showComment = true);          // VA 0x00460430 (.pmd/.pmx)
 void LoadAccessoryFile(const wchar_t* path);          // VA 0x00460B30 (.x)
 
 // ---- model object chain (0x460430 -> 0x4A8DC0 -> 0x4BF3E0) ---------------
@@ -297,6 +298,7 @@ void ResetModelSelection(MMDApp*);                            // VA 0x004256C0
 void StepFrame(MMDApp* app, bool forward);                    // VA 0x00430F20 / 0x004312E0
 void PostDeviceReset(MMDApp*);                                // VA 0x00440DB0
 void UpdateBoneFrames(MMDApp*);                               // VA 0x00433A40
+void RestartPlaybackTracks(MMDApp* app, float seconds);       // extension
 void RenderFrameScene(MMDApp*);                               // VA 0x0046DC00..0x0046E787
 bool RecordingReadbackPass(MMDApp*);                          // VA 0x0046E787..0x0046EFB7
 ULONG DownsampleCaptureSurface(MMDApp*);                      // VA 0x00425970
@@ -369,6 +371,8 @@ void AppendBoneKeyToUndo(mdl::ModelRecord* model, int index); // VA 0x0049D410, 
 // VA 0x0049D4D0 - auto-smoothed interpolation rebuild (model_keyframe_edit).
 void RebuildBoneKeyInterpolation(mdl::ModelRecord* model, int index, int lane);
 
+// Extension: opens an undo step for up to `keyCount` calls of RegisterBonePoseAtFrame.
+void BeginBoneKeyUndo(mdl::ModelRecord* model, int frame, int keyCount);
 int RegisterBonePoseAtFrame(mdl::ModelRecord* model, int boneIdx, std::uint32_t frame,
                             int mode); // VA 0x004B38A0,
 

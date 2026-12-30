@@ -17,6 +17,8 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
+#include "mikudancestudio/edit_history.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/long_path.hpp"
@@ -470,8 +472,11 @@ static const wchar_t kTitleOpenFileJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B
 // ------------------------------------------------------------------
 static void UndoKeyframeEdit(MMDApp* app, HWND hwnd) {
     if (app->CameraMode() != 0) {
+        SceneUndo(app); // extension
+        SetFocus(hwnd);
         return; // was: break (switch exit)
     }
+    NoteModelEdit(app);
     app->SceneModified() = 1;
     mdl::ModelRecord* model = ActiveModel(app);
     mdl::ModelRecord& record = *model;
@@ -489,6 +494,8 @@ static void UndoKeyframeEdit(MMDApp* app, HWND hwnd) {
     }
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), TRUE);
     record.redoDirty = 1;
+    SettleModelHistory(app);
+    SyncModelEditControls(model);
     PanelPaint(app);
     SelectionReeval(app);
     SetFocus(hwnd);
@@ -503,8 +510,11 @@ static void UndoKeyframeEdit(MMDApp* app, HWND hwnd) {
 // ------------------------------------------------------------------
 static void RedoKeyframeEdit(MMDApp* app, HWND hwnd) {
     if (app->CameraMode() != 0) {
+        SceneRedo(app); // extension
+        SetFocus(hwnd);
         return; // was: break (switch exit)
     }
+    NoteModelEdit(app);
     app->SceneModified() = 1;
     mdl::ModelRecord* model = ActiveModel(app);
     mdl::ModelRecord& record = *model;
@@ -516,10 +526,13 @@ static void RedoKeyframeEdit(MMDApp* app, HWND hwnd) {
     }
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     record.undoDirty = 1;
+    SettleModelHistory(app);
+    SyncModelEditControls(model);
     PanelPaint(app);
     SelectionReeval(app);
     const std::int32_t cnt = record.UndoCursor();
-    if (record.undoRings[0].slots[cnt].operation != mdl::UndoOperation::BonePose) {
+    if (record.undoRings[0].slots[cnt].operation != mdl::UndoOperation::BonePose &&
+        record.undoRings[0].slots[cnt].operation != mdl::UndoOperation::MorphKeys) {
         // original: sub_4B4260(ecx = model, frame = app+0x980,
         // app+0xA0CC4)
         SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
@@ -1386,7 +1399,7 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
     // ------------------------------------------------------------------
     case panel::kShowCurrentFrameButton: {
         const std::int32_t sidebar = app->SidebarWidth();
-        const std::int32_t count = (sidebar - 0x54) / 26;
+        const std::int32_t count = (sidebar - TimelineNameExtra(app) - 0x54) / 26;
         const std::int32_t frame = app->state.currentFrame;
         if (frame > count) {
             app->state.timelineStartFrame = frame - count;

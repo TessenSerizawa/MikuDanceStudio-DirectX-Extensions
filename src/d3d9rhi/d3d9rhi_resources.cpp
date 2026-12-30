@@ -1039,6 +1039,15 @@ template <typename I, typename D>
 HRESULT Buffer9<I, D>::Lock(UINT offset, UINT size, void** data, DWORD flags) {
     if (data == nullptr || offset > length_)
         return D3DERR_INVALIDCALL;
+    if (Skinned()) {
+        skin->FillCopies((flags & D3DLOCK_READONLY) != 0);
+        if ((flags & D3DLOCK_READONLY) == 0) {
+            skinLeft = true;
+            dirty_ = true; // buffer_ is older than the copy
+            dirtyBegin_ = 0;
+            dirtyEnd_ = length_;
+        }
+    }
     *data = data_.data() + offset;
     if ((flags & D3DLOCK_READONLY) == 0) {
         // D3D9: size 0 locks to the end of the buffer.
@@ -1078,7 +1087,7 @@ template <typename I, typename D> HRESULT Buffer9<I, D>::GetDesc(D* desc) {
 }
 
 template <typename I, typename D> void Buffer9<I, D>::Flush(rhi::Context& context) {
-    if (!dirty_ || buffer_ == nullptr)
+    if (!dirty_ || buffer_ == nullptr || Skinned())
         return;
     UINT begin = dirtyBegin_, end = (std::min)(dirtyEnd_, length_);
     if (begin >= end || (usage_ & D3DUSAGE_DYNAMIC) != 0 || (begin == 0 && end == length_)) {

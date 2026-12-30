@@ -66,7 +66,7 @@ void BeginUndoEdit(mdl::ModelRecord* model, std::uint32_t frame) {
     model->undoDirty = 1;
     model->redoDirty = 0;
     std::int32_t cursor = model->UndoCursor() + 1;
-    if (cursor >= mdl::kUndoHistoryDepth)
+    if (cursor >= mdl::UndoHistoryDepth())
         cursor = 0;
     model->UndoCursor() = cursor;
     model->LatestUndoCursor() = cursor;

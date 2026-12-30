@@ -396,8 +396,15 @@ bool SetVertexFrames(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices,
     buffer->frames = std::move(frames);
     buffer->frameVertices = vertexCount;
     buffer->boneRest.clear();
+    buffer->smoothRest.clear();
     buffer->derived.reset();
     return true;
+}
+
+bool SkinVertices(IDirect3DDevice9* device, IDirect3DVertexBuffer9* main, IDirect3DVertexBuffer9* edge,
+                  const SkinningInput& input) {
+    Device9* d = EmulatedDevice(device);
+    return d != nullptr && d->SkinVertices(main, edge, input);
 }
 
 bool SetPreTessellation(IDirect3DDevice9* device, IDirect3DIndexBuffer9* indices,

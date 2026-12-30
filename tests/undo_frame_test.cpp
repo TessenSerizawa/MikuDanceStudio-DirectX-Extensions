@@ -78,7 +78,7 @@ struct Fixture {
         model->boneKeys = keys.data();
         model->morphKeys = morphKeys.data();
         model->displayKeys = displayKeys.data();
-        model->UndoCursor() = model->LatestUndoCursor() = mdl::kUndoHistoryDepth - 1;
+        model->UndoCursor() = model->LatestUndoCursor() = mdl::UndoHistoryDepth() - 1;
         model->searchCursor = 123;
         for (std::size_t i = 0; i < bones.size(); ++i) {
             bones[i].rotQuat[3] = keys[i].rotation[3] = 1.0f;
@@ -273,7 +273,7 @@ void TestChainedUndo() {
     std::int32_t frame = 99;
     mds::UndoModelEdit(f.model.get(), frame);
     f.CheckKeys(before, "one undo restores both halves of range scaling");
-    Check(f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1 && frame == 10,
+    Check(f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1 && frame == 10,
           "chained undo wraps across the two entries");
     mds::RedoModelEdit(f.model.get(), frame);
     f.CheckKeys(after, "one redo reapplies both halves of range scaling");
@@ -298,7 +298,7 @@ void TestPoseAndEmptyUndo() {
           "pose redo restores the displaced pose without changing the frame");
     mds::UndoModelEdit(f.model.get(), frame);
     mds::UndoModelEdit(f.model.get(), frame);
-    Check(f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1 && f.model->undoDirty == 0,
+    Check(f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1 && f.model->undoDirty == 0,
           "empty undo disables the gate without advancing the cursor");
     f.model->redoDirty = 1;
     f.model->undoRings[1].slots[0].operation = mdl::UndoOperation::Empty;
@@ -352,7 +352,7 @@ void TestFrameStepping() {
     f.edits = {};
     f.selected[0] = 1;
     mds::StepFrame(f.app.get(), false);
-    Check(f.app->CurrentFrame() == 0 && f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1 &&
+    Check(f.app->CurrentFrame() == 0 && f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1 &&
               f.selected[0] == 1,
           "selection alone creates no undo, and backward stepping stops at frame zero");
 }
@@ -362,14 +362,14 @@ void TestEmptyEditAndRingReuse() {
     f.edits = {};
     mds::SnapshotPoseBeforeFrameChange(f.model.get(), 47);
     mds::SnapshotSelectedKeysForUndo(f.model.get(), 47);
-    Check(f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1,
+    Check(f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1,
           "unmodified pose and empty key selection create no snapshot");
     f.Register(47);
     Check(f.Undo().operation == mdl::UndoOperation::BoneKeys && f.Undo().recordCount == 0,
           "registration with no selected bones still creates the reference's empty edit");
     std::int32_t frame = 99;
     mds::UndoModelEdit(f.model.get(), frame);
-    Check(frame == 47 && f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1,
+    Check(frame == 47 && f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1,
           "an empty key edit restores its frame and wraps undo");
     frame = 99;
     mds::RedoModelEdit(f.model.get(), frame);
@@ -377,7 +377,7 @@ void TestEmptyEditAndRingReuse() {
           "an empty key edit restores its frame and wraps redo");
 
     f.selected[0] = 1;
-    for (int i = 0; i < mdl::kUndoHistoryDepth + 5; ++i) {
+    for (int i = 0; i < mdl::UndoHistoryDepth() + 5; ++i) {
         f.bones[0].trans[0] = static_cast<float>(i);
         f.Register(0);
     }
@@ -385,9 +385,9 @@ void TestEmptyEditAndRingReuse() {
     Check(cursor == 5 && f.model->LatestUndoCursor() == cursor,
           "more than one ring depth reuses snapshot storage and wraps the cursor");
     mds::UndoModelEdit(f.model.get(), frame);
-    Check(f.keys[0].position[0] == 33.0f, "undo after ring reuse restores the preceding root key");
+    Check(f.keys[0].position[0] == static_cast<float>(mdl::UndoHistoryDepth() + 3), "undo after ring reuse restores the preceding root key");
     mds::RedoModelEdit(f.model.get(), frame);
-    Check(f.keys[0].position[0] == 34.0f && f.model->UndoCursor() == cursor,
+    Check(f.keys[0].position[0] == static_cast<float>(mdl::UndoHistoryDepth() + 4) && f.model->UndoCursor() == cursor,
           "redo after ring reuse restores the latest root key");
 }
 } // namespace

@@ -16,6 +16,7 @@
 #include "draw_order_settings.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
+#include "mikudancestudio/load_guard.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -310,7 +311,7 @@ void FillList(HWND list, const Order& order) {
 }
 
 void Fill() {
-    if (g_scene.status == nullptr)
+    if (g_scene.status == nullptr || LoadGuard::Active())
         return;
     const Order current = CurrentOrder(g_scene.app), suggested = scene_order::Sorted(current);
     FillList(g_scene.current, current);
@@ -503,5 +504,7 @@ void ShowSceneOrderDialog(MMDApp* app, HWND owner) {
     Fill();
     ShowWindow(g_scene.window, SW_SHOWNORMAL);
 }
+
+void RefillModelLists(MMDApp* app) { RefillModelCombos(app, CurrentSlots(app, true)); }
 
 } // namespace mikudancestudio

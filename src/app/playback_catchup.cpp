@@ -100,6 +100,7 @@
 
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/playback_speed.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -316,7 +317,8 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
     // g_CatchupDtBudget in globals.hpp.
     g_CatchupDtBudget = s.state.deltaTime; // 0xA06BC
     if (s.PlaybackActive() == 0)
-        return; // -> 0x46F575
+        return;                           // -> 0x46F575
+    g_CatchupDtBudget *= PlaybackSpeed(); // extension
 
     const int count = s.PlaybackPhysicsMode();
 
@@ -435,7 +437,8 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
     // MilliToSec and addss the start seconds.  The old port widened
     // everything to double and rounded once at the store.
     const std::int64_t elapsed = static_cast<std::int64_t>(now - t0);
-    const float target = static_cast<float>(elapsed) * s.MilliToSec() + s.PlaybackStartSeconds();
+    const float target =
+        static_cast<float>(elapsed) * s.MilliToSec() * PlaybackSpeed() + s.PlaybackStartSeconds();
     const float end = s.PlaybackEndSeconds();
 
 #ifdef MIKUDANCESTUDIO_DIAG

@@ -36,6 +36,9 @@
 
 #include <cstdint>
 
+#include "mikudancestudio/extras_menu.hpp"
+#include "mikudancestudio/load_guard.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -61,9 +64,15 @@ static const char kMsgQuitModifiedJp[] = // x64 0x7FF7CB552798
 static const char kCaptionQuitJp[] = "\x8F\x49\x97\xB9"; // x64 0x7FF7CB5526F8 "Exit"
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static bool s_minimized = false;
+    static LPARAM s_laidOut = 0; // client size of the last layout
     MMDApp* app = g_Block;
     auto& s = *app;
     s.MessageSeen() = 1; // 658796
+    if (LoadGuard::Swallow(hwnd, msg, lParam))
+        return 0;
+    if (TimelineViewMessage(app, hwnd, msg, wParam, lParam))
+        return msg == WM_SETCURSOR ? TRUE : 0;
 
     if (msg <= WM_COMMAND /*0x111*/) {
         if (msg == WM_COMMAND) {
@@ -138,7 +147,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
 
+        case WM_INITMENU:
+            UpdateExtrasMenu(app);
+            break;
         case WM_SIZE:
+            // Extension: a minimized window has no size worth laying out, and it
+            // comes back as it was.
+            if (wParam == SIZE_MINIMIZED) {
+                s_minimized = true;
+                return 0;
+            }
+            if (s_minimized) {
+                s_minimized = false;
+                if (lParam == s_laidOut) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+            }
+            s_laidOut = lParam;
             s.WindowLayoutReady() = 0; // 672812
             HandleWindowSize(app);     // 0x443300
             s.WindowLayoutReady() = 1;

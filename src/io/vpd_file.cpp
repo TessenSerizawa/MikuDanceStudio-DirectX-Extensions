@@ -165,7 +165,7 @@ void LoadVpdFile(const wchar_t* path) {
     modelRecord.undoDirty = 1; // 0x418AE9
     modelRecord.redoDirty = 0; // 0x418AF0
     int ring = ++model->UndoCursor();
-    if (ring >= mdl::kUndoHistoryDepth)
+    if (ring >= mdl::UndoHistoryDepth())
         model->UndoCursor() = 0;
     ring = model->UndoCursor();
     model->LatestUndoCursor() = ring;

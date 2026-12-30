@@ -349,8 +349,10 @@ void CmdOpenWave(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"Wave files(*.wav)\0*.wav\0"
-                      L"All Files(*.*)\0*.*\0";
+    ofn.lpstrFilter =
+        L"Sound (*.wav, *.mp3, ...)\0*.wav;*.mp3;*.m4a;*.aac;*.wma;*.flac;*.mp4;*.mov\0"
+        L"Wave files(*.wav)\0*.wav\0"
+        L"All Files(*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                     // 0x1000
@@ -557,7 +559,8 @@ void CmdLoadAvi(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"avi files(*.avi)\0*.avi\0"
+    ofn.lpstrFilter = L"Video (*.avi, *.mp4, ...)\0*.avi;*.mp4;*.mov;*.m4v;*.wmv;*.mkv\0"
+                      L"avi files(*.avi)\0*.avi\0"
                       L"All Files(*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;

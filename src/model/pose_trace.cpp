@@ -221,7 +221,7 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* m, std::uint32_t frame) {
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), 1); // 0x4A5713
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), 0); // 0x4A572A
 
-    if (++model.UndoCursor() >= mdl::kUndoHistoryDepth)
+    if (++model.UndoCursor() >= mdl::UndoHistoryDepth())
         model.UndoCursor() = 0; // 0x4A574D
     const int slot = model.UndoCursor();
     model.LatestUndoCursor() = slot; // 0x4A5762

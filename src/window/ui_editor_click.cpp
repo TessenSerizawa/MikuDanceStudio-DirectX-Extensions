@@ -44,6 +44,7 @@
 #include <Windows.h>
 #include <commctrl.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -86,14 +88,14 @@ void SelectionReeval(MMDApp* app);              // VA 0x00430510
 // Signed division by 13 (original magic 0x4EC4EC4F, sar 2) - used for the
 // (coord - 100) / 13 row indexing.  (sub_446A70 @ 0x4473F8 etc.)
 static int FrameColumnFromDelta(int v) {
-    return v / kTimelineFrameColumnWidth;
+    return std::clamp(v / kTimelineFrameColumnWidth, 0, kTimelineHitColumns - 1);
 }
 
 // Signed division by 14 (original magic 0x92492493, sar 3) - used for the
 // (coord - 160) / 14 and (coord - 216) / 14 row indexing.  (sub_446A70 @
 // 0x446B5C, 0x446CA2, 0x4472E7)
 static int TrackRowFromDelta(int v) {
-    return v / kTimelineTrackRowHeight;
+    return std::clamp(v / kTimelineTrackRowHeight, 0, kTimelineHitRows - 1);
 }
 
 // Active model pointer = slot[byte this+0x910] of the 100-slot array at
@@ -155,7 +157,7 @@ static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
                     record->redoDirty = 0;
                     std::uint32_t& kf = record->UndoCursor();
                     kf = kf + 1;
-                    if (kf >= mdl::kUndoHistoryDepth)
+                    if (kf >= mdl::UndoHistoryDepth())
                         kf = 0;
                     record->LatestUndoCursor() = kf;
                     auto& undo = record->undoRings[0].slots[kf];
@@ -632,7 +634,8 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
         // latched into locals (rigid/joint/ik/morph); when none of the
         // five bands hit and mode != 3 the four selection bitmaps are
         // cleared wholesale (0x447990-0x447A48).
-        const std::int32_t rowD = FrameColumnFromDelta(x - kTimelineFirstFrameX);
+        const std::int32_t rowD =
+            FrameColumnFromDelta(x - kTimelineFirstFrameX - TimelineNameExtra(app));
         std::int32_t bandIdx = -1;    // var_194 / hWnd var / var_198 / wParam var
         std::int32_t joint2dIdx = -1; // var_18C
         const bool shiftActive = app->ShiftModifierActive();
@@ -656,7 +659,8 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
         if (y >= 0xD8) { // joint 2D band
             const std::int32_t jrow = TrackRowFromDelta(y - 0xD8);
             const std::int32_t slotIdx = app->state.jointLineMap[jrow];
-            const std::int32_t col = FrameColumnFromDelta(x - kTimelineFirstFrameX);
+            const std::int32_t col =
+                FrameColumnFromDelta(x - kTimelineFirstFrameX - TimelineNameExtra(app));
             joint2dIdx = app->state.rowHitAcc[col * 0xC8 + jrow];
             if (joint2dIdx >= 0) {
                 ToggleTimelineCell(app, shiftActive,
@@ -679,7 +683,8 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
         if (ActiveModel(app) == nullptr)
             return;
         const bool shiftActive = app->ShiftModifierActive();
-        const std::int32_t column = FrameColumnFromDelta(x - kTimelineFirstFrameX);
+        const std::int32_t column =
+            FrameColumnFromDelta(x - kTimelineFirstFrameX - TimelineNameExtra(app));
         const std::int32_t row = TrackRowFromDelta(y - 0xA0);
         const std::int32_t row2d = column * 0xC8 + row;
         // stage 1 (loc_447A4D): IK-type flags, model+0x26E8 0x1C-stride
@@ -760,7 +765,8 @@ static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd, std::int32_t
     // (x-100)/13 + scroll offset; EM_SETSEL (0xB1) to the end of the old
     // text, then WM_SETTEXT (0xC2) with the new frame
     app->state.currentFrame =
-        FrameColumnFromDelta(x - kTimelineFirstFrameX) + app->state.timelineStartFrame;
+        FrameColumnFromDelta(x - kTimelineFirstFrameX - TimelineNameExtra(app)) +
+        app->state.timelineStartFrame;
     const LRESULT textLen = GetWindowTextLengthA(GetDlgItem(hwnd, panel::kCurrentFrameEdit));
     SendMessageA(GetDlgItem(hwnd, panel::kCurrentFrameEdit), EM_SETSEL, 0, textLen);
     char frameText[0x100];
@@ -817,7 +823,7 @@ static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd, std::int32_t
     }
     // scroll clamp + panel repaint (0x44A72D-0x44A766):
     // 0x97C = max(0, 0x980 - (sidebar-0x54)/26) with an unsigned compare
-    const std::int32_t pages = (sidebar - 0x54) / 26;
+    const std::int32_t pages = (sidebar - TimelineNameExtra(app) - 0x54) / 26;
     const std::uint32_t frameU = static_cast<std::uint32_t>(app->state.currentFrame);
     if (frameU <= static_cast<std::uint32_t>(pages)) // unsigned compare (jbe)
         app->state.timelineStartFrame = 0;
@@ -930,20 +936,21 @@ void HandleLButtonDown(MMDApp* app) {
     }
 
     // ---- S3: name column (X in (20,95]): bone/morph row selection
-    if (rowGateY && x > 0x14 && x <= 0x5F) {
+    const std::int32_t nameEnd = 0x5F + TimelineNameExtra(app);
+    if (rowGateY && x > 0x14 && x <= nameEnd) {
         HandleLButtonDown_NameColumnHit(app, hwnd, y);
         return;
     }
 
     // ---- S5: main area (X in (95, sidebar-18) && row gates) --------------
     // (0x447390-0x447A4C) gate fail reaches the header/control-point tests.
-    if (rowGateY && x > 0x5F && x < sidebar - 0x12) {
+    if (rowGateY && x > nameEnd && x < sidebar - 0x12) {
         HandleLButtonDown_TimelineAreaHit(app, hwnd, x, y);
         return;
     }
 
     // ---- S7: header strip (y in (144,160))
-    if (x < sidebar - 0x12 && y > 0x90 && y < 0xA0 && x > 0x64) {
+    if (x < sidebar - 0x12 && y > 0x90 && y < 0xA0 && x > nameEnd + 5) {
         HandleLButtonDown_FrameStripHit(app, hwnd, x, y, sidebar);
         return;
     }

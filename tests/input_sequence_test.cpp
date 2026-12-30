@@ -111,7 +111,8 @@ int main() {
     app->state.enterKeyState = 1;
     ConsumeKeyboardInput(app.get(), input);
     ok &= expect(commands.size() == 1 && commands[0].id == panel::kRegisterFrameButton &&
-                     commands[0].frame == 47 && commands[0].undoCursor == 29 &&
+                     commands[0].frame == 47 &&
+                     commands[0].undoCursor == mdl::UndoHistoryDepth() - 1 &&
                      model->redoDirty == 1 && model->undoDirty == 0,
                  "Ctrl+Z + Enter did not register after restoring the real undo ring/frame");
     ::operator delete(model->undoRings[1].slots[0].bonePose);

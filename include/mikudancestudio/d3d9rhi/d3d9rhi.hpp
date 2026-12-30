@@ -97,11 +97,51 @@ public:
     // turned for the current contents of the vertex buffer.  Vector i belongs to
     // vertex origin[i], or i when `origin` is null.
     virtual bool Rotate(const float* in, const std::uint32_t* origin, std::size_t count, float* out) const = 0;
+    // Normals of the rest pose that are the same for all vertices at one point of
+    // a surface: 3 floats per vertex (NORMAL1).  False: computed from the vertices.
+    virtual bool SmoothNormals(float* /*out*/) const { return false; }
 };
 // `vertices` starts with `vertexCount` vertices described by `frames` (nullptr:
 // none).  Returns false for non-emulated devices.
 bool SetVertexFrames(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices, UINT vertexCount,
                      std::shared_ptr<const VertexFrames> frames);
+
+// Skinning with a compute shader: fills the GPU copies of a model's two vertex
+// buffers.  Draws use them; the CPU copies follow only when something reads them
+// (Lock, tangents, pre-tessellation), through `cpu`.
+struct SkinVertex {
+    float normal[3];
+    float smoothNormal[3];
+    std::int32_t bone[4];
+    float weight[4];
+    float center[3], r0[3], r1[3]; // SDEF
+    float unused;                  // keeps edgeScale at 96
+    float edgeScale;
+    std::uint32_t material;
+    std::uint32_t kind; // 1 BDEF1, 2 BDEF2, 3 BDEF4, 4 SDEF; + 0x100: has an outline
+};
+struct SkinningInput {
+    UINT vertexCount = 0, boneCount = 0, materialCount = 0;
+    const SkinVertex* vertices = nullptr;
+    std::uint64_t vertexRevision = 0; // uploaded again when it changes (0: always)
+    // Per vertex what morphs move: position, uv, then the additional uvs.
+    const float* moving = nullptr;
+    UINT movingFloats = 5;
+    std::uint64_t movingRevision = 0;
+    // boneCount + 1 bones of 16 floats: the matrix rows' xyz, w = its rotation as a
+    // quaternion.  The last one stands for bones the model does not have.
+    const float* bones = nullptr;
+    const std::uint32_t* materials = nullptr; // edge size (float), packed edge colour
+    float edgeDistance = 0;
+    bool smoothOutline = false; // the outline follows smoothNormal instead of normal
+    bool keepEdgeColor = false; // colour every vertex like the first one already is
+    std::function<bool(void* main, void* edge)> cpu; // the same result from the CPU
+};
+// `main` holds position, normal, uv and the additional uvs, `edge` position and
+// colour.  False: not done, the CPU has to fill the buffers (non-emulated devices,
+// errors, or while something reads the CPU copies every frame).
+bool SkinVertices(IDirect3DDevice9* device, IDirect3DVertexBuffer9* main, IDirect3DVertexBuffer9* edge,
+                  const SkinningInput& input);
 
 // nullptr ends the native pass.  Returns false for non-emulated devices.
 bool SetNativePass(IDirect3DDevice9* device, NativePass* pass);

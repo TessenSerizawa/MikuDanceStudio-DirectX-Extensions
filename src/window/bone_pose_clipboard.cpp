@@ -99,7 +99,7 @@ void PasteCopiedBonePose(MMDApp* app, HWND hwnd) {
     model->undoDirty = 1;
     model->redoDirty = 0;
     ++model->UndoCursor();
-    if (model->UndoCursor() >= mdl::kUndoHistoryDepth) {
+    if (model->UndoCursor() >= mdl::UndoHistoryDepth()) {
         model->UndoCursor() = 0;
     }
     const std::int32_t undoCursor = model->UndoCursor();
@@ -182,7 +182,7 @@ void PasteMirroredBonePose(MMDApp* app, HWND hwnd) {
     model->undoDirty = 1;
     model->redoDirty = 0;
     ++model->UndoCursor();
-    if (model->UndoCursor() >= mdl::kUndoHistoryDepth) {
+    if (model->UndoCursor() >= mdl::UndoHistoryDepth()) {
         model->UndoCursor() = 0;
     }
     const std::int32_t undoCursor = model->UndoCursor();

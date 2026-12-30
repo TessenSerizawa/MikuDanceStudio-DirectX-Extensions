@@ -18,6 +18,7 @@
 // Ctrl+Shift+E suppression and should not add any. This project's polling table matches the original (frame_modes.
 // cpp / model_query_helpers.cpp) and likewise never queries 'E'.
 #include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/skinning_options.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 
@@ -156,6 +157,7 @@ void OnDeviceCreated(MMDApp* app, HWND hwnd) {
         window = static_cast<HWND>(app->Hwnd());
     MmeHostSetPathProviders(&MmdModelPathW, &MmdAcsPathW);
     MmeHostSetParticleGuard(RenderBackendParticleGuard() ? 1 : 0);
+    SetSkinningOptions(RenderBackendSmoothOutline(), RenderBackendGpuSkinning());
     MmeHostSetMainWindow(window);
     MmeHostSetDrawnWindow(window);
     MmeHostSetStandardEffect(renderer->effect);

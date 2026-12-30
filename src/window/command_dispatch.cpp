@@ -45,10 +45,12 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/draw_order.hpp"
 #include "mikudancestudio/scene_order.hpp"
+#include "mikudancestudio/skinning_options.hpp"
 #include "mme_host_api.h"
 #include "mikudancestudio/pretess_settings.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
+#include "mikudancestudio/extras_menu.hpp"
 #include "mikudancestudio/plugin_host.hpp"
 #include "morph_slider.hpp"
 
@@ -581,12 +583,17 @@ void CommandDispatch(HWND ctrl, WPARAM wParam) {
             if (id == kSettingsParticleGuard) {
                 MmeHostSetParticleGuard(RenderBackendParticleGuard() ? 1 : 0);
                 app->state.messageSeen = 1; // draw a frame
+            } else if (id == kSettingsSmoothOutline || id == kSettingsGpuSkinning) {
+                SetSkinningOptions(RenderBackendSmoothOutline(), RenderBackendGpuSkinning());
+                app->state.messageSeen = 1;
             }
             break;
         }
         if (ctrl == nullptr && HandleAutoSaveCommand(hwnd, id)) // File > auto save (360..365)
             break;
         if (ctrl == nullptr && HandlePluginCommand(id)) // plug-in menu (0x7000..0x7FFF)
+            break;
+        if (ctrl == nullptr && HandleExtrasCommand(app, id)) // extras menu (0x6000..0x6FFF)
             break;
         if (notification == 1 /*CBN_SELCHANGE*/ && DefaultSelChangeChain(app, hwnd, ctrl)) {
             break;

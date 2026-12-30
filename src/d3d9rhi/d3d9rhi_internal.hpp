@@ -22,6 +22,7 @@
 #include "mikudancestudio/d3d9rhi/d3d9rhi.hpp"
 #include "mikudancestudio/rhi/rhi.hpp"
 #include "pretess.hpp"
+#include "skinning.hpp"
 #include "tangent_space.hpp"
 #include "sm3_translator.hpp"
 
@@ -546,6 +547,10 @@ struct TangentState;
 template <typename Interface, typename Desc> class Buffer9 : public Interface, public ResourceBase {
 public:
     Buffer9(Device9* device, UINT length, DWORD usage, D3DPOOL pool, bool index);
+    ~Buffer9() override {
+        if (skin)
+            skin->copies[skinPart] = nullptr;
+    }
     bool Initialize();
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override;
@@ -578,8 +583,18 @@ public:
 
     // Emulation
     void Flush(rhi::Context& context); // upload pending CPU writes
-    rhi::Buffer* RhiBuffer() const { return buffer_.get(); }
-    const std::vector<std::uint8_t>& Data() const { return data_; }
+    rhi::Buffer* RhiBuffer() const {
+        return !Skinned() ? buffer_.get() : (skinPart == 0 ? skin->main : skin->edge).buffer.get();
+    }
+    // The CPU copy, brought up to date when the GPU skinned the vertices.
+    const std::vector<std::uint8_t>& Data() const {
+        if (Skinned())
+            skin->FillCopies();
+        return data_;
+    }
+    // The CPU copy as it is, possibly from an earlier pose.
+    const std::vector<std::uint8_t>& LastData() const { return data_; }
+    bool Skinned() const { return skin != nullptr && skin->active && !skinLeft; }
     UINT Length() const { return length_; }
     D3DFORMAT indexFormat = D3DFMT_INDEX16;
     DWORD fvf = 0;
@@ -590,6 +605,10 @@ public:
     std::shared_ptr<const VertexFrames> frames; // vertex buffers only (SetVertexFrames)
     UINT frameVertices = 0;
     std::vector<float> boneRest; // TANGENT1 in the rest pose
+    std::vector<float> smoothRest; // NORMAL1 in the rest pose, 4 floats per vertex
+    std::shared_ptr<SkinState> skin; // SkinVertices; shared by the main and edge vertices
+    int skinPart = 0;                // 0 main, 1 edge
+    bool skinLeft = false;           // written to since: back to the CPU copy
 
 private:
     UINT length_;
@@ -1034,6 +1053,7 @@ public:
         texturesValid_ = false;
         constantsValid_[0] = constantsValid_[1] = false;
     }
+    bool SkinVertices(IDirect3DVertexBuffer9* main, IDirect3DVertexBuffer9* edge, const SkinningInput& input);
     bool SetPreTessellation(IDirect3DIndexBuffer9* indices, IDirect3DVertexBuffer9* mainVertices,
                             IDirect3DVertexBuffer9* edgeVertices, UINT vertexCount,
                             const PreTessellationRange* ranges, std::size_t count, bool pnTriangles);
@@ -1071,7 +1091,9 @@ private:
                                 bool* dispatched);
     HRESULT DrawPreTessellated(PreTessState& state, UINT startIndex, UINT primitiveCount);
     // Vertex copies for tangent frames.
-    bool VertexSource(const VertexDeclaration9& decl, TangentSource* source, int* found) const;
+    // `contents`: whether the vertices themselves are needed.
+    bool VertexSource(const VertexDeclaration9& decl, TangentSource* source, int* found, bool contents = true) const;
+    bool SmoothNormalsOf(const TangentSource& source, std::vector<float>* out); // of a skinned model
     const VertexFrames* FramesOf(const TangentSource& source) const;
     bool TangentsFit(TangentState& state, const TangentSource& source, std::uint64_t revision);
     void PoseTangents(TangentState& state, const TangentSource& source, std::vector<float>* out);
@@ -1084,6 +1106,7 @@ private:
     void DrawList(const std::vector<std::uint32_t>& list);
     std::uint64_t tangentSerial_ = 0;
     PreTessellator preTessellator_;
+    Skinner skinner_;
     PreTessState* preTessDraw_ = nullptr; // the current draw reads its buffers
     int preTessStream_ = 0;               // 0 main, 1 edge
     bool BindTargets();

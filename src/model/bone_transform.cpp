@@ -71,6 +71,7 @@
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/model_tools.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -515,6 +516,20 @@ void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords, int bone
 // bone+244; else +52 = +116 * parent(+48)+52; +180 = parent world
 // rotation-only mirror; root keeps +52 = +116 and +180 = identity.
 // +244 copy gate per CopyGate.
+// Extension: the camera in place of the external parent bone.
+void AttachToCamera(D3& d3, mdl::BoneRecord& bone, bool boneItself) {
+    D3DXMATRIXF ext, tmp, local;
+    CameraParentMatrix(&ext.m[0][0]);
+    if (boneItself) {
+        d3.translation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
+        d3.mul(&ext, &tmp, &ext);
+    }
+    std::memcpy(&local, bone.matLocal, sizeof(local));
+    d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matInit), &local, &ext);
+    ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
+    std::memcpy(bone.matWorld, &ext, sizeof(ext));
+}
+
 void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount,
                              mdl::BoneOrderEntry* extTable, mdl::ModelRecord* const* modelSlots,
                              unsigned char afterPhysics, int layer, int physicsMode) {
@@ -546,6 +561,9 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
                 ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
                 ext.m[3][3] = 1.0f;
                 std::memcpy(bone.matWorld, &ext, sizeof(ext));
+                handled = true;
+            } else if (slot == kCameraParent) { // extension
+                AttachToCamera(d3, bone, true);
                 handled = true;
             } else if (slot == -1) {
                 if (parent >= 0) {
@@ -579,6 +597,9 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
                 ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
                 ext.m[3][3] = 1.0f;
                 std::memcpy(bone.matWorld, &ext, sizeof(ext));
+                handled = true;
+            } else if (extTable[0].linkedModel == kCameraParent) { // extension
+                AttachToCamera(d3, bone, false);
                 handled = true;
             }
         }

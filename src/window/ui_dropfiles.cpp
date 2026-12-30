@@ -69,6 +69,7 @@
 #include <cwchar>
 #include <new>
 
+#include "mikudancestudio/media_decode.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/long_path.hpp"
@@ -253,7 +254,8 @@ void HandleDropFiles(HDROP hDrop) {
         }
 
         // ---- .avi - video ---------------------------------------------------
-        if (wcsstr(szFile, L".avi") || wcsstr(szFile, L".AVI") || wcsstr(szFile, L".Avi")) {
+        if (wcsstr(szFile, L".avi") || wcsstr(szFile, L".AVI") || wcsstr(szFile, L".Avi") ||
+            IsVideoFile(szFile)) {
             if (DirMenuChecked(app)) {
                 wcscpy_s(app->DirBg(), 0x3E8, DirOf(app, szFile)); // 0xA3C50
             }
@@ -274,7 +276,8 @@ void HandleDropFiles(HDROP hDrop) {
             if (!(wcsstr(szFile, L".jpg") || wcsstr(szFile, L".JPG") || wcsstr(szFile, L".Jpg") ||
                   HasExtension(szFile, L".png"))) { // .png: MikuDanceStudio extension
                 // ---- .wav - wave audio ----
-                if (wcsstr(szFile, L".wav") || wcsstr(szFile, L".WAV") || wcsstr(szFile, L".Wav")) {
+                if (wcsstr(szFile, L".wav") || wcsstr(szFile, L".WAV") || wcsstr(szFile, L".Wav") ||
+                    IsSoundFile(szFile)) {
                     wcscpy_s(app->state.wavPath, 0x100, szFile); // 0xD0
                     if (DirMenuChecked(app)) {
                         wcscpy_s(app->DirWave(), 0x3E8, DirOf(app, szFile)); // 0xA3480

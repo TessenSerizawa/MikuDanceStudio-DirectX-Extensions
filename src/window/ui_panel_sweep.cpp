@@ -13,6 +13,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio {
@@ -84,6 +85,12 @@ void RebuildTimelineTrackPanel(MMDApp* app) {
     HDC dc = CreateCompatibleDC(nullptr);
     SelectObject(dc, reinterpret_cast<HGDIOBJ>(s.state.bmpPanelSpare)); // 732
     BitBlt(panel, 0, 0, kListLeft, listH, dc, 0, 0, SRCCOPY);
+    if (const int extra = TimelineNameExtra(app)) { // extension: a wider column
+        constexpr int kEdge = 10;
+        const int inner = static_cast<int>(kListLeft) - kEdge;
+        StretchBlt(panel, inner, 0, extra, listH, dc, inner, 0, 1, listH, SRCCOPY);
+        BitBlt(panel, inner + extra, 0, kEdge, listH, dc, inner, 0, SRCCOPY);
+    }
     DeleteDC(dc);
 
     s.ClearPanelRowFlags();

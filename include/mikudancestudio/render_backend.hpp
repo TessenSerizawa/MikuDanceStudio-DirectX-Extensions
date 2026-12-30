@@ -129,7 +129,10 @@ constexpr unsigned kSettingsTessellation = 354; // pre-tessellation of the selec
 constexpr unsigned kSettingsDrawOrder = 355;    // transparent draw order of the selected model
 constexpr unsigned kSettingsSceneOrder = 356;   // draw order of the models and accessories
 constexpr unsigned kSettingsParticleGuard = 357; // keep particle bodies out of other effects' targets
-constexpr unsigned kSettingsLast = 357;
+constexpr unsigned kSettingsSmoothOutline = 358; // MMD's outline without gaps at split vertices
+constexpr unsigned kSettingsGpuSkinning = 359;   // skin models with a compute shader (DX11 / DX12)
+constexpr unsigned kSettingsLast = 359;
+static_assert(kSettingsLast < 360, "360 and up belong to the auto save menu");
 static_assert(kSettingsLast < kRendererMenuDx9, "render settings ids must stay below 390");
 
 // Highest MSAA sample count to use at device creation (0 = off).
@@ -144,6 +147,9 @@ bool RenderBackendSceneOrderAuto();
 bool SetRenderBackendSceneOrderAuto(HWND hwnd, bool enabled);
 // Particle bodies are hidden in other effects' offscreen targets (ParticleGuard).
 bool RenderBackendParticleGuard();
+// For SetSkinningOptions (SmoothOutline, GpuSkinning).
+bool RenderBackendSmoothOutline();
+bool RenderBackendGpuSkinning();
 // Present with vertical sync (D3DPRESENT_INTERVAL_ONE).
 bool RenderBackendVSync();
 // Frame-rate limiter; call right before IDirect3DDevice9::Present.

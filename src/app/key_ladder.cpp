@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "mikudancestudio/edit_history.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -224,6 +225,14 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
     const auto playing = [&] { return app->PlaybackActive() != 0; };
     const auto modelMode = [&] { return app->CameraMode() == 0; };
 
+    // Extension: undo and redo of the camera, light and accessory keys.
+    if (focusOK() && !modelMode() && !playing() && !focusInEdit && ctrl()) {
+        if (pressed(LetterKey::Z))
+            SceneUndo(app);
+        else if (pressed(LetterKey::X))
+            SceneRedo(app);
+    }
+
     // 0x44FCDB..0x450186: one gate encloses redo, undo, model register,
     // select-all, select-unregistered and the model-offset dialog.
     if (focusOK() && modelMode() && !playing() && !focusInEdit) {
@@ -236,6 +245,7 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
                 // frame when the new ring head is not a pose-only record.
                 // The original passes &app+0x980 so the redo can move the
                 // current frame itself.
+                NoteModelEdit(app);
                 RedoModelEdit(model, app->CurrentFrame());
                 if (model->UndoCursor() == model->LatestUndoCursor()) {
                     EnableWindow(GetDlgItem(main, panel::kRedoButton), FALSE);
@@ -243,10 +253,13 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
                 }
                 EnableWindow(GetDlgItem(main, panel::kUndoButton), TRUE);
                 model->undoDirty = 1;
+                SettleModelHistory(app);
+                SyncModelEditControls(model);
                 PanelPaint(app);      // 0x414610
                 SelectionReeval(app); // 0x430510
-                if (model->undoRings[0].slots[model->UndoCursor()].operation !=
-                    mdl::UndoOperation::BonePose) {
+                const auto redone = model->undoRings[0].slots[model->UndoCursor()].operation;
+                if (redone != mdl::UndoOperation::BonePose &&
+                    redone != mdl::UndoOperation::MorphKeys) {
                     SeekModelFrame(*model, static_cast<int>(app->CurrentFrame()),
                                    app->PlaybackPhysicsMode());
                 }
@@ -266,6 +279,7 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
                 // Undo one ring entry (0x4A1870), then the mirror-image button
                 // tail of the X branch.  Like the redo, the frame pointer aims
                 // straight at app+0x980.
+                NoteModelEdit(app);
                 UndoModelEdit(model, app->CurrentFrame());
                 if (model->undoRings[0].slots[model->UndoCursor()].operation ==
                     mdl::UndoOperation::Empty) {
@@ -278,6 +292,8 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
                 }
                 EnableWindow(GetDlgItem(main, panel::kRedoButton), TRUE);
                 model->redoDirty = 1;
+                SettleModelHistory(app);
+                SyncModelEditControls(model);
                 PanelPaint(app);      // 0x414610
                 SelectionReeval(app); // 0x430510
             } else if (!ctrl()) {

@@ -1495,7 +1495,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             model->redoDirty = 0;
             std::int32_t idx = static_cast<std::int32_t>(model->UndoCursor());
             ++idx;
-            if (idx >= mdl::kUndoHistoryDepth) {
+            if (idx >= mdl::UndoHistoryDepth()) {
                 idx = 0;
             }
             model->UndoCursor() = static_cast<std::uint32_t>(idx);

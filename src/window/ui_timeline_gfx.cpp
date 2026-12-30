@@ -48,6 +48,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 
 namespace mikudancestudio {
 
@@ -59,7 +60,8 @@ void TimelineDrawTicks(int frameOffset, int width) {
     MMDApp* app = g_Block;
     WaveAudioContext* audio = app->Audio();
 
-    int sampleCursor = 13 * frameOffset - 101; // 13 samples per frame, -101 offset
+    int sampleCursor =
+        13 * frameOffset - 101 - TimelineNameExtra(app); // 13 samples per frame, -101 offset
     int xMax = width - 10;
 
     HDC strip = audio->timelineDC;

@@ -94,6 +94,7 @@ add_library(mikudancestudio_core STATIC
     src/window/frame_line_edit.cpp
     src/window/accessory_paste.cpp
     src/media/wave_audio.cpp
+    src/media/media_decode.cpp
     src/media/wave_data_chunk.cpp
     src/media/media_load.cpp
     src/window/command_impl.cpp
@@ -147,6 +148,8 @@ add_library(mikudancestudio_core STATIC
     src/model/morph_apply.cpp
     src/model/model_skinning.cpp
     src/model/vertex_frames.cpp
+    src/model/outline_normals.cpp
+    src/model/gpu_skinning.cpp
     src/model/pmx_load.cpp
     src/model/add_model.cpp
     src/model/model_query_helpers.cpp
@@ -163,6 +166,16 @@ add_library(mikudancestudio_core STATIC
     src/window/frame_range_apply.cpp
     src/io/pmm_save.cpp
     src/app/auto_save.cpp
+    src/app/edit_history.cpp
+    src/app/playback_speed.cpp
+    src/app/scenes.cpp
+    src/model/model_tools.cpp
+    src/model/key_correction.cpp
+    src/model/surface_paste.cpp
+    src/window/extras_menu.cpp
+    src/window/edit_tools.cpp
+    src/window/simple_form.cpp
+    src/window/timeline_view.cpp
     src/plugin/plugin_host.cpp
     src/plugin/plugin_scene.cpp
     src/app/media_export.cpp
@@ -299,6 +312,7 @@ add_library(mikudancestudio_d3d9rhi STATIC
     src/d3d9rhi/d3d9rhi_resources.cpp
     src/d3d9rhi/d3d9rhi_device.cpp
     src/d3d9rhi/pretess.cpp
+    src/d3d9rhi/skinning.cpp
     src/d3d9rhi/d3d9rhi_d3d.cpp
     src/effect/fx_d3dx_effect.cpp
 )
@@ -527,7 +541,7 @@ if(BUILD_TESTING)
 
     # Tangents: the model side (rest pose, bone directions, skinned vectors).
     add_executable(vertex_frames_test tests/vertex_frames_test.cpp src/model/vertex_frames.cpp
-        src/model/model_skinning.cpp src/app/app_ctor.cpp src/app/mmd_app.cpp)
+        src/model/outline_normals.cpp src/model/model_skinning.cpp src/app/app_ctor.cpp src/app/mmd_app.cpp)
     target_include_directories(vertex_frames_test PRIVATE include)
     target_compile_options(vertex_frames_test PRIVATE /Gy)
     target_link_options(vertex_frames_test PRIVATE /OPT:REF)
@@ -805,6 +819,11 @@ if(BUILD_TESTING)
     add_test(NAME d3d9rhi_gpu COMMAND d3d9rhi_gpu_test)
     set_tests_properties(d3d9rhi_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+    add_executable(gpu_skinning_test tests/gpu_skinning_test.cpp)
+    target_link_libraries(gpu_skinning_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME gpu_skinning COMMAND gpu_skinning_test)
+    set_tests_properties(gpu_skinning PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
@@ -882,6 +901,16 @@ if(BUILD_TESTING)
     target_link_libraries(scene_roundtrip_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME scene_roundtrip COMMAND scene_roundtrip_test)
     set_tests_properties(scene_roundtrip PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+
+    # Extensions: undo of scene and morph keys, the extras menu, several scenes, sound
+    # and video formats, and damaged projects.
+    foreach(test edit_history extras scenes pmm_damaged media_decode)
+        add_executable(${test}_test tests/${test}_test.cpp)
+        target_link_libraries(${test}_test PRIVATE mikudancestudio_core MMEffect dsound)
+        target_compile_definitions(${test}_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME ${test} COMMAND ${test}_test)
+        set_tests_properties(${test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    endforeach()
     add_executable(scene_reset_test tests/scene_reset_test.cpp)
     target_link_libraries(scene_reset_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME scene_reset COMMAND scene_reset_test)

@@ -37,6 +37,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
+#include "mikudancestudio/extras_menu.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -378,6 +379,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     ApplyRenderBackendTitle(hwnd);
     InstallRenderBackendMenu(hwnd); // File > renderer (DX9 / DX11 / DX12)
     InstallAutoSaveMenu(hwnd, app->EnglishUI() != 0);
+    InstallExtrasMenu(hwnd, app->EnglishUI() != 0);
 
     // ---- phase 7: UI language pass + startup file dispatch + placement --
     LocalizeUI(app); // 0x441AD0

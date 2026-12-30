@@ -134,7 +134,8 @@ struct ModelRecord {
     BoneKey* boneKeys;           // 9952  (60-byte bone key records; x64 0x2790)
     MorphKey* morphKeys;         // 9956  (20-byte morph key records; x64 0x2798)
     DisplayKey* displayKeys;     // 9960  (28/40-byte display key records; x64 0x27A0)
-    UndoRing undoRings[2]; // 9964  (two consecutive 30-slot rings; x64 slots grow 28 -> 40 bytes)
+    OriginalUndoRing originalUndoRings[2]; // 9964  (two consecutive 30-slot rings; x64 slots grow
+                                           // 28 -> 40 bytes)
     unsigned char comboSelIndex;  // 11644: model combo / draw order (x64 +0x3108)
     unsigned char comboSelIndex2; // 11645: calculation order (x64 +0x3109)
     RawPad<2> gap12;              // 11646..11648 (unrecovered)
@@ -224,6 +225,8 @@ struct ModelRecord {
     std::uint32_t boneOrderCount;            // 314600  (x64 0x96478)
     std::int32_t centerBone;                 // 314604  (physics_frame 0x4B3460)
     std::int32_t frameRegistrationSelection; // 314608  (combo 434 selection)
+    // Extension, behind the original fields: longer undo and redo rings.
+    UndoRing undoRings[2];
 
     std::uint32_t& UndoCursor() { return undoState[0]; }
     const std::uint32_t& UndoCursor() const { return undoState[0]; }
@@ -275,7 +278,7 @@ static_assert(offsetof(ModelRecord, displayFrames) == 9948, "displayFrames x86")
 static_assert(offsetof(ModelRecord, boneKeys) == 9952, "boneKeys x86");
 static_assert(offsetof(ModelRecord, morphKeys) == 9956, "morphKeys x86");
 static_assert(offsetof(ModelRecord, displayKeys) == 9960, "displayKeys x86");
-static_assert(offsetof(ModelRecord, undoRings) == 9964, "undoRings x86");
+static_assert(offsetof(ModelRecord, originalUndoRings) == 9964, "undoRings x86");
 static_assert(offsetof(ModelRecord, comboSelIndex) == 11644, "comboSelIndex x86");
 static_assert(offsetof(ModelRecord, comboSelIndex2) == 11645, "comboSelIndex2 x86");
 static_assert(offsetof(ModelRecord, morphCount) == 11648, "morphCount x86");
@@ -326,7 +329,7 @@ static_assert(offsetof(ModelRecord, boneOrderCount) == 314600, "boneOrderCount x
 static_assert(offsetof(ModelRecord, centerBone) == 314604, "centerBone x86");
 static_assert(offsetof(ModelRecord, frameRegistrationSelection) == 314608,
               "frameRegistrationSelection x86");
-static_assert(sizeof(ModelRecord) == 0x4CCF4, "model record x86 size");
+static_assert(offsetof(ModelRecord, undoRings) == 0x4CCF4, "model record x86 size");
 #else
 static_assert(offsetof(ModelRecord, name) == 8896, "name x64 (select-dialog JP name 0x22C0)");
 static_assert(offsetof(ModelRecord, nameEn) == 8946, "nameEn x64");
@@ -355,7 +358,7 @@ static_assert(offsetof(ModelRecord, displayFrames) == 10120, "displayFrames x64"
 static_assert(offsetof(ModelRecord, boneKeys) == 10128, "boneKeys x64");
 static_assert(offsetof(ModelRecord, morphKeys) == 10136, "morphKeys x64");
 static_assert(offsetof(ModelRecord, displayKeys) == 10144, "displayKeys x64");
-static_assert(offsetof(ModelRecord, undoRings) == 10152, "undoRings x64");
+static_assert(offsetof(ModelRecord, originalUndoRings) == 10152, "undoRings x64");
 static_assert(offsetof(ModelRecord, morphCount) == 12556, "morphCount x64");
 static_assert(offsetof(ModelRecord, boneCount) == 12560, "boneCount x64");
 static_assert(offsetof(ModelRecord, facialFrameCount) == 12608, "facialFrameCount x64");

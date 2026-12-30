@@ -61,7 +61,7 @@ int main() {
     model.pmxTextBuffers[0] = static_cast<wchar_t*>(::operator new(32));
     model.boneOrderTable = new mdl::BoneOrderEntry[3]{};
     for (auto& ring : model.undoRings) {
-        for (int slot : {0, mdl::kUndoHistoryDepth - 1}) {
+        for (int slot : {0, mdl::UndoHistoryDepth() - 1}) {
             ring.slots[slot].bonePose = Allocate<mdl::BonePoseSnapshot>();
             ring.slots[slot].keySnapshots = Allocate<mdl::BoneKeyUndoEntry>();
         }

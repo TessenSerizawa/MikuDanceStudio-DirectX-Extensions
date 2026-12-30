@@ -122,6 +122,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/scenes.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
@@ -137,9 +138,7 @@ namespace mikudancestudio {
 namespace {
 
 // fcn.005089ba thunk shape: _write(fd, buf, count), cdecl, result ignored.
-inline void W(int fd, const void* buf, unsigned int count) {
-    _write(fd, buf, static_cast<unsigned int>(count));
-}
+inline void W(int fd, const void* buf, unsigned int count) { WriteBuffered(fd, buf, count); }
 
 void WritePmmBoneKey(int fd, const mdl::BoneKey& key) {
     W(fd, &key.frame, 4);
@@ -982,8 +981,12 @@ bool WriteSceneCopy(MMDApp* app, const wchar_t* path) {
     int fd = -1;
     if (_wsopen_s(&fd, path, 0x8301, 0x40, 0x80) != 0)
         return false;
-    WriteSceneSections(fd, app);
-    const bool written = _lseeki64(fd, 0, SEEK_CUR) > 0;
+    bool written = false;
+    {
+        WriteBehind buffer(fd);
+        WriteSceneSections(fd, app);
+        written = buffer.Finish() && _lseeki64(fd, 0, SEEK_CUR) > 0;
+    }
     return _close(fd) == 0 && written;
 }
 
@@ -1022,10 +1025,30 @@ void SaveSceneFile(MMDApp* app) {
         return;
     }
 
-    WriteSceneSections(fd, s);
+    bool written = false;
+    {
+        const scenes::SaveScope scope(s); // extension: scene 1, the others go beside the file
+        WriteBehind buffer(fd);
+        WriteSceneSections(fd, s);
+        written = buffer.Finish() && scope.WriteBeside(s->EnvFileName());
+    }
 
     // ---- 12. success tail (0x41E747) --------------------------------------
-    _close(fd);
+    if (_close(fd) != 0 || !written) { // extension: the original does not notice
+        s->SceneModified() = 1;
+        s->state.windowLayoutReady = 1;
+        MessageBoxW(
+            main,
+            s->EnglishUI() != 0
+                ? L"The project could not be written completely.\nCheck the free space and save it "
+                  L"again."
+                : L"\u30D7\u30ED\u30B8\u30A7\u30AF\u30C8\u3092\u6700\u5F8C\u307E\u3067\u4FDD\u5B58"
+                  L"\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\n"
+                  L"\u7A7A\u304D\u5BB9\u91CF\u3092\u78BA\u8A8D\u3057\u3066\u3001\u3082\u3046\u4E00"
+                  L"\u5EA6\u4FDD\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+            L"MikuDanceStudio", MB_OK | MB_ICONWARNING);
+        return;
+    }
     SetSceneTitle(s);
     MessageBeep(0x40);
     s->state.windowLayoutReady = 1;

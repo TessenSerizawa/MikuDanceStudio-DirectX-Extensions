@@ -150,7 +150,7 @@ mdl::UndoRecord& NextUndo(mdl::ModelRecord* model) {
     model->undoDirty = 1;
     model->redoDirty = 0;
     std::uint32_t& cursor = model->UndoCursor();
-    cursor = cursor + 1 >= static_cast<std::uint32_t>(mdl::kUndoHistoryDepth) ? 0 : cursor + 1;
+    cursor = cursor + 1 >= static_cast<std::uint32_t>(mdl::UndoHistoryDepth()) ? 0 : cursor + 1;
     model->LatestUndoCursor() = cursor;
     return model->undoRings[0].slots[cursor];
 }

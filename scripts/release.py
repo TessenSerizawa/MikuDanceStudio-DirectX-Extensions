@@ -121,6 +121,7 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True):
     }
     for effect in sorted((ROOT / "docs/examples").glob("*.fx")):
         files[f"effects/{effect.name}"] = effect
+    files["effects/scene_switch/scene_switch.pmx"] = ROOT / "docs/examples/scene_switch/scene_switch.pmx"
     if arch == "x64":
         files["mikudancestudio.sh"] = ROOT / "linux/mikudancestudio.sh"
         files["LINUX.md"] = ROOT / "docs/LINUX.md"

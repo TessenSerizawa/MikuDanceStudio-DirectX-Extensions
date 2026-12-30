@@ -1,6 +1,7 @@
 // Extension (DX11 / DX12): tells the D3D9 emulation how a model's vertices are
 // skinned, so that tangents are computed once in the rest pose and then turn
 // with the bones like the normals do.
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -10,6 +11,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/skinning_options.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -68,16 +70,14 @@ public:
     bool Rest(float* out) const override {
         if (!Alive())
             return false;
-        const mdl::ModelRecord& m = *model_;
-        for (std::uint32_t i = 0; i < m.vertexCount; ++i) {
-            std::memcpy(out + std::size_t(i) * 6, Pmx() ? m.pmxVertices[i].position : m.rawVertices[i].position, 12);
-            std::memcpy(out + std::size_t(i) * 6 + 3, Pmx() ? m.pmxVertices[i].normal : m.rawVertices[i].normal, 12);
-        }
-        // Morphs move the working vertices; morph zero has where they started.
-        for (std::uint32_t i = 0; m.morph0Table != nullptr && i < m.morph0Count; ++i)
-            if (const std::uint32_t vertex = static_cast<std::uint32_t>(m.morph0Table[i].vertexIndex);
-                vertex < m.vertexCount)
-                std::memcpy(out + std::size_t(vertex) * 6, m.morph0Table[i].offset, 12);
+        return ModelRestPose(*model_, out);
+    }
+
+    bool SmoothNormals(float* out) const override {
+        const std::vector<float>* normals = Alive() ? OutlineNormals(*model_) : nullptr;
+        if (normals == nullptr)
+            return false;
+        std::copy(normals->begin(), normals->end(), out);
         return true;
     }
 

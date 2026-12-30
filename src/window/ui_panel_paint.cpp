@@ -68,6 +68,7 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -76,6 +77,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
@@ -154,7 +156,9 @@ void DrawBandList(MMDApp* app, HDC panel, HDC icons, Key* keys, int bandY, std::
 } // namespace
 
 void PanelPaint(MMDApp* app) {
-    const std::int32_t sidebar = app->SidebarWidth();
+    // Extension: a wider name column moves everything here to the right.
+    const int extra = TimelineNameExtra(app);
+    const std::int32_t sidebar = app->SidebarWidth() - extra;
     D3DRenderer* sub = app->Renderer();
     // (The 0x1D574 render wrapper's "list width/height" reads below are its
     // screenWidth/screenHeight fields, sub+0x1D4E4/0x1D4E8.)
@@ -172,6 +176,7 @@ void PanelPaint(MMDApp* app) {
     // trails.
     HDC dc = CreateCompatibleDC(nullptr);
     SelectObject(dc, reinterpret_cast<HGDIOBJ>(app->state.bmpPanelSpare));
+    SetViewportOrgEx(panel, extra, 0, nullptr);
     BitBlt(panel, kListLeft, 0, sidebar, listH, dc, kListLeft, 0, SRCCOPY);
     DeleteDC(dc);
 
@@ -205,9 +210,12 @@ void PanelPaint(MMDApp* app) {
     DeleteObject(brush2);
 
     // --- 3. row labels + grid lines (0x414812) -----------------------------
-    const int rows = (sidebar - 84) / kTimelineFrameColumnWidth; // signed, as the original
-    if (rows < 0)
+    // signed, as the original
+    const int rows = std::min((sidebar - 84) / kTimelineFrameColumnWidth, kTimelineHitColumns);
+    if (rows < 0) {
+        SetViewportOrgEx(panel, 0, 0, nullptr);
         return;
+    }
     if (rows > 0) {
         char label[0x100];
         char sel[0x100];
@@ -335,7 +343,7 @@ void PanelPaint(MMDApp* app) {
         if (app->SelectionBoxDragging() != 0 && app->TimelineSelectionChanged() == 0) {
             HPEN box = CreatePen(PS_SOLID, 1, 0x969696);
             SelectObject(panel, box);
-            int x2 = app->MouseX() - 6;
+            int x2 = app->MouseX() - 6 - extra;
             int y2 = app->MouseY() - 145;
             if (x2 < kListLeft)
                 x2 = kListLeft;
@@ -345,7 +353,7 @@ void PanelPaint(MMDApp* app) {
                 x2 = sidebar - 28;
             if (y2 > rc.bottom - 396)
                 y2 = rc.bottom - 396;
-            const int ax = app->SelectionBoxAnchorX();
+            const int ax = app->SelectionBoxAnchorX() - extra;
             const int ay = app->SelectionBoxAnchorY();
             MoveToEx(panel, ax, ay, nullptr);
             LineTo(panel, ax, y2);
@@ -356,11 +364,12 @@ void PanelPaint(MMDApp* app) {
             DeleteObject(box);
         }
         DeleteDC(icons);
+        SetViewportOrgEx(panel, 0, 0, nullptr);
         PostViewRefresh(app);
         rc.bottom -= 248;
         rc.left = 6;
         rc.top = 145;
-        rc.right = sidebar - 19;
+        rc.right = sidebar + extra - 19;
         InvalidateRect(static_cast<HWND>(app->Hwnd()), &rc, FALSE);
     };
 

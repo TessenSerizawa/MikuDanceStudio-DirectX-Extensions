@@ -30,9 +30,24 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/skinning_options.hpp"
 #include "parallel_for.hpp"
 
 namespace mikudancestudio {
+
+// x64 PMX common tail 0x140120A01/0x140120A9C: both branches truncate the
+// material's edge channels to 8 bits. The self-shadow render pass forces an
+// opaque alpha word; the regular pass keeps the material's own edge alpha.
+std::uint32_t PackedEdgeColor(const float color[4], bool opaque) {
+    const auto channel = [](float value) -> std::uint32_t {
+        return static_cast<std::uint8_t>(static_cast<std::int32_t>(value * 255.0f));
+    };
+    const std::uint32_t red = channel(color[0]);
+    const std::uint32_t green = channel(color[1]);
+    const std::uint32_t blue = channel(color[2]);
+    const std::uint32_t alpha = opaque ? 0xFFu : channel(color[3]);
+    return (alpha << 24) | (red << 16) | (green << 8) | blue;
+}
 namespace {
 
 // Porting-era VB dump under MIKUDANCESTUDIO_VB_DUMP_DIR (CMake option
@@ -338,18 +353,47 @@ void SkinPmxSdef(d3dx::Api& d3dxApi, const mdl::PmxVertex& source, const mdl::Bo
     }
 }
 
-// x64 PMX common tail 0x140120A01/0x140120A9C: both branches truncate the
-// material's edge channels to 8 bits. The self-shadow render pass forces an
-// opaque alpha word; the regular pass keeps the material's own edge alpha.
-std::uint32_t PackPmxEdgeColor(const mdl::ModelMaterialRecord& material, bool opaqueAlpha) {
-    const auto channel = [](float value) -> std::uint32_t {
-        return static_cast<std::uint8_t>(static_cast<std::int32_t>(value * 255.0f));
-    };
-    const std::uint32_t red = channel(material.edgeColor[0]);
-    const std::uint32_t green = channel(material.edgeColor[1]);
-    const std::uint32_t blue = channel(material.edgeColor[2]);
-    const std::uint32_t alpha = opaqueAlpha ? 0xFFu : channel(material.edgeColor[3]);
-    return (alpha << 24) | (red << 16) | (green << 8) | blue;
+// Extension: `in` (3 floats) turned like the vertex's normal.  `out` keeps its
+// contents for the weight types the workers do not skin.
+void TurnPmxVector(d3dx::Api& d3dxApi, const mdl::PmxVertex& vertex, const mdl::BoneRecord* bones, int boneCount,
+                   const float* in, float* out) {
+    const auto matrix = [&](int k) { return PmxSkinMatrix(bones, boneCount, vertex.bone[k]); };
+    switch (vertex.weightType) {
+    case mdl::PmxWeightType::bdef1:
+        TransformNormal(out, in, matrix(0));
+        break;
+    case mdl::PmxWeightType::bdef2:
+        for (int c = 0; c < 3; ++c)
+            out[c] = BlendTransformComponent(in, matrix(0), matrix(1), c, vertex.weight[0], false);
+        break;
+    case mdl::PmxWeightType::bdef4:
+        for (int c = 0; c < 3; ++c) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k)
+                sum += TransformComponent(in, matrix(k), c, false) * vertex.weight[k];
+            out[c] = sum;
+        }
+        break;
+    case mdl::PmxWeightType::sdef: {
+        mdl::PmxVertex turned = vertex;
+        std::memcpy(turned.normal, in, sizeof(turned.normal));
+        mdl::SkinnedVertexBase skinned{};
+        SkinPmxSdef(d3dxApi, turned, bones, boneCount, skinned);
+        std::memcpy(out, skinned.normal, sizeof(skinned.normal));
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void TurnPmdVector(const mdl::PmdVertex& vertex, const mdl::BoneRecord* bones, int boneCount, const float* in,
+                   float* out) {
+    const float weight = static_cast<float>(vertex.weightPercent) * 0.009999999776482582f;
+    const float* matrix0 = PmxSkinMatrix(bones, boneCount, vertex.bone[0]);
+    const float* matrix1 = PmxSkinMatrix(bones, boneCount, vertex.bone[1]);
+    for (int c = 0; c < 3; ++c)
+        out[c] = BlendTransformComponent(in, matrix0, matrix1, c, weight, false);
 }
 
 // The x64 worker ladder uses a 32-byte base record plus one contiguous
@@ -533,8 +577,10 @@ float PmdEdgeDistance(MMDApp* app, const mdl::ModelRecord* model, const float fr
 #endif
 }
 
+// `outline` (extension): 3 floats per vertex to push the outline along instead of
+// the normals.
 void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex* edgeVertices,
-             mdl::SkinnedVertexBase* mainVertices) {
+             mdl::SkinnedVertexBase* mainVertices, const float* outline = nullptr) {
     const mdl::ModelRecord& record = *model;
     const std::uint32_t vertexCount = record.vertexCount;
     auto* vertices = record.rawVertices;
@@ -574,9 +620,15 @@ void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex*
         main.uv[1] = src.uv[1];
 
         const float amount = src.edgeDisabled != 0 ? -0.004999999888241291f : edgeDistance;
-        edge.position[0] = EdgeComponent(main.position[0], main.normal[0], amount);
-        edge.position[1] = EdgeComponent(main.position[1], main.normal[1], amount);
-        edge.position[2] = EdgeComponent(main.position[2], main.normal[2], amount);
+        float turned[3];
+        const float* direction = main.normal;
+        if (outline != nullptr && src.edgeDisabled == 0) {
+            TurnPmdVector(src, bones, boneCount, outline + std::size_t(i) * 3, turned);
+            direction = turned;
+        }
+        edge.position[0] = EdgeComponent(main.position[0], direction[0], amount);
+        edge.position[1] = EdgeComponent(main.position[1], direction[1], amount);
+        edge.position[2] = EdgeComponent(main.position[2], direction[2], amount);
         // edge.diffuse is the load-time 0xFF000000 and is intentionally retained.
     };
 #if defined(_M_X64)
@@ -598,7 +650,8 @@ void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex*
 // fixed 0.005 shrink.
 template <std::size_t AdditionalUvCount>
 void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
-             mdl::EdgeVertex* edgeVertices, mdl::SkinnedVertex<AdditionalUvCount>* mainVertices) {
+             mdl::EdgeVertex* edgeVertices, mdl::SkinnedVertex<AdditionalUvCount>* mainVertices,
+             const float* outline = nullptr) {
     const mdl::ModelRecord& record = *model;
     const std::uint32_t vertexCount = record.vertexCount;
     const mdl::PmxVertex* vertices = record.pmxVertices;
@@ -636,16 +689,19 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
         CopyPmxAdditionalUvs(source, main);
 
         const mdl::ModelMaterialRecord& material = materials[source.materialIndex];
-        edge.diffuse = PackPmxEdgeColor(material, opaqueEdge);
+        edge.diffuse = PackedEdgeColor(material.edgeColor, opaqueEdge);
         if (source.hasPmxEdgeData == 0) {
             for (int component = 0; component < 3; ++component)
                 edge.position[component] =
                     EdgeComponent(main.base.position[component], main.base.normal[component],
                                   -0.004999999888241291f);
         } else {
+            float turned[3] = {main.base.normal[0], main.base.normal[1], main.base.normal[2]};
+            if (outline != nullptr)
+                TurnPmxVector(d3dxApi, source, bones, boneCount, outline + std::size_t(i) * 3, turned);
             for (int component = 0; component < 3; ++component) {
                 edge.position[component] =
-                    PmxEdgeComponent(main.base.position[component], main.base.normal[component],
+                    PmxEdgeComponent(main.base.position[component], turned[component],
                                      edgeDistance, source.edgeScale, material.edgeSize);
             }
         }
@@ -661,6 +717,41 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
         skinVertex(i);
 #endif
 }
+
+} // namespace
+
+void SkinModelVertices(const mdl::ModelRecord& model, float edgeDistance, bool opaqueEdge, bool smoothOutline,
+                       void* main, void* edge) {
+    const std::vector<float>* smooth =
+        smoothOutline && g_skinning.outlineNormals != nullptr ? g_skinning.outlineNormals(model) : nullptr;
+    const float* outline = smooth != nullptr ? smooth->data() : nullptr;
+    auto* edgeVertices = static_cast<mdl::EdgeVertex*>(edge);
+    if (model.physicsMode != 2) {
+        SkinPmd(&model, edgeDistance, edgeVertices, static_cast<mdl::SkinnedVertexBase*>(main), outline);
+        return;
+    }
+    switch (model.pmxAdditionalUvCount) {
+    case 0:
+        SkinPmx<0>(&model, edgeDistance, opaqueEdge, edgeVertices, static_cast<mdl::SkinnedVertex<0>*>(main), outline);
+        break;
+    case 1:
+        SkinPmx<1>(&model, edgeDistance, opaqueEdge, edgeVertices, static_cast<mdl::SkinnedVertex<1>*>(main), outline);
+        break;
+    case 2:
+        SkinPmx<2>(&model, edgeDistance, opaqueEdge, edgeVertices, static_cast<mdl::SkinnedVertex<2>*>(main), outline);
+        break;
+    case 3:
+        SkinPmx<3>(&model, edgeDistance, opaqueEdge, edgeVertices, static_cast<mdl::SkinnedVertex<3>*>(main), outline);
+        break;
+    case 4:
+        SkinPmx<4>(&model, edgeDistance, opaqueEdge, edgeVertices, static_cast<mdl::SkinnedVertex<4>*>(main), outline);
+        break;
+    default:
+        break;
+    }
+}
+
+namespace {
 
 // x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with
 // 32 + 16 * additionalUvCount bytes per vertex and the edge buffer with 16,
@@ -679,7 +770,10 @@ void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const flo
     auto* edgeVb = state.vertexBuffer2;
     if (mainVb == nullptr || edgeVb == nullptr)
         return;
-    d3dx::Api& d3dxApi = d3dx::Get();
+    const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
+    const bool opaqueEdge = app->state.selfShadowEnabled != 0;
+    if (g_skinning.gpu != nullptr && g_skinning.gpu(model, edgeDistance, opaqueEdge))
+        return;
 
     const UINT count = state.vertexCount;
     const UINT stride = 32 + 16 * additionalUv;
@@ -692,30 +786,7 @@ void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const flo
         return;
     }
 
-    const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
-    const bool opaqueEdge = app->state.selfShadowEnabled != 0;
-    switch (additionalUv) {
-    case 0:
-        SkinPmx<0>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices));
-        break;
-    case 1:
-        SkinPmx<1>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices));
-        break;
-    case 2:
-        SkinPmx<2>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices));
-        break;
-    case 3:
-        SkinPmx<3>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices));
-        break;
-    default:
-        SkinPmx<4>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
-        break;
-    }
+    SkinModelVertices(*model, edgeDistance, opaqueEdge, g_skinning.smoothOutline, mainVertices, edgeVertices);
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, stride);
     mainVb->Unlock();
     edgeVb->Unlock();
@@ -742,42 +813,10 @@ bool RotateModelVectors(const mdl::ModelRecord& model, const float* in, const st
         if (index >= model.vertexCount)
             return;
         if (!pmx) {
-            const mdl::PmdVertex& vertex = model.rawVertices[index];
-            const float weight = static_cast<float>(vertex.weightPercent) * 0.009999999776482582f;
-            const float* matrix0 = PmxSkinMatrix(bones, boneCount, vertex.bone[0]);
-            const float* matrix1 = PmxSkinMatrix(bones, boneCount, vertex.bone[1]);
-            for (int c = 0; c < 3; ++c)
-                result[c] = BlendTransformComponent(source, matrix0, matrix1, c, weight, false);
+            TurnPmdVector(model.rawVertices[index], bones, boneCount, source, result);
             return;
         }
-        const mdl::PmxVertex& vertex = model.pmxVertices[index];
-        const auto matrix = [&](int k) { return PmxSkinMatrix(bones, boneCount, vertex.bone[k]); };
-        switch (vertex.weightType) {
-        case mdl::PmxWeightType::bdef1:
-            TransformNormal(result, source, matrix(0));
-            break;
-        case mdl::PmxWeightType::bdef2:
-            for (int c = 0; c < 3; ++c)
-                result[c] = BlendTransformComponent(source, matrix(0), matrix(1), c, vertex.weight[0], false);
-            break;
-        case mdl::PmxWeightType::bdef4:
-            for (int c = 0; c < 3; ++c) {
-                result[c] = 0;
-                for (int k = 0; k < 4; ++k)
-                    result[c] += TransformComponent(source, matrix(k), c, false) * vertex.weight[k];
-            }
-            break;
-        case mdl::PmxWeightType::sdef: {
-            mdl::PmxVertex turned = vertex;
-            std::memcpy(turned.normal, source, sizeof(turned.normal));
-            mdl::SkinnedVertexBase skinned{};
-            SkinPmxSdef(d3dxApi, turned, bones, boneCount, skinned);
-            std::memcpy(result, skinned.normal, sizeof(skinned.normal));
-            break;
-        }
-        default: // the workers leave these vertices alone
-            break;
-        }
+        TurnPmxVector(d3dxApi, model.pmxVertices[index], bones, boneCount, source, result);
     });
     return true;
 }
@@ -848,6 +887,10 @@ void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float 
     if (mainVb == nullptr || edgeVb == nullptr)
         return;
 
+    const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
+    if (g_skinning.gpu != nullptr && g_skinning.gpu(model, edgeDistance, false))
+        return;
+
     const UINT count = state.vertexCount;
     mdl::SkinnedVertexBase* mainVertices = nullptr;
     mdl::EdgeVertex* edgeVertices = nullptr;
@@ -858,7 +901,7 @@ void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float 
         return;
     }
 
-    SkinPmd(model, PmdEdgeDistance(app, model, frameWorld), edgeVertices, mainVertices);
+    SkinModelVertices(*model, edgeDistance, false, g_skinning.smoothOutline, mainVertices, edgeVertices);
     DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, 32);
     mainVb->Unlock();
     edgeVb->Unlock();

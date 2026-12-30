@@ -13,6 +13,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
@@ -33,7 +34,7 @@ void HandleLButtonDblClk(MMDApp* app) {
     // compact-panel geometry gate (asm order: width < sidebar-18, height
     // < 160, height > 144, width > 100, then byte 0x330 clear)
     if (app->MouseY() > 144 && app->MouseY() < 160 && app->MouseX() < app->SidebarWidth() - 18 &&
-        app->MouseX() > 100 && app->PlaybackActive() == 0) {
+        app->MouseX() > 100 + TimelineNameExtra(app) && app->PlaybackActive() == 0) {
 
         // ---- 1. model pose sweep: snapshot edits before clearing their flags ---------
         // x64 twin sub_7FF7CB45D790 sweeps all 255 slots (count-down from
@@ -61,7 +62,8 @@ void HandleLButtonDblClk(MMDApp* app) {
 
         // ---- 2. frame number -> edit box (control 0x1A1 = 417) ------------
         // this+0x980 = this+0x97C + (this+4 - 100) / 13
-        app->state.currentFrame = app->state.timelineStartFrame + (app->MouseX() - 100) / 13;
+        app->state.currentFrame =
+            app->state.timelineStartFrame + (app->MouseX() - 100 - TimelineNameExtra(app)) / 13;
         const LRESULT textLen = GetWindowTextLengthA(GetDlgItem(hwnd, panel::kCurrentFrameEdit));
         SendMessageA(GetDlgItem(hwnd, panel::kCurrentFrameEdit), EM_SETSEL, 0, textLen);
         char frameText[256]; // 0x100
@@ -123,7 +125,7 @@ void HandleLButtonDblClk(MMDApp* app) {
         }
 
         // ---- 5. scroll clamp + panel repaint -------------------------------
-        const std::int32_t pages = (app->SidebarWidth() - 84) / 26;
+        const std::int32_t pages = (app->SidebarWidth() - TimelineNameExtra(app) - 84) / 26;
         const std::uint32_t frameU = static_cast<std::uint32_t>(app->state.currentFrame);
         if (frameU <= static_cast<std::uint32_t>(pages)) // unsigned compare (jbe)
             app->state.timelineStartFrame = 0;           // 2428 (0x97C)

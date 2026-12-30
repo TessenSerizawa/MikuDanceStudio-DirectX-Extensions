@@ -2244,11 +2244,12 @@ bool RestSource(const VertexFrames* frames, const TangentSource& source, std::ve
 } // namespace
 
 // Where stream 0 keeps the data the derived attributes are computed from.
-bool Device9::VertexSource(const VertexDeclaration9& decl, TangentSource* source, int* found) const {
+bool Device9::VertexSource(const VertexDeclaration9& decl, TangentSource* source, int* found,
+                           bool contents) const {
     const StreamState& stream = state_.streams[0];
-    if (!stream.buffer || stream.stride == 0 || stream.offset >= stream.buffer->Data().size())
+    if (!stream.buffer || stream.stride == 0 || stream.offset >= stream.buffer->Length())
         return false;
-    const auto& vertices = stream.buffer->Data();
+    const auto& vertices = contents ? stream.buffer->Data() : stream.buffer->LastData();
     *found = 0;
     for (const auto& e : decl.Elements()) {
         if (e.Stream != 0 || e.UsageIndex != 0)
@@ -2489,18 +2490,98 @@ void Device9::BoneTangents(const TangentSource& source, std::vector<float>* out)
     project(source, up, out);
 }
 
+// Normals that hold an outline together: the model's own, turned with the bones.
+bool Device9::SmoothNormalsOf(const TangentSource& source, std::vector<float>* out) {
+    const VertexFrames* frames = FramesOf(source);
+    if (frames == nullptr)
+        return false;
+    std::vector<float>& rest = state_.streams[0].buffer->smoothRest;
+    if (rest.size() != source.vertexCount * 4) {
+        std::vector<float> normals(source.vertexCount * 3);
+        if (!frames->SmoothNormals(normals.data()))
+            return false;
+        rest.assign(source.vertexCount * 4, 0.0f);
+        for (std::size_t i = 0; i < source.vertexCount; ++i)
+            std::memcpy(&rest[i * 4], &normals[i * 3], 12);
+    }
+    std::vector<float> turned(rest.size());
+    if (!frames->Rotate(rest.data(), nullptr, source.vertexCount, turned.data()))
+        return false;
+    out->resize(source.vertexCount * 3);
+    for (std::size_t i = 0; i < source.vertexCount; ++i) {
+        const float* n = &turned[i * 4];
+        const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int k = 0; k < 3; ++k)
+            (*out)[i * 3 + k] = length > 1e-6f ? n[k] / length : n[k];
+    }
+    return true;
+}
+
+bool Device9::SkinVertices(IDirect3DVertexBuffer9* mainVertices, IDirect3DVertexBuffer9* edgeVertices,
+                           const SkinningInput& input) {
+    auto* main = static_cast<VertexBuffer9*>(mainVertices);
+    auto* edge = static_cast<VertexBuffer9*>(edgeVertices);
+    if (main == nullptr || edge == nullptr || main == edge || input.vertexCount == 0 || input.vertices == nullptr ||
+        input.moving == nullptr || input.movingFloats < 5 || input.bones == nullptr || input.materials == nullptr ||
+        input.materialCount == 0 || !input.cpu)
+        return false;
+    const std::uint64_t stride = (std::uint64_t(input.movingFloats) + 3) * 4;
+    if (main->Length() != stride * input.vertexCount || edge->Length() != std::uint64_t(16) * input.vertexCount)
+        return false;
+    if (!main->skin || main->skin != edge->skin) {
+        auto state = std::make_shared<SkinState>();
+        VertexBuffer9* buffers[2] = {main, edge};
+        for (int i = 0; i < 2; ++i) {
+            if (buffers[i]->Skinned())
+                buffers[i]->skin->FillCopies(false);
+            if (buffers[i]->skin)
+                buffers[i]->skin->copies[buffers[i]->skinPart] = nullptr;
+            buffers[i]->skin = state;
+            buffers[i]->skinPart = i;
+            state->copies[i] = const_cast<std::uint8_t*>(buffers[i]->LastData().data());
+            state->copyBytes[i] = buffers[i]->LastData().size();
+        }
+    }
+    SkinState& state = *main->skin;
+    if (state.cpuTurns > 0) {
+        --state.cpuTurns;
+        return false;
+    }
+    if (timingEnabled_)
+        TimeSection("GPU skinning");
+    std::uint32_t color = 0; // the CPU copy has it, whatever the pose
+    std::memcpy(&color, edge->LastData().data() + 12, 4);
+    std::uint64_t uploaded = 0;
+    const bool done = skinner_.Run(*rhi_, Context(), state, input, static_cast<std::uint32_t>(stride), color, &uploaded);
+    stats_.bufferBytes += uploaded;
+    InvalidateBindings(); // D3D11 dropped the render targets
+    if (!done) {
+        state.cpuTurns = 1 << 30;
+        return false;
+    }
+    state.active = true;
+    state.stale = true;
+    state.cpu = input.cpu;
+    main->skinLeft = edge->skinLeft = false;
+    main->revision = NextId();
+    edge->revision = NextId();
+    return true;
+}
+
 void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclaration9& decl,
                      DerivedBinding* binding) {
     const DerivedInput& input = kDerivedInputs[attribute];
     const StreamState& stream = state_.streams[0];
     if (decl.Has(input.usage, input.index) || upActive_ || !stream.buffer || stream.stride == 0)
         return;
-    const auto& vertices = stream.buffer->Data();
-    if (stream.offset >= vertices.size())
-        return;
     TangentSource source;
     int found = 0; // 1 position, 2 normal, 4 texcoord
-    if (!VertexSource(decl, &source, &found))
+    const bool copied = preTessDraw_ != nullptr || splitDraw_ != nullptr;
+    const bool skinnedNormals = attribute == kDerivedSmoothNormal && stream.buffer->Skinned() &&
+                                stream.buffer->skinPart == 0 && stream.offset == 0 && !copied;
+    const bool contents = attribute == kDerivedTangent || attribute == kDerivedPrevPosition ||
+                          attribute == kDerivedBoneTangent || (attribute == kDerivedSmoothNormal && !skinnedNormals);
+    if (!VertexSource(decl, &source, &found, contents))
         return;
 
     const int need = attribute == kDerivedTangent        ? 7
@@ -2510,6 +2591,12 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
                                                          : 0;
     if ((found & need) != need)
         return;
+    if (skinnedNormals) { // the compute shader wrote them with the vertices
+        binding->buffer[attribute] = stream.buffer->skin->smooth.buffer.get();
+        binding->format[attribute] = rhi::Format::RGB32_Float;
+        binding->stride[attribute] = input.floats * sizeof(float);
+        return;
+    }
     const bool usesTriangles = attribute == kDerivedTangent || attribute == kDerivedSmoothNormal;
     if (usesTriangles) {
         if (!triangleListDraw_ || !state_.indices)
@@ -2563,7 +2650,6 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
     }
 
     const bool keep = state_.indices && (state_.indices->preTess != nullptr || state_.indices->tangents != nullptr);
-    const bool copied = preTessDraw_ != nullptr || splitDraw_ != nullptr;
     if (!cache.buffer || cache.key != key || (copied && cache.cpu.empty())) {
         std::vector<float>& out = derivedScratch_;
         if (attribute == kDerivedTangent) {
@@ -2571,7 +2657,8 @@ void Device9::Derive(DerivedAttribute attribute, int type, const VertexDeclarati
         } else if (attribute == kDerivedBoneTangent) {
             BoneTangents(source, &out);
         } else if (attribute == kDerivedSmoothNormal) {
-            ComputeSmoothNormals(source, &out);
+            if (!SmoothNormalsOf(source, &out))
+                ComputeSmoothNormals(source, &out);
         } else if (attribute == kDerivedIndex) {
             out.resize(source.vertexCount);
             for (std::size_t i = 0; i < out.size(); ++i) {
@@ -3192,7 +3279,7 @@ PreTessState* Device9::PreTessFor(D3DPRIMITIVETYPE type, INT baseVertex, UINT st
     VertexBuffer9* bound = stream.buffer.Get();
     if (bound == nullptr || stream.offset != 0 || stream.stride == 0 || stream.stride % 4 != 0 ||
         (bound != state->main.Get() && bound != state->edge.Get()) ||
-        bound->Data().size() < std::size_t(stream.stride) * state->originalVertices)
+        bound->Length() < std::size_t(stream.stride) * state->originalVertices)
         return nullptr;
     if (state->frames && bound == state->main.Get() && state->frames->uvRevision != bound->revision) {
         const VertexDeclaration9* decl = CurrentDeclaration();
@@ -3422,9 +3509,10 @@ HRESULT Device9::DrawConverted(D3DPRIMITIVETYPE type, UINT count, bool indexed, 
             positions = upData_;
             bytes = upDataBytes_;
             stride = upStride_;
-        } else if (const auto& s = state_.streams[0]; s.buffer && s.offset < s.buffer->Data().size()) {
-            positions = s.buffer->Data().data() + s.offset;
-            bytes = s.buffer->Data().size() - s.offset;
+        } else if (const auto& s = state_.streams[0]; s.buffer && s.offset < s.buffer->Length()) {
+            // Only which vertices share a point matters: any pose will do.
+            positions = s.buffer->LastData().data() + s.offset;
+            bytes = s.buffer->Length() - s.offset;
             stride = s.stride;
         }
         BuildIndexList(type, source, positions, bytes, stride, baseVertex, &list);

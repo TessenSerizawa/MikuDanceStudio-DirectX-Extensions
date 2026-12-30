@@ -43,6 +43,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/model_tools.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
@@ -150,7 +151,8 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) { // VA 0x00466630
     if (app->DialogOrders().modelIndices != nullptr) {                    // 0x4668AB
         app->DialogOrders().modelIndices.reset();
     }
-    app->DialogOrders().modelIndices.reset(new std::int32_t[static_cast<std::size_t>(modelCount)]);
+    app->DialogOrders().modelIndices.reset(
+        new std::int32_t[static_cast<std::size_t>(modelCount) + 1]);
     std::int32_t* const order = app->DialogOrders().modelIndices.get();
 
     char Buffer[256]; // 0x466906
@@ -180,6 +182,13 @@ void InitSelectNavDialog(MMDApp* app, HWND hDlg) { // VA 0x00466630
         }
         order[nOrder++] = slot; // 0x4669CA
     }
+
+    // Extension: the camera, behind the models.
+    if (English(app))
+        SendMessageA(combo673, CB_ADDSTRING, 0, StrParam("camera"));
+    else
+        SendMessageW(combo673, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u30AB\u30E1\u30E9"));
+    order[nOrder++] = kCameraParent;
 
     SyncSelectAttachCombo(app, hDlg); // 0x4669F0
 }
@@ -227,8 +236,10 @@ void RebuildTargetBoneList(MMDApp* app, HWND hDlg, int keepSelection) { // VA 0x
         SendMessageA(GetDlgItem(hDlg, panel::kMorphNameCombo), CB_GETCURSEL, 0, 0)); // 0x43D333
     mdl::BoneOrderEntry* const rec = SelRecord(app, boneSel);
 
-    if (attach == 0 || attach == 1) {             // 0x43D348
-        rec->linkedModel = attach == 0 ? -1 : -2; // 0x43D350 / 0x43D365
+    const bool camera =
+        attach >= 2 && app->DialogOrders().modelIndices.get()[attach - 2] == kCameraParent;
+    if (attach == 0 || attach == 1 || camera) {                            // 0x43D348
+        rec->linkedModel = camera ? kCameraParent : attach == 0 ? -1 : -2; // 0x43D350 / 0x43D365
         // LABEL_5: empty target-bone list                          // 0x43D36D
         rec->linkedBone = 0;
         SendMessageA(combo677, CB_RESETCONTENT, 0, 0);
@@ -299,7 +310,7 @@ void CommitTargetBonePick(MMDApp* app, HWND hDlg) { // VA 0x0043D560
     const int attach = static_cast<int>(
         SendMessageA(GetDlgItem(hDlg, panel::kMorphNameCombo), CB_GETCURSEL, 0, 0)); // 0x43D5A2
     mdl::BoneOrderEntry* const rec = SelRecord(app, boneSel);
-    if (attach >= 2) { // 0x43D5A5
+    if (attach >= 2 && rec->linkedModel != kCameraParent) { // 0x43D5A5
         const int pick = static_cast<int>(
             SendMessageA(GetDlgItem(hDlg, panel::kGroupNameCombo), CB_GETCURSEL, 0, 0)); // 0x43D5DF
         rec->linkedBone = app->SelectableBoneIndices()[pick];
@@ -388,6 +399,15 @@ void ApplyBoneAttach(MMDApp* app, HWND hDlg) { // VA 0x0043D610
         } else if (attach == 1) {
             // ground: the bone's own local matrix
             X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit); // 0x43D734
+        } else if (rec->linkedModel == kCameraParent) {              // extension
+            CameraParentMatrix(&X.m[0][0]);
+            const float* const cpos = bone.position;
+            if (rec->boneIndex >= 0) {
+                d3dx->translation(&T, -cpos[0], -cpos[1], -cpos[2]);
+                d3dx->multiply(&X, &T, &X);
+            }
+            d3dx->inverse(&X, nullptr, &X);
+            d3dx->multiply(&X, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit), &X);
         } else {
             // attach to a bone of another model: bake the target bone's
             // world placement relative to the current bone's position
@@ -486,6 +506,13 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) { // VA 0x004250C0
     d3dx::D3DXMATRIXF m{}, t{}, t2{};
     if (kind == 1) { // 0x42521A
         std::memcpy(&m, bone->matInit, sizeof m);
+    } else if (kind >= 2 && rec->linkedModel == kCameraParent) { // extension
+        CameraParentMatrix(&m.m[0][0]);
+        api.translation(&t, -bone->position[0], -bone->position[1], -bone->position[2]);
+        api.multiply(&m, &t, &m);
+        api.inverse(&m, nullptr, &m);
+        std::memcpy(&t2, bone->matInit, sizeof t2);
+        api.multiply(&m, &t2, &m);
     } else if (kind >= 2) { // 0x425286
         mdl::ModelRecord* srcModel = s.ModelSlot(rec->linkedModel);
         mikudancestudio::mdl::BoneRecord* srcBones = srcModel->boneTable;

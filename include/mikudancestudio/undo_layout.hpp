@@ -8,7 +8,14 @@
 
 namespace mikudancestudio::mdl {
 
-inline constexpr int kUndoHistoryDepth = 30;
+// The original keeps 30 steps.  Extension: 60, or [Edit] ModelUndoSteps of
+// Data\Renderer.ini (30 to 1000), set before the first model is loaded.
+inline constexpr int kUndoHistoryCapacity = 1000;
+inline int& UndoHistorySetting() {
+    static int depth = 60;
+    return depth;
+}
+inline int UndoHistoryDepth() { return UndoHistorySetting(); }
 
 struct BonePoseSnapshot {
     std::int32_t boneIndex;
@@ -29,6 +36,7 @@ enum class UndoOperation : std::int32_t {
     BoneKeys = 2,
     BonePoseWithFrame = 3,
     ChainedBoneKeys = 4,
+    MorphKeys = 5, // extension: undo_morphs.hpp holds the keys
 };
 
 // One displaced timeline slot; the key index is independent of its bone owner.
@@ -57,7 +65,10 @@ struct UndoRecord {
 };
 
 struct UndoRing {
-    UndoRecord slots[kUndoHistoryDepth];
+    UndoRecord slots[kUndoHistoryCapacity];
+};
+struct OriginalUndoRing { // its place in the model record
+    UndoRecord slots[30];
 };
 
 static_assert(sizeof(UndoOperation) == 4, "undo operation ABI");
@@ -65,12 +76,12 @@ static_assert(offsetof(UndoRecord, recordCount) == 4, "undo record count ABI");
 
 #if defined(_M_X64) || defined(__x86_64__)
 static_assert(sizeof(UndoRecord) == 40, "undo record x64 ABI");
-static_assert(sizeof(UndoRing) == 1200, "undo ring x64 ABI");
+static_assert(sizeof(OriginalUndoRing) == 1200, "undo ring x64 ABI");
 static_assert(offsetof(UndoRecord, bonePose) == 16, "undo bone pose x64");
 static_assert(offsetof(UndoRecord, keySnapshots) == 24, "undo key snapshots x64");
 #else
 static_assert(sizeof(UndoRecord) == 28, "undo record x86 ABI");
-static_assert(sizeof(UndoRing) == 840, "undo ring x86 ABI");
+static_assert(sizeof(OriginalUndoRing) == 840, "undo ring x86 ABI");
 static_assert(offsetof(UndoRecord, bonePose) == 16, "undo bone pose x86");
 static_assert(offsetof(UndoRecord, keySnapshots) == 20, "undo key snapshots x86");
 #endif

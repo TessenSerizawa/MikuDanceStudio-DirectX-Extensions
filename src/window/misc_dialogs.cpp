@@ -551,7 +551,7 @@ void ApplyPhysicsOnOff(int on) { // VA 0x004403C0
     model->undoDirty = 1;
     model->redoDirty = 0;
     std::uint32_t& cursor = model->UndoCursor();
-    if (++cursor >= mdl::kUndoHistoryDepth)
+    if (++cursor >= mdl::UndoHistoryDepth())
         cursor = 0;
     model->LatestUndoCursor() = cursor;
     mdl::UndoRecord& undo = model->undoRings[0].slots[cursor];

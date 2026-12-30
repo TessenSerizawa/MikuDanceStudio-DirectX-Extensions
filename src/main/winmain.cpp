@@ -30,6 +30,8 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
+#include "mikudancestudio/edit_history.hpp"
+#include "mikudancestudio/extras_menu.hpp"
 #include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/plugin_host.hpp"
 #include "mikudancestudio/scene_order.hpp"
@@ -53,6 +55,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     g_Block = app;
     app->state = MMDAppState{}; // original: memset(p, 0, 0xA4530)
     app->InitDefaults();        // 0x40A730
+    ReadEditHistorySettings();
 
     // MikuDanceStudio extension: leading --renderer=dx9|dx11|dx12 options
     // are consumed here so the remainder is still the startup file path.
@@ -114,8 +117,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 #endif
     while (msg.message != WM_QUIT) { // 18
         if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageA(&msg);
+            if (!HandleExtrasKey(g_Block, msg)) {
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
 #ifdef MIKUDANCESTUDIO_DIAG
             if (pumpStats != nullptr)
                 ++statsMsgs;
@@ -151,6 +156,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             FrameDriver(g_Block); // 0x46B090
             SceneOrderTick(g_Block);
             AutoSaveTick(g_Block);
+            EditHistoryTick(g_Block);
+            ExtrasTick(g_Block);
             PluginsTick(g_Block);
 #ifdef MIKUDANCESTUDIO_DIAG
             if (pumpStats != nullptr) {

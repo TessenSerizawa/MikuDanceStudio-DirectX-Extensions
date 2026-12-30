@@ -27,7 +27,9 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "mikudancestudio/edit_history.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/scenes.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
@@ -72,6 +74,8 @@ static void ReplaceEditText(HWND parent, int id, const char* text) {
 void ResetAppState(MMDApp* app) {
     HWND hwnd = app->MainWindow();
     app->SceneModified() = 0;
+    ForgetSceneHistory(); // extension
+    scenes::Forget();
 
     // ---- menu checks + physics defaults -----------------------------------
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ON_OFF, 8u); // 0x44E583
@@ -344,10 +348,8 @@ void ResetAppState(MMDApp* app) {
     app->GravityKeys() = physArr;
     std::memset(physArr, 0, sizeof(mdl::GravityKey) * mdl::kTimelineKeyCapacity);
     for (int i = 0; i < 255; ++i) { // 0x44F627
-        auto* track = static_cast<mdl::AccessoryKey*>(operator new(sizeof(mdl::AccessoryKey) *
-                                                                   mdl::kTimelineKeyCapacity));
+        auto* track = mdl::NewZeroed<mdl::AccessoryKey>(mdl::kTimelineKeyCapacity);
         app->AccessoryKeys(i) = track;
-        std::memset(track, 0, sizeof(mdl::AccessoryKey) * mdl::kTimelineKeyCapacity);
         track[0].visible = 1;
         track[0].parentModel = -1;
         track[0].opacity = 1.0f;

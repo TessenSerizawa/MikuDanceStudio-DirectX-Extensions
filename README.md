@@ -25,6 +25,7 @@ MME用のエフェクトも追加のインストールなしで使えます。
 - 10bit / HDR 出力とトーンマップ
 - モデルとアクセサリの描画順の自動調整
 - 透明な材質を奥から順に描く並べ替え（モデルごとに切り替え）
+- 平滑法線による途切れにくい輪郭線、GPU（DX11 / DX12）でのモデル変形
 
 **エフェクト**
 
@@ -39,6 +40,11 @@ MME用のエフェクトも追加のインストールなしで使えます。
 - 専用プラグイン（DLL）
 - MP4（H.264 / H.265）、連番 PNG、連番 EXR の出力
 - 自動保存と、異常終了後の復元
+- PMM の読み込みと保存の高速化、壊れた PMM / PMX への対策
+- カメラ、照明、アクセサリ、表情も元に戻せる履歴（既定 60 回）
+- 再生速度の変更、1 つの PMM での複数シーン、外部親にカメラを指定
+- モデルの改名・複製・差し替え、選択キーの補正、ボーンの表面への貼り付け
+- MP3 などの音声と、MP4 などの背景動画の読み込み
 - Linux（Wine）用の起動スクリプト
 
 ### 動作環境
@@ -158,9 +164,13 @@ PMM projects, and has MikuMikuEffect (MME) built in.
 - Extra vertex inputs for effects: tangents, smooth normals, bone directions and more
 - GPU selection, MSAA, VSync, frame limit, 10-bit / HDR output, per-material tessellation
 - Automatic draw order for models and accessories; far-to-near sorting of transparent materials, per model
+- Outlines without gaps at hard edges (smoothed normals), and optional GPU skinning on DX11 / DX12
 - Keeps particle effects from showing up as a chain of squares in other effects
 - Per-pass GPU timing and RenderDoc capture
 - Plug-ins, MP4 / PNG / EXR export, automatic saving, and a launcher for Linux (Wine)
+- Faster project loading and saving, with checks against damaged PMM / PMX files
+- Undo for camera, light, accessories and morphs; playback speed; several scenes in one project
+- Model rename, duplicate and replace; key correction; pasting a bone onto a surface; MP3 and MP4 input
 
 ### Requirements and use
 

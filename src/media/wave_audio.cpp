@@ -82,7 +82,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <string>
 
+#include "mikudancestudio/media_decode.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/wave_audio_context.hpp"
@@ -506,6 +508,32 @@ void LoadWaveFile(MMDApp* app) {
             MessageBoxA(hwnd, kMsgWaveNoSoundJp, kMsgWaveErrCaptionJp,
                         0); // 0x52BB2C/68
         return;
+    }
+
+    // Extension: other formats are written as a .wav beside the file once.
+    if (IsSoundFile(s.WavePath()) || IsVideoFile(s.WavePath())) {
+        ResolveUserFilePath(app->PathWorkspace(), s.WavePath());
+        std::wstring problem;
+        const HCURSOR arrow = SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_WAIT)));
+        std::wstring wave = DecodeToWave(app->PathWorkspace().resolvedPath, &problem);
+        SetCursor(arrow);
+        if (wave.size() >= 0x100)
+            wave.clear();
+        if (wave.empty())
+            MessageBoxW(hwnd,
+                        ((s.EnglishUI() != 0 ? L"The sound cannot be read:\n"
+                                             : L"\u97F3\u58F0\u3092\u8AAD\u307F\u8FBC\u3081"
+                                               L"\u307E\u305B\u3093\u3067\u3057\u305F:\n") +
+                         problem)
+                            .c_str(),
+                        L"MikuDanceStudio", MB_OK | MB_ICONWARNING);
+        else
+            wcscpy_s(s.WavePath(), 0x100, wave.c_str());
+        if (wave.empty()) {
+            s.WavePath()[0] = L'\0';
+            s.WaveEnabled() = 0;
+            return;
+        }
     }
 
     auto* audio = s.Audio(); // app+0xCC

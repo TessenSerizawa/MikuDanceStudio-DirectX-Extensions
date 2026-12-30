@@ -534,7 +534,7 @@ void PasteSelectedKeyframes(MMDApp* app, HWND hwnd) {
             model->redoDirty = 0;
             mdl::ModelRecord& record = *model;
             const std::int32_t next = record.UndoCursor() + 1;
-            record.UndoCursor() = next >= mdl::kUndoHistoryDepth ? 0 : next;
+            record.UndoCursor() = next >= mdl::UndoHistoryDepth() ? 0 : next;
             const std::int32_t cur = record.UndoCursor();
             record.LatestUndoCursor() = cur;
             auto& undo = model->undoRings[0].slots[cur];
@@ -797,7 +797,7 @@ void PasteMirroredBoneKeyframes(MMDApp* app, HWND hwnd) {
     model->redoDirty = 0;
     mdl::ModelRecord& record = *model;
     const std::int32_t next = record.UndoCursor() + 1;
-    record.UndoCursor() = next >= mdl::kUndoHistoryDepth ? 0 : next;
+    record.UndoCursor() = next >= mdl::UndoHistoryDepth() ? 0 : next;
     const std::int32_t cur = record.UndoCursor();
     record.LatestUndoCursor() = cur;
     auto& undo = model->undoRings[0].slots[cur];

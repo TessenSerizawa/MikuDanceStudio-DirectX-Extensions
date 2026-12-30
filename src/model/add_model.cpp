@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "mikudancestudio/load_guard.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -34,7 +35,7 @@ namespace {
 
 } // namespace
 
-void LoadModelFile(MMDApp* app, const wchar_t* path) { // 0x460430
+void LoadModelFile(MMDApp* app, const wchar_t* path, bool showComment) { // 0x460430
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     int slot = 0;
     while (app->ModelSlot(slot) != nullptr) {
@@ -62,8 +63,9 @@ void LoadModelFile(MMDApp* app, const wchar_t* path) { // 0x460430
     std::memset(model, 0, mdl::kSize);
     ModelInitDefaults(model); // 0x4A8DC0
 
+    const LoadGuard guard(hwnd);
     if (ModelLoadPMD(model, hwnd, path, app->Renderer(), 1,
-                     1,                       // a6: box gate
+                     showComment ? 1 : 0,     // a6: box gate
                      app->EnglishUI(),        // a7: -> m+12740
                      app->Physics(),          // a8: -> m+60 scene
                      app->PathWorkspace())) { // 0x4BF3E0

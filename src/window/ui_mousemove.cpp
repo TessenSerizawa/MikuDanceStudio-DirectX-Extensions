@@ -58,6 +58,7 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +68,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio {
@@ -419,16 +421,18 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
                 yTop = app->SelectionBoxAnchorY() + 145;
                 yBottom = app->MouseY();
             }
-            int rowStart = (xStart - kGridX0) / kRowPitch; // 0x4460BC
-            if (xStart - kRowPitch * rowStart - kGridX0 <= 6)
+            const int gridX0 = kGridX0 + TimelineNameExtra(app);
+            int rowStart = (xStart - gridX0) / kRowPitch; // 0x4460BC
+            if (xStart - kRowPitch * rowStart - gridX0 <= 6)
                 rowStart -= 1;
             if (rowStart < 0)
                 rowStart = 0;
-            int rowEnd = (xEnd - kGridX0) / kRowPitch; // 0x4460F8
-            if (xEnd - kRowPitch * rowEnd - kGridX0 > 6)
+            int rowEnd = (xEnd - gridX0) / kRowPitch; // 0x4460F8
+            if (xEnd - kRowPitch * rowEnd - gridX0 > 6)
                 rowEnd += 1;
             if (rowEnd > app->SidebarWidth() - 22)
                 rowEnd = app->SidebarWidth() - 22;
+            rowEnd = std::min(rowEnd, kTimelineHitColumns);
             int colStart = (yTop - kColY0) / kColPitch; // 0x446135
             if (yTop - kColPitch * colStart - kColY0 <= 7)
                 colStart -= 1;

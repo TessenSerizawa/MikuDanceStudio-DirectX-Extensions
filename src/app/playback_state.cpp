@@ -278,7 +278,7 @@ void SavePlaybackUndoSnapshot(MMDApp* app, mdl::ModelRecord* model) {
     state.undoDirty = 1;
     state.redoDirty = 0;
     std::uint32_t& undoIndex = state.UndoCursor();
-    undoIndex = (undoIndex + 1) % mdl::kUndoHistoryDepth;
+    undoIndex = (undoIndex + 1) % mdl::UndoHistoryDepth();
     state.LatestUndoCursor() = undoIndex;
     auto& undo = state.undoRings[0].slots[undoIndex];
     undo.operation = mdl::UndoOperation::BonePoseWithFrame;
@@ -303,6 +303,17 @@ void SavePlaybackUndoSnapshot(MMDApp* app, mdl::ModelRecord* model) {
 }
 
 } // namespace
+
+// Extension: the same start of the tracks as UpdateBoneFrames, in the middle of a playback.
+void RestartPlaybackTracks(MMDApp* app, float seconds) {
+    for (int i = 0; i < kModelSlotCount; ++i)
+        if (mdl::ModelRecord* const model = app->ModelSlot(i))
+            InitModelTrackCursors(model, seconds, app->PlaybackPhysicsMode());
+    const float frame = static_cast<float>(static_cast<double>(seconds) * kFrameRate);
+    if (app->CameraMode() != 0 || app->state.followCameraEnabled != 0)
+        InitGlobalTracks(app, frame);
+    InitAccessoryTracks(app, frame);
+}
 
 void UpdateBoneFrames(MMDApp* app) {
     const float cursor = app->PlaybackCursorSeconds();

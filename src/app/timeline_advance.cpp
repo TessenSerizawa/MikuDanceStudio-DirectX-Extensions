@@ -67,6 +67,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/scenes.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -282,6 +283,7 @@ void ReloadModels(MMDApp* app) {
 // VA 0x004175A0 - see file header.
 void PlaybackPoseAdvance(MMDApp* app, int advance) {
     auto& s = *app;
+    scenes::PlaybackTick(app, s.PlaybackCursorSeconds()); // extension
 
     // ---- 1. per-model keyframe application (0x4175A8) --------------------
     mdl::ModelRecord** models = s.ModelSlots();

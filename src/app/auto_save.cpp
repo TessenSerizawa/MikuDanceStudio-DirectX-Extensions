@@ -12,6 +12,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/scenes.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -101,7 +102,7 @@ std::vector<std::wstring> FilesOf(const std::wstring& pattern) {
 }
 
 void DeleteSession(const std::wstring& key) {
-    for (const wchar_t* pattern : {L"_*.pmm", L"_*.emm", L"_*.tmp", L".ini"})
+    for (const wchar_t* pattern : {L"_*.pmm", L"_*.emm", L"_*.scenes", L"_*.tmp", L".ini"})
         for (const auto& name : FilesOf(key + pattern))
             DeleteFileW((Folder() + name).c_str());
 }
@@ -122,8 +123,10 @@ void Save(MMDApp* app) {
     const std::wstring stem = s.folder + s.key + L"_" + std::to_wstring(s.next);
     const std::wstring temporary = stem + L".tmp", file = stem + L".pmm";
     // Complete in a temporary file first: a crash while writing keeps the older copies.
+    const scenes::SaveScope scope(app);
     if (!WriteSceneCopy(app, temporary.c_str()) ||
-        !MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        !MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) ||
+        !scope.WriteBeside(file.c_str())) {
         DeleteFileW(temporary.c_str());
         return;
     }

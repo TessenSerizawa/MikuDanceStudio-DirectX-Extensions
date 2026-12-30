@@ -110,7 +110,7 @@ struct Fixture {
         model->morphTimelineRows = morphRows.data();
         model->displayFrames = faces.data();
         model->selectedBone = 2;
-        model->UndoCursor() = model->LatestUndoCursor() = mdl::kUndoHistoryDepth - 1;
+        model->UndoCursor() = model->LatestUndoCursor() = mdl::UndoHistoryDepth() - 1;
         for (int i = 0; i < 3; ++i) {
             bones[i].parent = -1;
             bones[i].rotQuat[3] = bones[i].ikBackup[6] = keys[i].rotation[3] = 1;
@@ -528,7 +528,8 @@ void TestMorphRows() {
         f.model->boneListRowRecord[0] = -2 - lane;
         f.Click(30, 170);
         Check(f.faces[lane].selected == 1 && f.model->selectedMorphs[lane] == lane + 1 &&
-                  f.selected[0] == 0 && f.edited[0] == 2 && f.model->UndoCursor() == 29 &&
+                  f.selected[0] == 0 && f.edited[0] == 2 &&
+                  f.model->UndoCursor() + 1 == static_cast<unsigned>(mdl::UndoHistoryDepth()) &&
                   SendDlgItemMessageA(f.window, combos[lane], CB_GETCURSEL, 0, 0) == 1 &&
                   weightShown(),
               "ordinary morph row selects its panel and synchronizes JP/EN combo, slider and edit");
@@ -1620,7 +1621,7 @@ void TestAuxiliaryReset() {
     Fixture f;
     f.model->selectedBone = -1;
     mds::DispatchSeparateWindowCommand(f.app.get(), mds::panel::kResetRotationXButton);
-    Check(f.model->UndoCursor() == mdl::kUndoHistoryDepth - 1 &&
+    Check(f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1 &&
               TextIs(f.window, mds::panel::kReadoutRotXEdit, "-----"),
           "reset with no selected bone only refreshes readouts");
 }
@@ -1648,7 +1649,7 @@ void TestTimelineDoubleClick() {
     last->boneKeys = &lastKey;
     last->displayKeys = &lastDisplay;
     last->bonePhysicsState = &lastEdited;
-    last->UndoCursor() = last->LatestUndoCursor() = mdl::kUndoHistoryDepth - 1;
+    last->UndoCursor() = last->LatestUndoCursor() = mdl::UndoHistoryDepth() - 1;
     f.app->ModelSlot(mds::kModelSlotCount - 1) = last.get();
     const auto oldSelected = f.selected;
     mds::HandleLButtonDblClk(f.app.get());

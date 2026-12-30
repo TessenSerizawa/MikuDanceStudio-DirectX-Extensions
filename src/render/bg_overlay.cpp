@@ -165,6 +165,12 @@ void AviBgOverlayRefresh(MMDApp* app) {
     if (device == nullptr)
         return;
 
+    static struct { // what the texture shows
+        const void *reader, *surface, *texture;
+        LONG sample;
+    } drawn{};
+    if (s.AviBackgroundTexture() == nullptr || s.AviBackgroundSurface() == nullptr)
+        drawn = {};
     if (s.AviBackgroundTexture() == nullptr) { // 0x4168F5
         IDirect3DTexture9* tex = nullptr;
         const HRESULT hr = device->CreateTexture( // 0x41690F
@@ -240,6 +246,15 @@ void AviBgOverlayRefresh(MMDApp* app) {
     if (last < sample)
         sample = last;
 
+    // Extension: the picture that is in the texture already needs no work.
+    if (getFrame != nullptr && drawn.reader == getFrame && drawn.sample == sample &&
+        drawn.surface == s.AviBackgroundSurface() && drawn.texture == s.AviBackgroundTexture()) {
+        RefreshOverlayVertexBuffer(
+            app, s.AviOverlayVertices(),
+            {s.AviOffsetX(), s.AviOffsetY(), s.AviScale(), s.AviFrameWidth(), s.AviFrameHeight()});
+        return;
+    }
+    drawn = {};
     void* bits = getFrame != nullptr ? AVIStreamGetFrame(getFrame, sample) : nullptr; // 0x416B4F
     if (bits == nullptr) {
         ReleaseAviBackgroundHandles(app);
@@ -279,6 +294,7 @@ void AviBgOverlayRefresh(MMDApp* app) {
                             D3DTEXF_NONE); // 0x416CB7
     }
     texSurface->Release();
+    drawn = {getFrame, surface, texture, sample};
     // (the original clears its stack slot after the release - 0x416CC7)
 
     RefreshOverlayVertexBuffer(

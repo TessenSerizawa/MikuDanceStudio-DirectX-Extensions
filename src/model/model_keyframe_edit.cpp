@@ -23,6 +23,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/undo_morphs.hpp"
 #include "../window/morph_slider.hpp"
 
 namespace mikudancestudio {
@@ -88,7 +89,7 @@ void AdvanceUndo(mdl::ModelRecord* model) {
     record.UndoCursor() += 1;
     record.undoDirty = 1;
     record.redoDirty = 0;
-    if (record.UndoCursor() >= mdl::kUndoHistoryDepth)
+    if (record.UndoCursor() >= mdl::UndoHistoryDepth())
         record.UndoCursor() = 0;
     record.LatestUndoCursor() = record.UndoCursor();
 }
@@ -440,6 +441,21 @@ void BeginRangeScaleBoneUndo(mdl::ModelRecord* model, int frame, int transformed
     std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
 }
 
+void BeginBoneKeyUndo(mdl::ModelRecord* model, int frame, int keyCount) {
+    const HWND hwnd = static_cast<HWND>(model->hwnd);
+    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
+    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+    AdvanceUndo(model);
+    auto& undo = CurrentUndo(model);
+    undo.operation = mdl::UndoOperation::BoneKeys;
+    undo.recordCount = 0;
+    undo.frame = static_cast<std::uint32_t>(frame);
+    SnapshotPose(model, undo);
+    ReplaceBuffer(undo.keySnapshots,
+                  static_cast<std::size_t>(keyCount) * mdl::kUndoKeysPerInsertion);
+    std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+}
+
 // VA 0x004A09E0: delete every marked model-mode key.  The three key arrays
 // retain their fixed-capacity slots; non-root records are unlinked and reset,
 // while root records keep their track-head role with default values.
@@ -603,7 +619,14 @@ void UndoModelEdit(mdl::ModelRecord* model, std::int32_t& frame) { // VA 0x004A1
         }
     }
 
-    cursor = cursor == 0 ? mdl::kUndoHistoryDepth - 1 : cursor - 1;
+    if (type == mdl::UndoOperation::MorphKeys) {
+        redo.operation = mdl::UndoOperation::MorphKeys;
+        frame = static_cast<int>(undo.frame);
+        SetFrameEdit(model, frame);
+    }
+    mdl::SwapUndoMorphs(model, cursor, true, static_cast<std::uint32_t>(frame));
+
+    cursor = cursor == 0 ? mdl::UndoHistoryDepth() - 1 : cursor - 1;
     model->UndoCursor() = cursor;
     if (UndoAt(model, cursor).operation == mdl::UndoOperation::ChainedBoneKeys)
         UndoModelEdit(model, frame);
@@ -615,7 +638,7 @@ void RedoModelEdit(mdl::ModelRecord* model, std::int32_t& frame) { // VA 0x004A2
     if (model == nullptr)
         return;
     int cursor = static_cast<int>(model->UndoCursor()) + 1;
-    if (cursor >= mdl::kUndoHistoryDepth)
+    if (cursor >= mdl::UndoHistoryDepth())
         cursor = 0;
     model->UndoCursor() = cursor;
     auto& redo = RedoAt(model, cursor);
@@ -641,6 +664,11 @@ void RedoModelEdit(mdl::ModelRecord* model, std::int32_t& frame) { // VA 0x004A2
         frame = static_cast<int>(UndoAt(model, cursor).frame);
         SetFrameEdit(model, frame);
     }
+    if (type == mdl::UndoOperation::MorphKeys) {
+        frame = static_cast<int>(UndoAt(model, cursor).frame);
+        SetFrameEdit(model, frame);
+    }
+    mdl::SwapUndoMorphs(model, cursor, false, static_cast<std::uint32_t>(frame));
     if (UndoAt(model, cursor).operation == mdl::UndoOperation::ChainedBoneKeys)
         RedoModelEdit(model, frame);
 }

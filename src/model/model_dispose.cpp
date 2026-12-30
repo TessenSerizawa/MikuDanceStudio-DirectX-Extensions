@@ -33,6 +33,7 @@
 #include "btBulletDynamicsCommon.h"
 
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/undo_morphs.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -110,7 +111,7 @@ void ModelDispose(mdl::ModelRecord* m) {
 
     // Visit the same slot in undo and redo before advancing (x64 RVA 0xA8EA0,
     // x86 0x48F96B): key snapshots precede the pose in each record.
-    for (int slot = 0; slot < mdl::kUndoHistoryDepth; ++slot) {
+    for (int slot = 0; slot < mdl::kUndoHistoryCapacity; ++slot) {
         for (auto& ring : model.undoRings) {
             auto& undo = ring.slots[slot];
             DeleteOwnedStorage(undo.keySnapshots);
@@ -118,6 +119,7 @@ void ModelDispose(mdl::ModelRecord* m) {
         }
     }
 
+    mdl::ForgetUndoMorphs(m);
     DeleteOwnedStorage(model.morphTimelineRows);
     DeleteOwnedStorage(model.boneTimelineRows);
 

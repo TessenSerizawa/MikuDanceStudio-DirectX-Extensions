@@ -26,6 +26,12 @@
 #include <cstdint>
 #include <process.h> // _beginthread
 
+#include <memory>
+#include <string>
+
+#include "../media/wave_stretch.hpp"
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/playback_speed.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/wave_audio_context.hpp"
@@ -54,8 +60,40 @@ namespace {
 //   3. exit epilogue: Stop(); Release(); ctx+0x14 = 0; audio->WriteStopFlag(2);
 //      _endthread().  (The fail-count break calls Stop a second time via
 //      the shared epilogue - harmless, kept as the original lays it out.)
+// Extension: the speed of the playback that is about to start.
+double g_feedSpeed = 1.0;
+
+bool KeepPitch() {
+    char path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    const std::string text(path, length < MAX_PATH ? length : 0);
+    return GetPrivateProfileIntA(
+               "Edit", "PlaybackSpeedKeepPitch", 1,
+               (text.substr(0, text.find_last_of('\\') + 1) + "Data\\Renderer.ini").c_str()) != 0;
+}
+
 void __cdecl WaveFeedThread(void* ctx) {
     auto* audio = static_cast<WaveAudioContext*>(ctx);
+    std::unique_ptr<WaveStretch> stretch;
+    if (g_feedSpeed != 1.0 && audio->format.wBitsPerSample == 16 && audio->format.nChannels > 0 &&
+        audio->format.nSamplesPerSec >= 1000)
+        stretch = std::make_unique<WaveStretch>(
+            audio->format.nChannels, static_cast<int>(audio->format.nSamplesPerSec), g_feedSpeed,
+            KeepPitch(), [audio](int frames, std::int16_t* out) {
+                const int frame = audio->format.nBlockAlign;
+                const int before = audio->readCursor;
+                WaveStreamRead(audio, out, frames * frame);
+                return (audio->readCursor - before) / frame;
+            });
+    const auto feed = [&](void* first, int firstBytes, void* second, int secondBytes) {
+        if (stretch == nullptr)
+            return WaveStreamFeed(audio, first, firstBytes, second, secondBytes);
+        const int frame = audio->format.nBlockAlign;
+        bool more = stretch->Fill(static_cast<std::int16_t*>(first), firstBytes / frame);
+        if (second != nullptr)
+            more = stretch->Fill(static_cast<std::int16_t*>(second), secondBytes / frame) && more;
+        return more;
+    };
     IDirectSoundBuffer* buffer = audio->streamingBuffer;
     const DWORD avgBytes = audio->format.nAvgBytesPerSec;
     const std::int32_t bufBytes = audio->bufferBytes;
@@ -83,8 +121,7 @@ void __cdecl WaveFeedThread(void* ctx) {
     if (lock(0, &p1, &l1, &p2, &l2) >= 0) { // 0x4C2D0D
         // x64 0x7FF7CB4FADFA..0x7FF7CB4FAE1A: failure of either read increments failureCount only
         // once per iteration (counted by the caller, not by feed).
-        if (!WaveStreamFeed(audio, p1, static_cast<int>(l1), p2,
-                            static_cast<int>(l2))) // 0x4C2D69
+        if (!feed(p1, static_cast<int>(l1), p2, static_cast<int>(l2))) // 0x4C2D69
             ++audio->failureCount;                 // 0x7FF7CB4FAE1A
         buffer->Unlock(p1, l1, p2, l2);            // 0x4C2D8B
         buffer->Play(0, 0, DSBPLAY_LOOPING);       // 0x4C2D9C
@@ -99,8 +136,7 @@ void __cdecl WaveFeedThread(void* ctx) {
                     buffer->Unlock(p1, 0, p2, 0); // 0x4C2F24
                     break;
                 }
-                if (!WaveStreamFeed(audio, p1, static_cast<int>(l1), p2,
-                                    static_cast<int>(l2))) // 0x4C2E3C
+                if (!feed(p1, static_cast<int>(l1), p2, static_cast<int>(l2))) // 0x4C2E3C
                     ++audio->failureCount;                 // 0x7FF7CB4FAF35
                 buffer->Unlock(p1, l1, p2, l2);            // 0x4C2E5E
                 if (audio->failureCount > 2) {             // 0x4C2E67
@@ -211,8 +247,10 @@ void PhysicsSceneInit(PhysicsScene* scene) {
 // declares the return void and no caller checks it - kept void.
 // ---------------------------------------------------------------------------
 void WaveSeekAndFeed(WaveAudioContext* audio, double seconds) {
-    if (audio->streamingBuffer == nullptr)                       // 0x4C34A4
-        return;                                                  // 0x4C34AA
+    if (audio->streamingBuffer == nullptr) // 0x4C34A4
+        return;                            // 0x4C34AA
+    // Extension: at the playback speed, but not while moving through the timeline.
+    g_feedSpeed = g_Block != nullptr && g_Block->PlaybackActive() != 0 ? PlaybackSpeed() : 1.0;
     const std::int32_t avgBytes = audio->format.nAvgBytesPerSec; // 0x4C34B1
     const std::int32_t blkAlign = audio->format.nBlockAlign;     // 0x4C34B7
     audio->WriteStopFlag(0);                                     // 0x4C34BF

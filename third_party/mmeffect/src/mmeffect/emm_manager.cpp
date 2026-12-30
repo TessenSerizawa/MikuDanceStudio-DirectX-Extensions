@@ -43,6 +43,7 @@ const char kErrFailedMapping[] =
     "Failed to load effect mapping for the following objects:\n";  // [0x1800B4D30]
 const char kErrMissingFx[] =
     "The following effect files do not exist:\n";                  // [0x1800B4DA0]
+bool g_loadingProject = false;                                     // MmeAutoLoadEmmForPmm
 const char kNone[] = "none";                                       // [0x1800B3AB8]
 
 std::string TrimCopy(const std::string& s)
@@ -1350,6 +1351,23 @@ bool MmeEmmLoad(const char* path)
             }
         }
     }
+    // MikuDanceStudio extension: a model that was replaced by another file while
+    // the project loaded keeps the effects of the one it stands for.  Only where
+    // the leftovers pair up one to one is it clear which one that is.
+    for (const bool model : {true, false}) {
+        if (!g_loadingProject)
+            break; // a mapping loaded by hand may belong to another scene
+        std::vector<size_t> objects, rows;
+        for (size_t i = 0; i < live.size(); ++i)
+            if (matches[i] < 0 && live[i].model != nullptr && live[i].isModel == model)
+                objects.push_back(i);
+        for (size_t r = 0; r < records.size(); ++r)
+            if (!claimed[r] && records[r].isModel == model)
+                rows.push_back(r);
+        if (objects.size() == rows.size())
+            for (size_t i = 0; i < objects.size(); ++i)
+                matches[objects[i]] = static_cast<int>(rows[i]);
+    }
     for (size_t i = 0; i < live.size(); ++i) {
         if (matches[i] >= 0) {
             const EmmObjectRecord& record = records[matches[i]];
@@ -2024,7 +2042,9 @@ void MmeAutoLoadEmmForPmm(const char* pmmAnsi)
         return;
     }
     MmeLogWrite(("AutoLoading: " + emmPath + "\n\n").c_str(), 0);
+    g_loadingProject = true;
     MmeEmmLoad(emmPath.c_str());
+    g_loadingProject = false;
 }
 
 bool MmeBuildEmmPathForPmm(const char* pmmAnsi, std::string* out)
