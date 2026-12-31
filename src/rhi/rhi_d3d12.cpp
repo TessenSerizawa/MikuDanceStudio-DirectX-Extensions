@@ -393,6 +393,7 @@ private:
     Topology appliedTopology_ = static_cast<Topology>(0);
     float blendFactor_[4] = {0, 0, 0, 0};
     std::uint32_t stencilRef_ = 0;
+    bool appliedScissorFlag_ = false;
     bool dynamicStateDirty_ = true;
     struct Stream {
         D3D12Buffer* buffer = nullptr;
@@ -539,6 +540,7 @@ public:
     void Flush() override;
     void WaitIdle() override;
     bool ReadTexture(Texture* texture, std::vector<std::uint8_t>* out) override;
+    bool ReadBuffer(Buffer* buffer, std::vector<std::uint8_t>* out) override;
 
     bool Initialize(const DeviceOptions& options, std::string* error);
     bool InitFrameResources();
@@ -1843,6 +1845,31 @@ std::unique_ptr<SwapChain> D3D12Device::CreateSwapChain(HWND hwnd, std::uint32_t
     return result;
 }
 
+bool D3D12Device::ReadBuffer(Buffer* buffer, std::vector<std::uint8_t>* out) {
+    auto* b = static_cast<D3D12Buffer*>(buffer);
+    if (b == nullptr || b->resource == nullptr)
+        return false;
+    ComPtr<ID3D12Resource> readback;
+    const auto heap = HeapProps(D3D12_HEAP_TYPE_READBACK);
+    const auto bd = BufferResourceDesc(b->desc.size);
+    if (FAILED(device->CreateCommittedResource(
+            &heap, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+            __uuidof(ID3D12Resource), reinterpret_cast<void**>(readback.GetAddressOf()))))
+        return false;
+    Transition(b->resource.Get(), b->state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, b->resource.Get(), 0, b->desc.size);
+    WaitIdle();
+    void* mapped = nullptr;
+    D3D12_RANGE range{0, static_cast<SIZE_T>(b->desc.size)};
+    if (FAILED(readback->Map(0, &range, &mapped)))
+        return false;
+    out->resize(b->desc.size);
+    std::memcpy(out->data(), mapped, out->size());
+    D3D12_RANGE none{0, 0};
+    readback->Unmap(0, &none);
+    return true;
+}
+
 bool D3D12Device::ReadTexture(Texture* texture, std::vector<std::uint8_t>* out) {
     auto* t = static_cast<D3D12Texture*>(texture);
     if (t == nullptr || t->resource == nullptr || IsDepthFormat(t->desc.format) ||
@@ -2177,7 +2204,10 @@ void D3D12Context::SetPipeline(Pipeline* pipeline) {
         targetsDirty_ = viewportDirty_ = true;
     override_ = DrawOverride{};
     pipeline_ = static_cast<D3D12Pipeline*>(pipeline);
-    viewportDirty_ = true; // scissor depends on the pipeline's scissor flag
+    if (pipeline_ != nullptr && pipeline_->desc.raster.scissor != appliedScissorFlag_) {
+        appliedScissorFlag_ = pipeline_->desc.raster.scissor;
+        viewportDirty_ = true; // the scissor rectangle depends on it
+    }
     // Empty slots are filled by dimension: rebuild tables when that changes.
     if (pipeline_ != nullptr)
         for (int stage = 0; stage < kShaderStageCount; ++stage)
@@ -2188,11 +2218,15 @@ void D3D12Context::SetPipeline(Pipeline* pipeline) {
 }
 
 void D3D12Context::SetBlendFactor(const float rgba[4]) {
+    if (std::memcmp(blendFactor_, rgba, sizeof(blendFactor_)) == 0)
+        return;
     std::memcpy(blendFactor_, rgba, sizeof(blendFactor_));
     dynamicStateDirty_ = true;
 }
 
 void D3D12Context::SetStencilRef(std::uint32_t ref) {
+    if (stencilRef_ == ref)
+        return;
     stencilRef_ = ref;
     dynamicStateDirty_ = true;
 }
@@ -2201,11 +2235,17 @@ void D3D12Context::SetVertexBuffer(std::uint32_t stream, Buffer* buffer, std::ui
                                    std::uint32_t offset) {
     if (stream >= kMaxVertexStreams)
         return;
-    streams_[stream] = {static_cast<D3D12Buffer*>(buffer), stride, offset};
+    auto& s = streams_[stream];
+    if (s.buffer == static_cast<D3D12Buffer*>(buffer) && s.stride == stride && s.offset == offset)
+        return;
+    s = {static_cast<D3D12Buffer*>(buffer), stride, offset};
     streamsDirty_ = true;
 }
 
 void D3D12Context::SetIndexBuffer(Buffer* buffer, Format format, std::uint32_t offset) {
+    if (indexBuffer_ == static_cast<D3D12Buffer*>(buffer) && indexFormat_ == format &&
+        indexOffset_ == offset)
+        return;
     indexBuffer_ = static_cast<D3D12Buffer*>(buffer);
     indexFormat_ = format;
     indexOffset_ = offset;

@@ -81,9 +81,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 #include <string>
 
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/media_decode.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -495,6 +497,7 @@ bool WaveStartPlayback(WaveAudioContext* audio) {
 // chosen path at app+0xD0.
 // ---------------------------------------------------------------------------
 void LoadWaveFile(MMDApp* app) {
+    const load_times::Timer timer(load_times::kMedia);
     auto& s = *app;
     HWND hwnd = static_cast<HWND>(s.Hwnd());
 

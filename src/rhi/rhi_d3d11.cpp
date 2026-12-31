@@ -16,6 +16,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <cstring>
 #include <iterator>
@@ -116,6 +117,11 @@ public:
 
 class D3D11Pipeline final : public Pipeline {
 public:
+    // Told apart by number: an address can come back.
+    const std::uint64_t serial = [] {
+        static std::atomic<std::uint64_t> last{0};
+        return ++last;
+    }();
     PipelineDesc desc;
     ComPtr<ID3D11InputLayout> inputLayout;
     ComPtr<ID3D11BlendState> blend;
@@ -243,6 +249,21 @@ private:
     ComPtr<ID3D11DepthStencilState> boundDepth_;
     float blendFactor_[4] = {0, 0, 0, 0};
     std::uint32_t stencilRef_ = 0;
+    // What the input assembler has.  It holds a reference, so an address cannot
+    // come back as another buffer; writing a buffer unbinds it (ForgetInputs).
+    struct InputStream {
+        ID3D11Buffer* buffer = nullptr;
+        UINT stride = 0, offset = 0;
+        bool known = false;
+    };
+    InputStream inputs_[kMaxVertexStreams];
+    InputStream indexInput_; // stride: the format
+    void ForgetInputs() {
+        for (auto& input : inputs_)
+            input.known = false;
+        indexInput_.known = false;
+    }
+    std::uint64_t appliedPipeline_ = 0; // serial
     ConstantShadow constants_[kShaderStageCount];
     ComPtr<ID3D11Buffer> constantBuffers_[kShaderStageCount];
     ComPtr<ID3D11Buffer> computeConstants_;
@@ -308,6 +329,7 @@ public:
     void Flush() override { context->Flush(); }
     void WaitIdle() override;
     bool ReadTexture(Texture* texture, std::vector<std::uint8_t>* out) override;
+    bool ReadBuffer(Buffer* buffer, std::vector<std::uint8_t>* out) override;
 
     ID3D11SamplerState* Sampler(const SamplerDesc& desc);
     bool CreateViews(D3D11Texture& texture);
@@ -769,6 +791,30 @@ void D3D11Device::WaitIdle() {
         SwitchToThread();
 }
 
+bool D3D11Device::ReadBuffer(Buffer* buffer, std::vector<std::uint8_t>* out) {
+    auto* b = static_cast<D3D11Buffer*>(buffer);
+    if (b == nullptr || b->buffer == nullptr)
+        return false;
+    D3D11_BUFFER_DESC bd{};
+    b->buffer->GetDesc(&bd);
+    bd.Usage = D3D11_USAGE_STAGING;
+    bd.BindFlags = 0;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    bd.MiscFlags = 0;
+    bd.StructureByteStride = 0;
+    ComPtr<ID3D11Buffer> staging;
+    if (FAILED(device->CreateBuffer(&bd, nullptr, &staging)))
+        return false;
+    context->CopyResource(staging.Get(), b->buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return false;
+    out->resize((std::min)(b->desc.size, static_cast<std::size_t>(bd.ByteWidth)));
+    std::memcpy(out->data(), mapped.pData, out->size());
+    context->Unmap(staging.Get(), 0);
+    return true;
+}
+
 bool D3D11Device::ReadTexture(Texture* texture, std::vector<std::uint8_t>* out) {
     auto* t = static_cast<D3D11Texture*>(texture);
     if (t == nullptr || t->texture == nullptr || IsDepthFormat(t->desc.format))
@@ -903,6 +949,7 @@ bool D3D11Context::Dispatch(const ComputeDispatch& d) {
     // runtime would null those bindings silently, so drop them explicitly
     // (the caller re-applies its targets).
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    ForgetInputs();
     ID3D11UnorderedAccessView* uavs[kMaxComputeUavs] = {};
     {
         ID3D11Buffer* empty = nullptr; // buffers written by stream output earlier
@@ -1103,6 +1150,7 @@ bool D3D11Context::ResetCounter(Buffer* buffer) {
     ID3D11UnorderedAccessView* view = b->uav.Get();
     ID3D11UnorderedAccessView* none = nullptr;
     const UINT zero = 0;
+    ForgetInputs();
     device_.context->CSSetUnorderedAccessViews(0, 1, &view, &zero);
     device_.context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
     return true;
@@ -1254,6 +1302,7 @@ void D3D11Context::EndDraw() {
 void D3D11Context::BindGraphicsUavs(bool bind) {
     if (uavEnd_ <= uavStart_)
         return;
+    ForgetInputs();
     ID3D11UnorderedAccessView* views[kMaxComputeUavs] = {};
     UINT counts[kMaxComputeUavs];
     for (std::uint32_t i = uavStart_; i < uavEnd_; ++i) {
@@ -1277,8 +1326,9 @@ void D3D11Context::SetPipeline(Pipeline* pipeline) {
     override_ = DrawOverride{};
     pipeline_ = static_cast<D3D11Pipeline*>(pipeline);
     auto* ctx = device_.context.Get();
-    if (pipeline_ == nullptr)
+    if (pipeline_ == nullptr || pipeline_->serial == appliedPipeline_)
         return;
+    appliedPipeline_ = pipeline_->serial;
     const auto& d = pipeline_->desc;
     ctx->IASetInputLayout(pipeline_->inputLayout.Get());
     ctx->IASetPrimitiveTopology(
@@ -1308,12 +1358,16 @@ void D3D11Context::SetPipeline(Pipeline* pipeline) {
 }
 
 void D3D11Context::SetBlendFactor(const float rgba[4]) {
+    if (std::memcmp(blendFactor_, rgba, sizeof(blendFactor_)) == 0)
+        return;
     std::memcpy(blendFactor_, rgba, sizeof(blendFactor_));
     if (boundBlend_ != nullptr)
         device_.context->OMSetBlendState(boundBlend_.Get(), blendFactor_, 0xFFFFFFFFu);
 }
 
 void D3D11Context::SetStencilRef(std::uint32_t ref) {
+    if (stencilRef_ == ref)
+        return;
     stencilRef_ = ref;
     if (boundDepth_ != nullptr)
         device_.context->OMSetDepthStencilState(boundDepth_.Get(), stencilRef_);
@@ -1322,11 +1376,21 @@ void D3D11Context::SetStencilRef(std::uint32_t ref) {
 void D3D11Context::SetVertexBuffer(std::uint32_t stream, Buffer* buffer, std::uint32_t stride,
                                    std::uint32_t offset) {
     ID3D11Buffer* b = buffer ? static_cast<D3D11Buffer*>(buffer)->buffer.Get() : nullptr;
+    if (stream < kMaxVertexStreams) {
+        InputStream& bound = inputs_[stream];
+        if (bound.known && bound.buffer == b && bound.stride == stride && bound.offset == offset)
+            return;
+        bound = {b, stride, offset, true};
+    }
     device_.context->IASetVertexBuffers(stream, 1, &b, &stride, &offset);
 }
 
 void D3D11Context::SetIndexBuffer(Buffer* buffer, Format format, std::uint32_t offset) {
     ID3D11Buffer* b = buffer ? static_cast<D3D11Buffer*>(buffer)->buffer.Get() : nullptr;
+    if (indexInput_.known && indexInput_.buffer == b &&
+        indexInput_.stride == static_cast<UINT>(format) && indexInput_.offset == offset)
+        return;
+    indexInput_ = {b, static_cast<UINT>(format), offset, true};
     device_.context->IASetIndexBuffer(b, ToDxgi(format), offset);
 }
 
@@ -1395,6 +1459,7 @@ void D3D11Context::SetStreamOutputs(Buffer* const* buffers, std::uint32_t count,
         targets[i] = b != nullptr ? b->buffer.Get() : nullptr;
         offsets[i] = append ? static_cast<UINT>(-1) : 0u;
     }
+    ForgetInputs();
     device_.context->SOSetTargets(kMaxStreamOutputs, targets, offsets);
 }
 

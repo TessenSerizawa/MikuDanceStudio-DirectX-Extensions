@@ -25,6 +25,7 @@ struct SkinState {
     Output main, edge, smooth; // smooth: float3 per vertex, unit length
     bool active = false;       // draws read the outputs instead of the buffers
     bool stale = false;        // the buffers' CPU copies are older than the outputs
+    bool checked = false;      // the first result was compared with the CPU's
     int cpuTurns = 0;          // frames to leave to the CPU, as something reads its copies
     std::function<bool(void* main, void* edge)> cpu; // fills the CPU copies
     void* copies[2] = {};      // their memory, main and edge; null once released
@@ -39,6 +40,10 @@ class Skinner {
 public:
     bool Run(rhi::Device& device, rhi::Context& context, SkinState& state, const SkinningInput& input,
              std::uint32_t mainStride, std::uint32_t edgeColor, std::uint64_t* uploaded);
+
+    // Whether the outputs agree with input.cpu.  Waits for the GPU.
+    static bool Agrees(rhi::Device& device, const SkinState& state, const SkinningInput& input,
+                       std::uint32_t mainStride);
 
 private:
     std::unique_ptr<rhi::Shader> shader_;

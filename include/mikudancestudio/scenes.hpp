@@ -47,6 +47,12 @@ std::wstring ExportWithModel(MMDApp* app, int slot, const wchar_t* model, const 
 // "シーン2", "シーン3", ... at 0.5 or more; its keys belong to all scenes).
 void PlaybackTick(MMDApp* app, float seconds);
 void PlaybackEnded(MMDApp* app);
+inline bool g_followSwitchModel = true;
+
+// The background video starts this many frames later (earlier when negative).  Kept
+// in the file of the scenes as well: a .pmm has no place for it.
+inline int g_videoOffset = 0;
+constexpr int kMaxVideoOffset = 100000;
 
 } // namespace scenes
 } // namespace mikudancestudio

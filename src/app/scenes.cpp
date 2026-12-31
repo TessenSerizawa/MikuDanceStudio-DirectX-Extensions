@@ -478,6 +478,8 @@ std::wstring DefaultName(std::size_t number) {
 using Magic = std::array<char, 8>;
 constexpr Magic kMagic = {'M', 'D', 'S', 'S', 'C', 'N', '1', 0};
 
+constexpr std::int32_t kVideoOffsetTag = 0x4F444956; // "VIDO", after the scenes
+
 class Writer {
 public:
     std::vector<char> bytes;
@@ -506,6 +508,7 @@ public:
 class Reader {
 public:
     explicit Reader(std::vector<char> bytes) : bytes_(std::move(bytes)) {}
+    std::size_t Left() const { return bytes_.size() - at_; }
     bool good = true;
     template <class T> void Value(T& value) {
         static_assert(std::is_trivially_copyable_v<T>);
@@ -691,12 +694,14 @@ bool WriteScenes(const std::wstring& path, const std::map<int, Names>& names) {
         }
         out.Text(bytes);
     };
-    out.Count(all.scenes.size());
-    text(all.scenes[0].name);
+    out.Count(static_cast<std::size_t>(Count()));
+    text(Name(0));
     for (std::size_t i = 1; i < all.scenes.size(); ++i) {
         text(all.scenes[i].name);
         WriteKeys(out, all.scenes[i].keys);
     }
+    out.Value(kVideoOffsetTag);
+    out.Value(g_videoOffset);
     // Complete in a temporary file first.
     const std::wstring temporary = path + L".tmp";
     std::FILE* const file = _wfopen(temporary.c_str(), L"wb");
@@ -790,7 +795,10 @@ bool Remove(MMDApp* app, int scene) {
     return true;
 }
 
-void Forget() { All() = {}; }
+void Forget() {
+    All() = {};
+    g_videoOffset = 0;
+}
 
 SaveScope::SaveScope(MMDApp* app) : app_(app), shown_(Current()) {
     if (shown_ != 0)
@@ -802,7 +810,7 @@ SaveScope::~SaveScope() {
 }
 bool SaveScope::WriteBeside(const wchar_t* project) const {
     const std::wstring path = Beside(project);
-    if (All().scenes.empty()) {
+    if (All().scenes.empty() && g_videoOffset == 0) {
         // One written by this program for the project that was just replaced.
         if (std::FILE* const file = _wfopen(path.c_str(), L"rb")) {
             Magic magic{};
@@ -852,7 +860,7 @@ void ReadBeside(MMDApp* app, const wchar_t* project) {
     };
     State read;
     const std::size_t count = in.Count(4);
-    if (count < 2 || count > 99)
+    if (count < 1 || count > 99)
         return;
     read.scenes.resize(count);
     read.scenes[0].name = text();
@@ -860,6 +868,15 @@ void ReadBeside(MMDApp* app, const wchar_t* project) {
         read.scenes[i].name = text();
         read.scenes[i].keys = ReadKeys(in);
     }
+    if (in.good && in.Left() >= 8) {
+        std::int32_t tag = 0, offset = 0;
+        in.Value(tag);
+        in.Value(offset);
+        if (tag == kVideoOffsetTag && offset >= -kMaxVideoOffset && offset <= kMaxVideoOffset)
+            g_videoOffset = offset;
+    }
+    if (in.good && count == 1)
+        return;
     if (!in.good) {
         MessageBoxW(
             static_cast<HWND>(app->Hwnd()),
@@ -887,7 +904,16 @@ bool Export(MMDApp* app, const wchar_t* project) {
     if (!Idle(app) || !WriteSceneCopy(app, project))
         return false;
     // WriteSceneCopy writes the shown scene; there are no others in this project.
-    DeleteFileW(Beside(project).c_str());
+    if (g_videoOffset == 0) {
+        DeleteFileW(Beside(project).c_str());
+    } else {
+        State others = std::move(All()); // only the offset
+        All() = {};
+        const bool written = WriteScenes(Beside(project), {});
+        All() = std::move(others);
+        if (!written)
+            return false;
+    }
     mme::NotifyPmmCopied(project);
     return true;
 }
@@ -959,8 +985,9 @@ std::wstring ExportWithModel(MMDApp* app, int slot, const wchar_t* path, const w
         SeekModelFrame(*model, app->CurrentFrame(), 0);
         const bool written = WriteSceneCopy(app, project);
         // The other scenes keep their numbers and the names that belong to them.
-        const bool scenesWritten = All().scenes.empty() || WriteScenes(Beside(project), names);
-        if (All().scenes.empty())
+        const bool nothingBeside = All().scenes.empty() && g_videoOffset == 0;
+        const bool scenesWritten = nothingBeside || WriteScenes(Beside(project), names);
+        if (nothingBeside)
             DeleteFileW(Beside(project).c_str());
 
         app->ModelSlot(slot) = before;
@@ -1019,7 +1046,7 @@ std::wstring ExportWithModel(MMDApp* app, int slot, const wchar_t* path, const w
 
 void PlaybackTick(MMDApp* app, float seconds) {
     State& all = All();
-    if (all.scenes.empty())
+    if (all.scenes.empty() || !g_followSwitchModel)
         return;
     const int frame = static_cast<int>(seconds * 30.0f + 0.001f);
     int wanted = -1;

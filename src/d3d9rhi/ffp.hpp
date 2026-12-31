@@ -51,6 +51,20 @@ struct FfpVertexKey {
     std::uint8_t textureTransform[8] = {}; // D3DTSS_TEXTURETRANSFORMFLAGS (count | projected)
     int stageCount = 1; // stages whose coordinates are needed
 
+    bool operator==(const FfpVertexKey& o) const {
+        for (int i = 0; i < 8; ++i)
+            if (texCoordSize[i] != o.texCoordSize[i] || lightType[i] != o.lightType[i] ||
+                texCoordIndex[i] != o.texCoordIndex[i] ||
+                textureTransform[i] != o.textureTransform[i])
+                return false;
+        return positionT == o.positionT && hasNormal == o.hasNormal && hasColor0 == o.hasColor0 &&
+               hasColor1 == o.hasColor1 && lighting == o.lighting &&
+               normalizeNormals == o.normalizeNormals && localViewer == o.localViewer &&
+               specularEnable == o.specularEnable && colorVertex == o.colorVertex &&
+               diffuseSource == o.diffuseSource && ambientSource == o.ambientSource &&
+               specularSource == o.specularSource && emissiveSource == o.emissiveSource &&
+               stageCount == o.stageCount;
+    }
     std::string Serialize() const;
 };
 
@@ -62,12 +76,25 @@ struct FfpStage {
     std::uint8_t resultArg = 1; // D3DTA_CURRENT / D3DTA_TEMP
     bool textured = false;      // a texture is bound to this stage
     std::uint8_t projected = 0; // component count when D3DTTFF_PROJECTED, else 0
+
+    bool operator==(const FfpStage& o) const {
+        return colorOp == o.colorOp && colorArg0 == o.colorArg0 && colorArg1 == o.colorArg1 &&
+               colorArg2 == o.colorArg2 && alphaOp == o.alphaOp && alphaArg0 == o.alphaArg0 &&
+               alphaArg1 == o.alphaArg1 && alphaArg2 == o.alphaArg2 && resultArg == o.resultArg &&
+               textured == o.textured && projected == o.projected;
+    }
 };
 
 struct FfpPixelKey {
     FfpStage stages[8];
     bool specularEnable = false;
 
+    bool operator==(const FfpPixelKey& o) const {
+        for (int i = 0; i < 8; ++i)
+            if (!(stages[i] == o.stages[i]))
+                return false;
+        return specularEnable == o.specularEnable;
+    }
     std::string Serialize() const;
 };
 

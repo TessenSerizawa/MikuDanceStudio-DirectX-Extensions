@@ -125,6 +125,35 @@ void RunResourceFeatures(IDirect3D9* d3d, IDirect3DDevice9* device, const char* 
             readback->UnlockRect();
         }
     }
+    // A picture drawn by the CPU, scaled (MMD's background video).
+    IDirect3DSurface9* picture = nullptr;
+    device->CreateOffscreenPlainSurface(4, 2, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &picture, nullptr);
+    if (picture != nullptr && copy != nullptr && readback != nullptr) {
+        D3DLOCKED_RECT locked{};
+        if (SUCCEEDED(picture->LockRect(&locked, nullptr, 0))) {
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < 4; ++x)
+                    reinterpret_cast<DWORD*>(static_cast<char*>(locked.pBits) +
+                                             y * locked.Pitch)[x] =
+                        x < 2 ? 0xFFFF0000u : 0xFF0000FFu;
+            picture->UnlockRect();
+        }
+        Check(SUCCEEDED(device->StretchRect(picture, nullptr, copy, nullptr, D3DTEXF_LINEAR)) &&
+                  SUCCEEDED(device->GetRenderTargetData(copy, readback)),
+              name, "StretchRect from a CPU surface");
+        if (SUCCEEDED(readback->LockRect(&locked, nullptr, D3DLOCK_READONLY))) {
+            const auto at = [&](int x, int y) {
+                return reinterpret_cast<const DWORD*>(static_cast<const char*>(locked.pBits) +
+                                                      y * locked.Pitch)[x] &
+                       0xFFFFFFu;
+            };
+            Check(at(0, 0) == 0xFF0000u && at(2, 7) == 0xFF0000u && at(5, 0) == 0xFFu &&
+                      at(7, 7) == 0xFFu,
+                  name, "a CPU surface is scaled to the whole target");
+            readback->UnlockRect();
+        }
+        picture->Release();
+    }
     if (readback)
         readback->Release();
     if (copy)

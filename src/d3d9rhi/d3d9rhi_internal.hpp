@@ -788,6 +788,15 @@ struct DeviceState {
     float clipPlanes[6][4] = {};
 };
 
+// What a change of DeviceState makes the next draw send again.
+enum : std::uint32_t {
+    kChangedVertexConstants = 1,
+    kChangedPixelConstants = 2,
+    kChangedConstants = 3,
+    kChangedSamplers = 4,
+    kChangedAll = 7,
+};
+
 // Which parts of DeviceState a recorded state block owns.
 struct StateMask {
     std::vector<bool> renderStates = std::vector<bool>(256);
@@ -803,6 +812,20 @@ struct StateMask {
     bool indices = false, viewport = false, scissor = false, material = false;
     std::vector<DWORD> lights; // light indices touched
     void SetAll();
+
+    // The same as lists: effects save and restore a few states around every pass.
+    struct Lists {
+        std::vector<std::uint16_t> renderStates, samplerStates, textureStageStates, transforms,
+            textures;
+        std::vector<std::uint16_t> vsConstI, psConstI, vsConstB, psConstB, streams;
+        std::vector<std::pair<std::uint16_t, std::uint16_t>> vsConstF, psConstF; // first, count
+    };
+    const Lists& Entries() const;
+    void Touch() { listed_ = false; } // before changing the flags
+
+private:
+    mutable Lists lists_;
+    mutable bool listed_ = false;
 };
 
 class StateBlock9 final : public IDirect3DStateBlock9, public ResourceBase {
@@ -835,10 +858,14 @@ struct EmulationStats {
 };
 
 inline double NowMs() {
-    LARGE_INTEGER now, freq;
+    static const double frequency = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return static_cast<double>(f.QuadPart);
+    }();
+    LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&freq);
-    return static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+    return static_cast<double>(now.QuadPart) * 1000.0 / frequency;
 }
 
 inline UINT SampleCountOf(D3DMULTISAMPLE_TYPE type, DWORD quality) {
@@ -1050,7 +1077,7 @@ public:
     }
     void InvalidateBindings() {
         bindingsValid_ = false;
-        texturesValid_ = false;
+        texturesValid_ = samplersValid_ = false;
         constantsValid_[0] = constantsValid_[1] = false;
     }
     bool SkinVertices(IDirect3DVertexBuffer9* main, IDirect3DVertexBuffer9* edge, const SkinningInput& input);
@@ -1076,8 +1103,16 @@ public:
     void ResourceDestroyed();
 
 private:
-    DeviceState& Target(); // recording block state or live state
-    StateMask* Mask() { return recording_ != nullptr ? &recording_->mask : nullptr; }
+    // Recording block state or live state; `changes`: what the caller changes there
+    // (kChanged*).
+    DeviceState& Target(std::uint32_t changes);
+    void Changed(std::uint32_t changes) { changes_ |= changes; }
+    StateMask* Mask() {
+        if (recording_ == nullptr)
+            return nullptr;
+        recording_->mask.Touch();
+        return &recording_->mask;
+    }
     void SetDefaultState();
     bool CreateBackBuffer(std::string* error);
     bool PrepareDraw(D3DPRIMITIVETYPE type);
@@ -1168,12 +1203,16 @@ private:
     // Draws `source` (a level-0 2D surface) into `dest` (any face / mip).
     // output != nullptr: the present-time output transform (HDR scRGB and /
     // or tone mapping, see kBlitHdrPs for the constant layout).
+    HRESULT BlitTexture(rhi::Texture* source, const RECT& sourceRect,
+                        const rhi::RenderTargetRef& dest, const RECT& destRect, bool linear,
+                        const rhi::Float4* output = nullptr);
+    rhi::Texture* ScratchTexture(UINT width, UINT height, rhi::Format format);
     HRESULT Blit(Surface9* source, const RECT& sourceRect, const rhi::RenderTargetRef& dest,
                  const RECT& destRect, bool linear, const rhi::Float4* output = nullptr);
 
     std::atomic<ULONG> refs_{1};
     Direct3D9* parent_;
-    std::unique_ptr<rhi::Device> rhi_;
+    std::unique_ptr<rhi::Device> rhi_; // ~Device9 releases whatever it made first
     HWND window_;
     D3DPRESENT_PARAMETERS pp_;
     EmulationStats stats_;
@@ -1225,11 +1264,31 @@ private:
     std::size_t upVertexCapacity_ = 0, upIndexCapacity_ = 0;
     rhi::Float4 lastConstants_[2][rhi::kMaxConstantRegisters] = {};
     bool constantsValid_[2] = {false, false};
-    // Bumped by every state change (Target(), state blocks, resets).  When it
-    // and the fixed-function selection match the last upload, the constant
-    // registers cannot have changed and UploadConstants returns at once.
-    std::uint64_t stateSerial_ = 1;
-    std::uint64_t uploadedSerial_ = 0;
+    // State changes the context has not seen yet (kChanged*).  Without any, the
+    // registers and samplers of the last draw still hold.
+    std::uint32_t changes_ = kChangedAll;
+    bool samplersValid_ = false;
+    // The last few fixed-function shaders: a scene switches between a handful.
+    template <typename Key> struct RecentShaders {
+        std::pair<Key, rhi::Shader*> entries[8] = {};
+        int next = 0;
+        rhi::Shader* Find(const Key& key) const {
+            for (const auto& e : entries)
+                if (e.second != nullptr && e.first == key)
+                    return e.second;
+            return nullptr;
+        }
+        rhi::Shader* Add(const Key& key, rhi::Shader* shader) {
+            if (shader != nullptr) {
+                entries[next] = {key, shader};
+                next = (next + 1) % 8;
+            }
+            return shader;
+        }
+    };
+    RecentShaders<FfpVertexKey> lastFfpVertex_;
+    RecentShaders<FfpPixelKey> lastFfpPixel_;
+    std::vector<InputKind> inputKinds_; // scratch of PrepareDraw
     int uploadedFfp_ = -1;
     bool bindingsValid_ = false;
     std::uint64_t idCounter_ = 0;

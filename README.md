@@ -16,6 +16,8 @@ MME用のエフェクトも追加のインストールなしで使えます。
 > MMD、MME、MikuDanceStudio の作者とは関係のない、個人による改造版です。
 > このフォークで起きた不具合は、元の作者ではなくこのリポジトリの Issues へお知らせください。
 
+![DirectX 12 で動作中の画面](docs/images/screenshot.png)
+
 ### このフォークで加えた機能
 
 **描画**
@@ -42,9 +44,10 @@ MME用のエフェクトも追加のインストールなしで使えます。
 - 自動保存と、異常終了後の復元
 - PMM の読み込みと保存の高速化、壊れた PMM / PMX への対策
 - カメラ、照明、アクセサリ、表情も元に戻せる履歴（既定 60 回）
-- 再生速度の変更、1 つの PMM での複数シーン、外部親にカメラを指定
+- 再生速度の変更、1 つの PMM での複数シーンと全シーンの連続出力、外部親にカメラを指定
 - モデルの改名・複製・差し替え、選択キーの補正、ボーンの表面への貼り付け
-- MP3 などの音声と、MP4 などの背景動画の読み込み
+- MP3 などの音声と、MP4 などの背景動画の読み込み、背景動画の開始位置の調整
+- 追加した機能のショートカットキーの変更
 - Linux（Wine）用の起動スクリプト
 
 ### 動作環境
@@ -157,6 +160,8 @@ PMM projects, and has MikuMikuEffect (MME) built in.
 > This fork is not affiliated with the authors of MMD, MME or MikuDanceStudio.
 > Please report problems with it here, not to them.
 
+![Running with DirectX 12](docs/images/screenshot.png)
+
 ### What this fork adds
 
 - DirectX 9 / 11 / 12 renderers; existing SM2 / SM3 MME effects also run on DX11 and DX12
@@ -169,7 +174,7 @@ PMM projects, and has MikuMikuEffect (MME) built in.
 - Per-pass GPU timing and RenderDoc capture
 - Plug-ins, MP4 / PNG / EXR export, automatic saving, and a launcher for Linux (Wine)
 - Faster project loading and saving, with checks against damaged PMM / PMX files
-- Undo for camera, light, accessories and morphs; playback speed; several scenes in one project
+- Undo for camera, light, accessories and morphs; playback speed; several scenes in one project, written one after another
 - Model rename, duplicate and replace; key correction; pasting a bone onto a surface; MP3 and MP4 input
 
 ### Requirements and use

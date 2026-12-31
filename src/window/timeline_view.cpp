@@ -60,7 +60,7 @@ bool TimelineViewMessage(MMDApp* app, HWND main, UINT message, WPARAM, LPARAM lP
         if (LOWORD(lParam) != HTCLIENT || !GetCursorPos(&at) || !ScreenToClient(main, &at) ||
             !OverBorder(app, main, at))
             return false;
-        SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+        SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32644))); // IDC_SIZEWE
         return true;
     }
     case WM_MOUSEMOVE:

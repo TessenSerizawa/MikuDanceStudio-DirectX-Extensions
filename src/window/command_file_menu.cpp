@@ -126,6 +126,7 @@
 #include "mikudancestudio/media_export.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/scene_export.hpp"
 
 #include "dialog_scaffold.hpp"
 
@@ -1258,7 +1259,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r == IDCANCEL) { // IDCANCEL
             break;
         }
-        if (app->AviStereoOutput() != 0) {
+        if (scene_export::TakeOver(app)) {
+        } else if (app->AviStereoOutput() != 0) {
             StartAviRecordFullscreen(app); // 0x464760
         } else {
             StartAviRecordWindow(app); // 0x45E820

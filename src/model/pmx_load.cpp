@@ -1705,6 +1705,9 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         static_cast<std::int32_t*>(operator new(sizeof(*model.boneTimelineRows) * model.boneCount));
     model.morphTimelineRows = static_cast<std::int32_t*>(operator new(
         sizeof(*model.morphTimelineRows) * model.morphCount));
+    // No row until the timeline is laid out: it may be painted before that.
+    std::memset(model.boneTimelineRows, 0, sizeof(*model.boneTimelineRows) * model.boneCount);
+    std::memset(model.morphTimelineRows, 0, sizeof(*model.morphTimelineRows) * model.morphCount);
     for (std::int32_t i = 0; i < static_cast<std::int32_t>(model.boneCount); ++i) {
         mdl::BoneKey& key = model.boneKeys[i];
         for (int c = 0; c < 4; ++c) {

@@ -71,6 +71,13 @@ def main():
     if args.setup or not (build / "CMakeCache.txt").is_file() or not (build / "ALL_BUILD.vcxproj").is_file():
         run(cmake, "-S", ".", "-B", build, "-A", "x64" if args.arch == "x64" else "Win32",
             f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}")
+    program = build / "Release/MikuDanceStudio-DirectX-Extensions.exe"
+    if program.is_file():
+        try:
+            program.open("r+b").close()  # a running program cannot be replaced
+        except OSError as error:
+            raise SystemExit(f"\nCannot replace {program.name}: {error}\n"
+                             "Close the program and run this again.")
     run(cmake, "--build", build, "--config", "Release")
     if not args.no_test:
         run(need("ctest", "It is part of CMake."), "--test-dir", build, "-C", "Release",

@@ -29,6 +29,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/plugin_host.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/video_upload.hpp"
 #include "mikudancestudio/render_backend.hpp"
 
 #include "fx_slots.hpp"
@@ -49,6 +50,7 @@ void PostDeviceReset(MMDApp* app) {
     ReleaseSubSlot(app->CaptureTexture());       // 0x440DC8
     ReleaseSubSlot(app->AviBackgroundTexture()); // 0x440DE0
     ReleaseSubSlot(app->AviBackgroundSurface()); // 0x440DF8
+    ReleaseVideoUploads();
     ReleaseSubSlot(app->CaptureRenderTarget());  // 0x440E10
     ReleaseSubSlot(app->CaptureSystemSurface()); // 0x440E28
 

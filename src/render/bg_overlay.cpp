@@ -25,6 +25,7 @@
 #include <d3d9.h>
 #include <vfw.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -33,6 +34,8 @@
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/scenes.hpp"
+#include "mikudancestudio/video_upload.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -213,6 +216,8 @@ void AviBgOverlayRefresh(MMDApp* app) {
         }
     }
 
+    // Extension: the video can start later or earlier than the timeline.
+    const int offset = scenes::g_videoOffset;
     // Frame selection (0x416A83..0x416B27).  9E404/9E400 are owned by
     // LoadAviFile (0x433250, ported in src/media/media_load.cpp).
     PAVISTREAM stream = static_cast<PAVISTREAM>(s.AviStream());
@@ -222,10 +227,12 @@ void AviBgOverlayRefresh(MMDApp* app) {
         if (s.AviUsesThirtyFpsTiming() == 0) {
             sample =
                 stream != nullptr
-                    ? AVIStreamTimeToSample(stream, s.state.currentFrame * 1000 / 30) // 0x416B27
+                    ? AVIStreamTimeToSample(
+                          stream, (std::max)(0, static_cast<int>(s.state.currentFrame) - offset) *
+                                      1000 / 30) // 0x416B27
                     : 0;
         } else {
-            sample = s.state.currentFrame;
+            sample = static_cast<LONG>(s.state.currentFrame) - offset;
         }
     } else if (s.FrameStepPlayback() == 0 || s.AviUsesThirtyFpsTiming() == 0 ||
                s.state.aviRecordFps != g_FrameScale) {
@@ -233,12 +240,14 @@ void AviBgOverlayRefresh(MMDApp* app) {
         // (9E64C is the frameB float copy; 0x52BA60 = double 1000.0).
         float secondsF;
         std::memcpy(&secondsF, &s.state.playbackCursorSeconds, sizeof secondsF);
-        const LONG t = static_cast<LONG>(static_cast<double>(secondsF) * 1000.0);
+        const LONG t = (std::max)(
+            0L, static_cast<LONG>(static_cast<double>(secondsF) * 1000.0 - offset * 1000.0 / 30));
         sample = (stream != nullptr ? AVIStreamTimeToSample(stream, t) : 0) +
                  static_cast<std::int32_t>(s.state.a0B10);
     } else {
         sample = s.state.aviBackgroundSample; // 0x416ABC
         s.state.aviBackgroundSample = sample + 1;
+        sample -= offset;
     }
     if (sample < s.AviStreamStartFrame())
         sample = s.AviStreamStartFrame();
@@ -273,15 +282,34 @@ void AviBgOverlayRefresh(MMDApp* app) {
     }
 
     IDirect3DSurface9* surface = s.AviBackgroundSurface();
+    IDirect3DSurface9* const upload =
+        NextVideoUpload(device, s.AviFrameWidth(), s.AviFrameHeight());
+    IDirect3DSurface9* const canvas = upload != nullptr ? upload : surface;
     HDC hdc = nullptr;
-    if (FAILED(surface->GetDC(&hdc))) // 0x416C13
+    if (FAILED(canvas->GetDC(&hdc))) // 0x416C13
         return;
-    DrawDibDraw(static_cast<HDRAWDIB>(s.AviDrawDib()), hdc, 0, 0, -1, -1,
-                static_cast<LPBITMAPINFOHEADER>(bits),
-                static_cast<LPVOID>(static_cast<unsigned char*>(bits) + 0x28), // 0x416C3B
-                0, 0, -1, -1, 0);
-    surface->ReleaseDC(hdc); // 0x416C4B
-    DeleteDC(hdc);           // original quirk: DeleteDC on a GetDC handle (0x416C56)
+    const auto* const dib = static_cast<const BITMAPINFO*>(bits);
+    if (dib->bmiHeader.biHeight < 0 &&
+        dib->bmiHeader.biCompression == BI_RGB) { // DrawDib refuses these
+        const auto* const pixels = static_cast<const unsigned char*>(bits) + dib->bmiHeader.biSize +
+                                   dib->bmiHeader.biClrUsed * sizeof(RGBQUAD);
+        SetDIBitsToDevice(hdc, 0, 0, static_cast<DWORD>(dib->bmiHeader.biWidth),
+                          static_cast<DWORD>(-dib->bmiHeader.biHeight), 0, 0, 0,
+                          static_cast<UINT>(-dib->bmiHeader.biHeight), pixels, dib, DIB_RGB_COLORS);
+    } else {
+        DrawDibDraw(static_cast<HDRAWDIB>(s.AviDrawDib()), hdc, 0, 0, -1, -1,
+                    static_cast<LPBITMAPINFOHEADER>(bits),
+                    static_cast<LPVOID>(static_cast<unsigned char*>(bits) + 0x28), // 0x416C3B
+                    0, 0, -1, -1, 0);
+    }
+    canvas->ReleaseDC(hdc); // 0x416C4B
+    if (upload == nullptr)
+        DeleteDC(hdc); // original quirk: DeleteDC on a GetDC handle (0x416C56)
+
+    if (upload != nullptr && FAILED(device->UpdateSurface(upload, nullptr, surface, nullptr))) {
+        VideoUploadFailed(); // the next picture takes the original way
+        return;
+    }
 
     IDirect3DTexture9* texture = s.AviBackgroundTexture();
     IDirect3DSurface9* texSurface = nullptr;

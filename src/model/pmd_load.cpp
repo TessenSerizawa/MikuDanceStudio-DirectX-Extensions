@@ -52,6 +52,7 @@
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/model_validate.hpp"
 
@@ -138,6 +139,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                   D3DRenderer* renderer, int legacyOption, std::uint8_t showLoadMessages,
                   std::uint8_t englishUI, PhysicsScene* physicsScene,
                   PathResolutionWorkspace& paths) { // 0x4BF3E0
+    const load_times::Timer timer(load_times::kModels);
     // legacyOption corresponds to the unused app+0xA06CE argument of the original loader.
     // The English UI flag and physics scene are retained by the model.
     const bool enData = englishUI != 0;
@@ -856,6 +858,10 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             static_cast<std::int32_t*>(operator new(sizeof(*model.boneTimelineRows) * boneCount));
         model.morphTimelineRows = static_cast<std::int32_t*>(operator new(
             sizeof(*model.morphTimelineRows) * model.morphCount));
+        // No row until the timeline is laid out: it may be painted before that.
+        std::memset(model.boneTimelineRows, 0, sizeof(*model.boneTimelineRows) * boneCount);
+        std::memset(model.morphTimelineRows, 0,
+                    sizeof(*model.morphTimelineRows) * model.morphCount);
         for (std::uint32_t i = 0; i < boneCount; ++i) {
             mdl::BoneKey& row = model.boneKeys[i];
             for (int k = 0; k < 4; ++k) {

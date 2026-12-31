@@ -49,6 +49,12 @@ void CheckFileCommand(WPARAM command, const wchar_t* label, const wchar_t* patte
                                  std::to_string(command));
 }
 
+void CheckMediaFilter(WPARAM command, const std::vector<std::wstring>& expected) {
+    fields.clear();
+    CommandDispatch(nullptr, command);
+    Check(!saveDialog && fields == expected, "sound or video open dialog filter");
+}
+
 void CheckBackgroundPictureFilter(bool english) {
     fields.clear();
     CommandDispatch(nullptr, MDS_CMD_LOAD_BACKGROUND_IMAGE);
@@ -94,7 +100,10 @@ void CheckCommands(Fixture& f) {
         CheckFileCommand(MDS_CMD_SAVE_MOTION, L"Vocaloid Motion Data files(*.vmd)", L"*.vmd", true);
         CheckFileCommand(MDS_CMD_LOAD_POSE, L"Vocaloid Pose Data files(*.vpd)", L"*.vpd", false);
         CheckFileCommand(MDS_CMD_SAVE_POSE, L"Vocaloid Pose Data files(*.vpd)", L"*.vpd", true);
-        CheckFileCommand(MDS_CMD_LOAD_WAVE, L"Wave files(*.wav)", L"*.wav", false);
+        CheckMediaFilter(MDS_CMD_LOAD_WAVE,
+                         {L"Sound (*.wav, *.mp3, ...)",
+                          L"*.wav;*.mp3;*.m4a;*.aac;*.wma;*.flac;*.mp4;*.mov", L"Wave files(*.wav)",
+                          L"*.wav", L"All Files(*.*)", L"*.*"});
         CheckBackgroundPictureFilter(english);
 
         fields.clear();
@@ -108,7 +117,9 @@ void CheckCommands(Fixture& f) {
         CheckFileCommand(MDS_CMD_SAVE_ENHANCED_MODEL, L"Polygon Model files(*.pmd)", L"*.pmd",
                          true);
         CheckFileCommand(MDS_CMD_LOAD_ONI, L"oni files(*.oni)", L"*.oni", false);
-        CheckFileCommand(MDS_CMD_LOAD_BACKGROUND_VIDEO, L"avi files(*.avi)", L"*.avi", false);
+        CheckMediaFilter(MDS_CMD_LOAD_BACKGROUND_VIDEO,
+                         {L"Video (*.avi, *.mp4, ...)", L"*.avi;*.mp4;*.mov;*.m4v;*.wmv;*.mkv",
+                          L"avi files(*.avi)", L"*.avi", L"All Files(*.*)", L"*.*"});
         fields.clear();
         CommandDispatch(nullptr, MDS_CMD_RENDER_VIDEO);
         Check(saveDialog && fields.size() == 14 && fields[0] == L"AVI files(*.avi)" &&

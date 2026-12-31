@@ -122,6 +122,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/scenes.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -1013,6 +1014,7 @@ void SaveSceneFile(MMDApp* app) {
         return;
     }
 
+    const load_times::Timer timer(load_times::kRest, load_times::Restart(&load_times::g_save));
     s->SceneModified() = 0; // 0x41B0C6
     int fd = -1;
     const errno_t err = _wsopen_s(&fd, s->EnvFileName(), 0x8301, 0x40, 0x80); // 0x41B125
@@ -1030,7 +1032,9 @@ void SaveSceneFile(MMDApp* app) {
         const scenes::SaveScope scope(s); // extension: scene 1, the others go beside the file
         WriteBehind buffer(fd);
         WriteSceneSections(fd, s);
-        written = buffer.Finish() && scope.WriteBeside(s->EnvFileName());
+        written = buffer.Finish();
+        const load_times::Timer scenesTimer(load_times::kScenes);
+        written = written && scope.WriteBeside(s->EnvFileName());
     }
 
     // ---- 12. success tail (0x41E747) --------------------------------------
@@ -1054,6 +1058,7 @@ void SaveSceneFile(MMDApp* app) {
     s->state.windowLayoutReady = 1;
 
     // Embedded MMEffect: notify successful scene saving (automatic EMM saving).
+    const load_times::Timer effectsTimer(load_times::kEffects);
     mme::NotifyPmmSaved(s);
 }
 

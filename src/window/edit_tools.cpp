@@ -69,7 +69,7 @@ HWND Open(WNDPROC procedure, const wchar_t* name, const wchar_t* title, int widt
     WNDCLASSW type{};
     type.lpfnWndProc = procedure;
     type.hInstance = GetModuleHandleW(nullptr);
-    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW
     type.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
     type.lpszClassName = name;
     RegisterClassW(&type); // fails when it is registered already
@@ -194,7 +194,7 @@ void BakePaste(HWND window) {
                           L"Check the frames."));
         return;
     }
-    const HCURSOR arrow = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+    const HCURSOR arrow = SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32514))); // IDC_WAIT
     int done = 0;
     const bool all = surface_paste::Bake(app, first, last, [&](int frame) {
         done = frame - first + 1;

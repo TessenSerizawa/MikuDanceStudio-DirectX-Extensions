@@ -250,7 +250,7 @@ std::string IniPath() {
 
 } // namespace
 
-void ReadEditHistorySettings() {
+void ReadEditHistorySettings(bool starting) {
     const std::string ini = IniPath();
     const auto read = [&](const char* key, int fallback) {
         return static_cast<int>(GetPrivateProfileIntA("Edit", key, fallback, ini.c_str()));
@@ -260,8 +260,9 @@ void ReadEditHistorySettings() {
     h.scene = read("SceneUndo", 1) != 0;
     h.morphs = read("MorphUndo", 1) != 0;
     h.cameraSteps = std::clamp(read("CameraUndoSteps", 60), 1, 1000);
-    mdl::UndoHistorySetting() =
-        std::clamp(read("ModelUndoSteps", 60), 30, mdl::kUndoHistoryCapacity);
+    if (starting)
+        mdl::UndoHistorySetting() =
+            std::clamp(read("ModelUndoSteps", 60), 30, mdl::kUndoHistoryCapacity);
 }
 
 void EditHistoryTick(MMDApp* app) {

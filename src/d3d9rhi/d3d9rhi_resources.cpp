@@ -1408,7 +1408,45 @@ HRESULT Query9::GetData(void* data, DWORD size, DWORD flags) {
 
 // ---- StateBlock9 ----------------------------------------------------------------------
 
+const StateMask::Lists& StateMask::Entries() const {
+    if (listed_)
+        return lists_;
+    const auto list = [](const std::vector<bool>& flags, std::vector<std::uint16_t>* out) {
+        out->clear();
+        for (std::size_t i = 0; i < flags.size(); ++i)
+            if (flags[i])
+                out->push_back(static_cast<std::uint16_t>(i));
+    };
+    const auto runs = [](const std::vector<bool>& flags,
+                         std::vector<std::pair<std::uint16_t, std::uint16_t>>* out) {
+        out->clear();
+        for (std::size_t i = 0; i < flags.size(); ++i) {
+            if (!flags[i])
+                continue;
+            if (!out->empty() && out->back().first + out->back().second == static_cast<int>(i))
+                ++out->back().second;
+            else
+                out->emplace_back(static_cast<std::uint16_t>(i), static_cast<std::uint16_t>(1));
+        }
+    };
+    list(renderStates, &lists_.renderStates);
+    list(samplerStates, &lists_.samplerStates);
+    list(textureStageStates, &lists_.textureStageStates);
+    list(transforms, &lists_.transforms);
+    list(textures, &lists_.textures);
+    list(vsConstI, &lists_.vsConstI);
+    list(psConstI, &lists_.psConstI);
+    list(vsConstB, &lists_.vsConstB);
+    list(psConstB, &lists_.psConstB);
+    list(streams, &lists_.streams);
+    runs(vsConstF, &lists_.vsConstF);
+    runs(psConstF, &lists_.psConstF);
+    listed_ = true;
+    return lists_;
+}
+
 void StateMask::SetAll() {
+    Touch();
     std::fill(renderStates.begin(), renderStates.end(), true);
     std::fill(samplerStates.begin(), samplerStates.end(), true);
     std::fill(textureStageStates.begin(), textureStageStates.end(), true);

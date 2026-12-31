@@ -19,6 +19,8 @@ struct SkinningOptions {
     const std::vector<float>* (*outlineNormals)(const mdl::ModelRecord& model) = nullptr;
 };
 inline SkinningOptions g_skinning;
+// Called after every model skinned by the GPU, when set.
+inline void (*g_gpuSkinningRan)() = nullptr;
 
 void SetSkinningOptions(bool smoothOutline, bool gpu);
 

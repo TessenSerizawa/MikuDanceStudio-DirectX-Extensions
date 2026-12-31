@@ -77,14 +77,16 @@ with user-visible fixes, then relevant maintenance changes. Include a link to
 the successful release workflow, test counts for each architecture, any skips or
 remaining verification limits, and a short installation reminder.
 
-The workflow currently uses `--generate-notes` when creating a new release. Review
-that generated text and replace it with the English summary before considering
-the release complete; commit titles alone are not the release description. Save
-the reviewed text as a UTF-8 file and update the existing release with:
+Write them into `docs/releases/<tag>.md` before tagging, English first; a Japanese
+version may follow. The workflow uses that file for a new release and falls back to
+`--generate-notes` without it. After the run, add the test counts and the run link:
 
 ```sh
-gh release edit v1.00 --title "MikuDanceStudio DirectX Extensions v1.00" --notes-file out/release-notes-v1.00.md
+gh release edit v1.00 --title "MikuDanceStudio DirectX Extensions v1.00" --notes-file docs/releases/v1.00.md
 ```
+
+`.github/workflows/build.yml` compiles x64 and runs the tests that need no GPU on every
+push; it publishes nothing.
 
 Example description (replace the changes, test counts and run link with the
 actual release evidence):

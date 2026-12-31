@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -440,6 +441,80 @@ void TestModel(MMDApp* app, IDirect3DDevice9* device, Reader& reader, bool pmx, 
     SetSkinningOptions(false, false);
 }
 
+// A driver whose results are not those of the CPU: the model is left to the CPU.
+void TestCheck(IDirect3DDevice9* device, const std::string& name) {
+    constexpr UINT kCount = 100;
+    for (const bool wrong : {false, true}) {
+        IDirect3DVertexBuffer9 *main = nullptr, *edge = nullptr;
+        device->CreateVertexBuffer(32 * kCount, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &main,
+                                   nullptr);
+        device->CreateVertexBuffer(16 * kCount, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED, &edge,
+                                   nullptr);
+        std::vector<d3d9rhi::SkinVertex> vertices(kCount);
+        std::vector<float> moving(kCount * 5);
+        for (UINT i = 0; i < kCount; ++i) {
+            vertices[i].kind = 1 | 0x100;
+            vertices[i].normal[2] = vertices[i].weight[0] = vertices[i].edgeScale = 1;
+            moving[i * 5] = static_cast<float>(i);
+        }
+        const float bones[32] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 7, 0, 1}; // up by 7
+        const std::uint32_t materials[2] = {0x3F800000u, 0};
+        d3d9rhi::SkinningInput input;
+        input.vertexCount = kCount;
+        input.boneCount = input.materialCount = 1;
+        input.vertices = vertices.data();
+        input.vertexRevision = input.movingRevision = 1;
+        input.moving = moving.data();
+        input.bones = bones;
+        input.materials = materials;
+        input.edgeDistance = 0.5f;
+        input.cpu = [&](void* mainOut, void* edgeOut) {
+            for (UINT i = 0; i < kCount; ++i) {
+                const float up = wrong && i == 40 ? 8.0f : 7.0f, x = static_cast<float>(i);
+                const float vertex[8] = {x, up, 0, 0, 0, 1, 0, 0}, line[3] = {x, up, 0.5f};
+                std::memcpy(static_cast<char*>(mainOut) + i * 32, vertex, 32);
+                std::memcpy(static_cast<char*>(edgeOut) + i * 16, line, 12);
+            }
+            return true;
+        };
+        const bool first = d3d9rhi::SkinVertices(device, main, edge, input);
+        const bool second = d3d9rhi::SkinVertices(device, main, edge, input);
+        Check(first == !wrong && second == !wrong,
+              name + (wrong ? ": wrong results are given up" : ": right results are kept"));
+        main->Release();
+        edge->Release();
+    }
+}
+
+// Models that come and go while the GPU still draws the last ones.
+void TestChurn(MMDApp* app, IDirect3DDevice9* device, Reader& reader, int rounds,
+               const std::string& name) {
+    const float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    for (int round = 0; round < rounds; ++round) {
+        Model model(round % 3 != 2, 5 + round * 7 % 40, 0);
+        mdl::ModelRecord& r = *model.record;
+        device->CreateVertexBuffer(32 * r.vertexCount, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED,
+                                   &r.vertexBuffer, nullptr);
+        device->CreateVertexBuffer(16 * r.vertexCount, D3DUSAGE_WRITEONLY, 0, D3DPOOL_MANAGED,
+                                   &r.vertexBuffer2, nullptr);
+        app->ModelSlot(0) = &r;
+        AttachVertexFrames(&r);
+        for (int frame = 0; frame < 4; ++frame) {
+            SetSkinningOptions(frame % 2 == 0, frame != 2); // also back to the CPU and on again
+            model.Pose(0.1f * static_cast<float>(frame + round));
+            UpdateModelVertexBuffers(app, &r, world);
+            if (frame == 3 && round % 4 == 0)
+                Check(reader.Read(r, false, 0).size() == std::size_t(r.vertexCount) * 4,
+                      name + ": churn");
+            device->Present(nullptr, nullptr, nullptr, nullptr);
+        }
+        app->ModelSlot(0) = nullptr;
+    }
+    SetSkinningOptions(false, false);
+}
+
+int g_rounds = 24;
+
 bool Run(MMDApp* app, rhi::Backend backend, const std::string& name) {
     std::string error;
     IDirect3D9* d3d = d3d9rhi::CreateDirect3D9OnRhi(backend, {}, &error);
@@ -463,6 +538,8 @@ bool Run(MMDApp* app, rhi::Backend backend, const std::string& name) {
             TestModel(app, device, reader, true, 0, name + " PMX");
             TestModel(app, device, reader, true, 2, name + " PMX with UVs");
             TestModel(app, device, reader, false, 0, name + " PMD");
+            TestCheck(device, name);
+            TestChurn(app, device, reader, g_rounds, name);
         }
         device->Release();
     }
@@ -472,7 +549,10 @@ bool Run(MMDApp* app, rhi::Backend backend, const std::string& name) {
 }
 } // namespace
 
-int main() {
+// gpu_skinning_test [rounds of models that come and go]
+int main(int argc, char** argv) {
+    if (argc > 1)
+        g_rounds = std::atoi(argv[1]);
     TestNormals();
     auto app = std::make_unique<MMDApp>();
     std::memset(static_cast<void*>(&app->state), 0, sizeof(app->state));

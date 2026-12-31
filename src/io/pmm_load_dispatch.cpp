@@ -45,6 +45,7 @@
 #include "mikudancestudio/load_guard.hpp"
 #include "mikudancestudio/edit_history.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/scenes.hpp"
 #include "mikudancestudio/model.hpp"
 #include "pmm_io_common.hpp"
@@ -181,6 +182,15 @@ void pmm_io::RepairLoadedScene(MMDApp* app) {
     }
 }
 
+void AviBgOverlayRefresh(MMDApp* app); // bg_overlay.cpp
+
+static void ReadScenes(MMDApp* app) {
+    const load_times::Timer timer(load_times::kScenes);
+    scenes::ReadBeside(app, app->EnvFileName());
+    if (scenes::g_videoOffset != 0 && app->AviBackgroundEnabled() == 1)
+        AviBgOverlayRefresh(app);
+}
+
 // VA 0x00458F80 - PMM load shell (phase A).
 void LoadSceneFile() {
 
@@ -202,6 +212,8 @@ void LoadSceneFile() {
     }
 
     const LoadGuard guard(static_cast<HWND>(app->Hwnd()));
+    const load_times::Timer timer(load_times::kRest, load_times::Restart(&load_times::g_load));
+    load_times::g_effectsPending = true;
     ForgetSceneHistory();
     scenes::Forget();
     g_loadedToTheEnd = false;
@@ -233,14 +245,14 @@ void LoadSceneFile() {
         // closes it on every path itself (pmm_load_v1.cpp).
         LoadSceneV1(app, fd);
         if (g_loadedToTheEnd)
-            scenes::ReadBeside(app, app->EnvFileName());
+            ReadScenes(app);
         return;
     }
     if (strncmp(signature + 0x14, "0002", 5) == 0) {
         const ReadAhead buffer(fd);
         LoadSceneV2(app, fd); // 0x459106
         if (g_loadedToTheEnd)
-            scenes::ReadBeside(app, app->EnvFileName());
+            ReadScenes(app);
         return;               // 0x45E7F7
     }
     MessageBoxA(reinterpret_cast<HWND>(app->Hwnd()),

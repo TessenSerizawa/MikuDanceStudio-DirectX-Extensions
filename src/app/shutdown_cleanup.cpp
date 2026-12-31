@@ -69,6 +69,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/video_upload.hpp"
 #include "mikudancestudio/dshow_recorder.hpp"
 
 namespace mikudancestudio {
@@ -368,6 +369,7 @@ void ShutdownCleanup(MMDApp* app) {
     ReleaseSlot(s.CaptureSystemSurface());     // 0x462E8A
     ReleaseSlot(s.CaptureTexture());           // 0x462EA2
     ReleaseSlot(s.AviBackgroundSurface());     // 0x462EBA
+    ReleaseVideoUploads();
     ReleaseSlot(s.AviOverlayVertices());       // 0x462ED2
     ReleaseSlot(s.PictureOverlayVertices());   // 0x462EEA
     ReleaseSlot(s.PictureBackgroundTexture()); // 0x462F02

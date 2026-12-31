@@ -150,6 +150,10 @@ bool RenderBackendParticleGuard();
 // For SetSkinningOptions (SmoothOutline, GpuSkinning).
 bool RenderBackendSmoothOutline();
 bool RenderBackendGpuSkinning();
+// A model was skinned on the GPU.  A run that crashes within the first seconds of it
+// turns the setting off for the next one; Failed() says so once.
+void RenderBackendGpuSkinningRan();
+bool RenderBackendGpuSkinningFailed();
 // Present with vertical sync (D3DPRESENT_INTERVAL_ONE).
 bool RenderBackendVSync();
 // Frame-rate limiter; call right before IDirect3DDevice9::Present.

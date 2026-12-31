@@ -127,6 +127,7 @@ add_library(mikudancestudio_core STATIC
     src/render/accessory.cpp
     src/render/model_renderers.cpp
     src/render/bg_overlay.cpp
+    src/render/video_upload.cpp
     src/render/device_reset.cpp
     src/app/avi_record_start.cpp
     src/app/record_readback.cpp
@@ -169,11 +170,13 @@ add_library(mikudancestudio_core STATIC
     src/app/edit_history.cpp
     src/app/playback_speed.cpp
     src/app/scenes.cpp
+    src/app/scene_export.cpp
     src/model/model_tools.cpp
     src/model/key_correction.cpp
     src/model/surface_paste.cpp
     src/window/extras_menu.cpp
     src/window/edit_tools.cpp
+    src/window/shortcuts.cpp
     src/window/simple_form.cpp
     src/window/timeline_view.cpp
     src/plugin/plugin_host.cpp
@@ -823,6 +826,12 @@ if(BUILD_TESTING)
     target_link_libraries(gpu_skinning_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME gpu_skinning COMMAND gpu_skinning_test)
     set_tests_properties(gpu_skinning PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+    # CPU time of a draw on DX11 / DX12, and that draws do not depend on the ones before.
+    add_executable(draw_cost_test tests/draw_cost_test.cpp)
+    target_link_libraries(draw_cost_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME draw_cost COMMAND draw_cost_test)
+    set_tests_properties(draw_cost PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)

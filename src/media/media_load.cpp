@@ -30,6 +30,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <string>
 
@@ -39,6 +40,7 @@
 #include <sys/stat.h>
 
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/media_decode.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -150,6 +152,7 @@ void CopyPathW(wchar_t* dest, const wchar_t* src) {
 // app+0x9E3FC (PAVIFILE), +0x9E400 (PAVISTREAM), +0x9E404 (GETFRAME).
 // ---------------------------------------------------------------------------
 void LoadAviFile(MMDApp* app) {
+    const load_times::Timer timer(load_times::kMedia);
     auto& s = *app;
     HWND hwnd = static_cast<HWND>(s.Hwnd());
 
@@ -310,11 +313,13 @@ void LoadAviFile(MMDApp* app) {
 
     // success: record frame geometry + aspect fields 0x4336A8..0x433733
     s.AviFrameWidth() = header->biWidth;   // 0x4336B1
-    s.AviFrameHeight() = header->biHeight; // 0x4336C6
+    // Extension: some encoders store the rows from top to bottom, with a negative height.
+    const LONG height = std::abs(header->biHeight);
+    s.AviFrameHeight() = height;           // 0x4336C6
     s.AviOffsetX() = 0;                    // 0x4336EF
     float scale = 0.0f;
     std::int32_t pos = 0;
-    MediaAspect(app, header->biWidth, header->biHeight, scale, pos);
+    MediaAspect(app, header->biWidth, height, scale, pos);
     s.AviScale() = scale;
     s.AviOffsetY() = pos;
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_CHECKED); // 0x433731
@@ -333,6 +338,7 @@ void LoadAviFile(MMDApp* app) {
 // (Supersedes the was-0x4337A0 stub, since deleted from stubs.cpp.)
 // ---------------------------------------------------------------------------
 void LoadBackgroundPicture(MMDApp* app) {
+    const load_times::Timer timer(load_times::kMedia);
     auto& s = *app;
     HWND hwnd = static_cast<HWND>(s.Hwnd());
     wchar_t* stored = s.PictureBackgroundPath();

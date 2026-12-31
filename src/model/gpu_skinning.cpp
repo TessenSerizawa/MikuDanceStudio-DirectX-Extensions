@@ -216,7 +216,11 @@ bool SkinOnGpu(mdl::ModelRecord* record, float edgeDistance, bool opaqueEdge) {
         SkinModelVertices(*record, edgeDistance, opaqueEdge, smooth, main, edge);
         return true;
     };
-    return d3d9rhi::SkinVertices(device, model.vertexBuffer, model.vertexBuffer2, input);
+    if (!d3d9rhi::SkinVertices(device, model.vertexBuffer, model.vertexBuffer2, input))
+        return false;
+    if (g_gpuSkinningRan != nullptr)
+        g_gpuSkinningRan();
+    return true;
 }
 
 } // namespace

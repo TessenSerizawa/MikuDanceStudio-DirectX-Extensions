@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "mikudancestudio/d3d9rhi/d3d9rhi.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/render_backend.hpp"
 
 namespace mikudancestudio {
@@ -502,6 +503,18 @@ int ReadInt(const char* key, int fallback) {
     return std::atoi(text);
 }
 
+// GPU skinning is on trial for its first seconds in a run.  Ending the program then,
+// other than by closing it, turns it off for the next one.
+enum { kTrialNone, kTrialRunning, kTrialPassed, kTrialFailed };
+int g_skinningTrial = kTrialNone, g_skinningFrames = 0;
+ULONGLONG g_skinningSince = 0;
+
+void SetTrialMark(bool on) {
+    char path[MAX_PATH];
+    if (SettingsIniPath(path, MAX_PATH))
+        WritePrivateProfileStringA("Renderer", "GpuSkinningStarting", on ? "1" : nullptr, path);
+}
+
 RenderSettings LoadSettings() {
     RenderSettings r;
     r.msaa = ReadInt("MSAA", -1);
@@ -521,6 +534,15 @@ RenderSettings LoadSettings() {
     r.particleGuard = ReadInt("ParticleGuard", 1) != 0;
     r.smoothOutline = ReadInt("SmoothOutline", 0) != 0;
     r.gpuSkinning = ReadInt("GpuSkinning", 0) != 0;
+    if (r.gpuSkinning && ReadInt("GpuSkinningStarting", 0) != 0) {
+        // The last run ended while it was being tried (see RenderBackendGpuSkinningRan).
+        r.gpuSkinning = false;
+        g_skinningTrial = kTrialFailed;
+        SetTrialMark(false);
+        char path[MAX_PATH];
+        if (SettingsIniPath(path, MAX_PATH))
+            WritePrivateProfileStringA("Renderer", "GpuSkinning", "0", path);
+    }
     {
         char path[MAX_PATH], text[16] = {};
         if (SettingsIniPath(path, MAX_PATH))
@@ -930,6 +952,27 @@ bool RenderBackendSmoothOutline() {
 
 bool RenderBackendGpuSkinning() {
     return Settings().gpuSkinning;
+}
+
+void RenderBackendGpuSkinningRan() {
+    if (g_skinningTrial == kTrialPassed)
+        return;
+    if (g_skinningTrial != kTrialRunning) {
+        g_skinningTrial = kTrialRunning;
+        g_skinningFrames = 0;
+        g_skinningSince = GetTickCount64();
+        SetTrialMark(true);
+    } else if (++g_skinningFrames >= 300 && GetTickCount64() - g_skinningSince >= 5000) {
+        g_skinningTrial = kTrialPassed;
+        SetTrialMark(false);
+    }
+}
+
+bool RenderBackendGpuSkinningFailed() {
+    const bool failed = g_skinningTrial == kTrialFailed;
+    if (failed)
+        g_skinningTrial = kTrialNone;
+    return failed;
 }
 
 bool RenderBackendVSync() {
@@ -1867,6 +1910,8 @@ std::wstring RenderInformation(bool english) {
     swprintf_s(line, L"%s: %s\n  %s\n", english ? L"Shader cache" : L"\u30B7\u30A7\u30FC\u30C0\u30AD\u30E3\u30C3\u30B7\u30E5",
                cacheOn ? L"ON" : L"OFF", ShaderCacheDirectory().c_str());
     text += line;
+    text += load_times::Text(load_times::g_load, false, english);
+    text += load_times::Text(load_times::g_save, true, english);
     return text;
 }
 
@@ -2191,6 +2236,9 @@ bool HandleRenderBackendCommand(HWND hwnd, unsigned id) {
 
 void ShutdownRenderBackend() {
     auto& s = State();
+    if (g_skinningTrial == kTrialRunning)
+        SetTrialMark(false);
+    g_skinningTrial = kTrialNone;
     if (s.restartOnExit) {
         s.restartOnExit = false;
         wchar_t exe[MAX_PATH];

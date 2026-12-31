@@ -116,6 +116,7 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True):
         "licenses/Bullet.txt": ROOT / "recipes/bullet275/LICENSE.txt",
         "docs/DX11_DX12_PORTING.md": ROOT / "docs/DX11_DX12_PORTING.md",
         "docs/PLUGINS.md": ROOT / "docs/PLUGINS.md",
+        "docs/images/screenshot.png": ROOT / "docs/images/screenshot.png",  # README.md
         "include/mikudancestudio/plugin/mds_plugin.h":
             ROOT / "include/mikudancestudio/plugin/mds_plugin.h",
     }

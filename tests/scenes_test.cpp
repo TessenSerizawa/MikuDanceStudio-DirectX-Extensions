@@ -115,6 +115,20 @@ int main() {
         Check(!std::filesystem::exists(f.directory / L"replaced.pmm.scenes"),
               "no file for one scene");
 
+        // The start of the background video is kept there too.
+        scenes::g_videoOffset = -45;
+        f.Save(L"replaced.pmm");
+        f.Reload(L"replaced.pmm");
+        Check(scenes::g_videoOffset == -45 && scenes::Count() == 1, "video start without scenes");
+        f.Reload(L"scenes.pmm");
+        Check(scenes::g_videoOffset == 0, "another project starts its video at 0");
+        scenes::g_videoOffset = 30;
+        f.Save(L"scenes.pmm");
+        f.Reload(L"scenes.pmm");
+        Check(scenes::g_videoOffset == 30 && scenes::Count() == 3, "video start with scenes");
+        scenes::g_videoOffset = 0;
+        f.Save(L"scenes.pmm");
+
         // A damaged file: scene 1 only.
         f.Reload(L"scenes.pmm");
         Check(scenes::Count() == 3, "scenes again");

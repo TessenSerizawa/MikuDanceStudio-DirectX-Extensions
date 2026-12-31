@@ -532,6 +532,8 @@ public:
     // Synchronous copy of mip 0 into `out` (tightly packed rows), for
     // AVI capture and tests.
     virtual bool ReadTexture(Texture* texture, std::vector<std::uint8_t>* out) = 0;
+    // The contents of a default-usage buffer.  Waits for the GPU.
+    virtual bool ReadBuffer(Buffer* buffer, std::vector<std::uint8_t>* out) = 0;
 };
 
 // Returns nullptr and fills `error` when the backend is unavailable.

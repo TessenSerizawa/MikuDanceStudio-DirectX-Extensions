@@ -1,5 +1,6 @@
 #include "skinning.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -217,6 +218,39 @@ bool Skinner::Run(rhi::Device& device, rhi::Context& context, SkinState& state, 
     dispatch.groups[0] = groups < 32768 ? groups : 32768;
     dispatch.groups[1] = (groups + 32767) / 32768;
     return context.Dispatch(dispatch);
+}
+
+bool Skinner::Agrees(rhi::Device& device, const SkinState& state, const SkinningInput& input,
+                     std::uint32_t mainStride) {
+    const std::size_t count = input.vertexCount;
+    std::vector<std::uint8_t> main, edge;
+    if (!device.ReadBuffer(state.main.buffer.get(), &main) ||
+        !device.ReadBuffer(state.edge.buffer.get(), &edge) || main.size() < count * mainStride ||
+        edge.size() < count * 16)
+        return false;
+    std::vector<std::uint8_t> expectedMain(count * mainStride), expectedEdge(count * 16);
+    if (!input.cpu(expectedMain.data(), expectedEdge.data()))
+        return true; // nothing to compare with
+    const auto differs = [](const std::uint8_t* a, const std::uint8_t* b, int floats) {
+        for (int i = 0; i < floats; ++i) {
+            float x, y;
+            std::memcpy(&x, a + i * 4, 4);
+            std::memcpy(&y, b + i * 4, 4);
+            // Far more than rounding; an infinite value of the CPU is not judged.
+            if (std::isfinite(y) && !(std::fabs(x - y) <= 0.01f + 0.001f * std::fabs(y)))
+                return true;
+        }
+        return false;
+    };
+    std::size_t wrong = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        wrong += differs(&main[i * mainStride], &expectedMain[i * mainStride], 8) ||
+                 differs(&edge[i * 16], &expectedEdge[i * 16], 3);
+    if (wrong == 0)
+        return true;
+    rhi::DebugLog("d3d9rhi: GPU skinning is off for a model: " + std::to_string(wrong) + " of " +
+                  std::to_string(count) + " vertices differ from the CPU");
+    return false;
 }
 
 } // namespace mikudancestudio::d3d9rhi

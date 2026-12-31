@@ -27,6 +27,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/long_path.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -425,6 +426,7 @@ void DisposeAccessory(mdl::AccessoryRecord* accessory) {
 }
 
 bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wchar_t* path) {
+    const load_times::Timer timer(load_times::kAccessories);
     auto* sub = app->Renderer();
     TraceAccessoryLoadStage("entry", accessory);
     PathResolutionWorkspace& paths = app->PathWorkspace();

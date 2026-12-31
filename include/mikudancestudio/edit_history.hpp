@@ -18,5 +18,6 @@ bool SceneUndo(MMDApp* app);
 bool SceneRedo(MMDApp* app);
 
 void ForgetSceneHistory(); // another project
-void ReadEditHistorySettings();
+// `starting`: also the number of steps of the models, which cannot change later.
+void ReadEditHistorySettings(bool starting = true);
 } // namespace mikudancestudio

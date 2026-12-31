@@ -104,6 +104,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/scene_export.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -239,6 +240,7 @@ void FrameStepBeyondEnd(MMDApp* app) {
     }
     Sleep(500);           // 0x46F115
     FinishAviRecord(app); // 0x46F122
+    scene_export::NoteCompleted();
 }
 
 // Past-end path while playing (0x46F2AF..0x46F3D1).

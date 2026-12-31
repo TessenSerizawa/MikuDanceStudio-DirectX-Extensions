@@ -315,6 +315,7 @@ bool CheckRigidCreation() {
 
 bool CheckPhysicsMenuModes() {
     auto app = std::make_unique<MMDApp>();
+    std::memset(&app->state, 0, sizeof(app->state));
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bones[2]{};
     mdl::RigidRecord rigids[2]{};

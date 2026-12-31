@@ -25,6 +25,10 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+// IID_IAVIStream and IID_IGetFrame: vfw.h declares them, no SDK library defines them.
+constexpr GUID kAviStreamId{0x00020021, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+constexpr GUID kGetFrameId{0x00020023, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
+
 // Loaded at run time: Windows "N" editions have no Media Foundation.
 struct Library {
     decltype(&MFStartup) startup = nullptr;
@@ -306,7 +310,7 @@ class VideoStream final : public IAVIStream {
 public:
     explicit VideoStream(std::shared_ptr<Video> video) : video_(std::move(video)) {}
     STDMETHODIMP QueryInterface(REFIID id, void** out) override {
-        if (id != IID_IUnknown && id != IID_IAVIStream) {
+        if (id != IID_IUnknown && id != kAviStreamId) {
             *out = nullptr;
             return E_NOINTERFACE;
         }
@@ -354,7 +358,7 @@ class VideoFrames final : public IGetFrame {
 public:
     explicit VideoFrames(std::shared_ptr<Video> video) : video_(std::move(video)) {}
     STDMETHODIMP QueryInterface(REFIID id, void** out) override {
-        if (id != IID_IUnknown && id != IID_IGetFrame) {
+        if (id != IID_IUnknown && id != kGetFrameId) {
             *out = nullptr;
             return E_NOINTERFACE;
         }

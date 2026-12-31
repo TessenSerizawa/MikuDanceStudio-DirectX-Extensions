@@ -310,6 +310,10 @@ Device9::~Device9() {
     upIndices_.reset();
     proxyDepths_.clear();
     blitScratch_.clear();
+    lineGs_.reset();
+    // Their shaders release GPU objects through the device: not after it.
+    skinner_ = Skinner();
+    preTessellator_ = PreTessellator();
     rhi_.reset();
     parent_->Release();
 }
@@ -601,7 +605,7 @@ rhi::Shader* Device9::InternalShader(const char* source, rhi::ShaderStage stage)
 }
 
 void Device9::SetDefaultState() {
-    ++stateSerial_;
+    Changed(kChangedAll);
     DeviceState fresh;
     state_ = fresh;
     DWORD* rs = state_.renderStates;
@@ -660,7 +664,7 @@ void Device9::SetDefaultState() {
     for (auto& m : state_.transforms)
         m = Identity();
     Surface9* rt = renderTargets_[0].Get();
-    ++stateSerial_;
+    Changed(kChangedAll);
     state_.viewport = {0, 0, rt != nullptr ? rt->Width() : pp_.BackBufferWidth,
                        rt != nullptr ? rt->Height() : pp_.BackBufferHeight, 0.0f, 1.0f};
     state_.scissor = {0, 0, static_cast<LONG>(state_.viewport.Width),
@@ -829,8 +833,17 @@ HRESULT Device9::Reset(D3DPRESENT_PARAMETERS* pp) {
 
 // ---- resource creation -------------------------------------------------------------
 
+namespace {
+// Also catches negative sizes, as from a damaged or upside-down video.
+bool PossibleSize(UINT width, UINT height) {
+    return width != 0 && height != 0 && width <= 16384 && height <= 16384;
+}
+} // namespace
+
 HRESULT Device9::CreateTexture(UINT width, UINT height, UINT levels, DWORD usage, D3DFORMAT format,
                                D3DPOOL pool, IDirect3DTexture9** texture, HANDLE*) {
+    if (!PossibleSize(width, height))
+        return D3DERR_INVALIDCALL;
     if (texture == nullptr || width == 0 || height == 0)
         return D3DERR_INVALIDCALL;
     FormatInfo info;
@@ -952,6 +965,8 @@ HRESULT Device9::CreateIndexBuffer(UINT length, DWORD usage, D3DFORMAT format, D
 HRESULT Device9::CreateRenderTarget(UINT width, UINT height, D3DFORMAT format,
                                     D3DMULTISAMPLE_TYPE multisample, DWORD quality, BOOL lockable,
                                     IDirect3DSurface9** surface, HANDLE*) {
+    if (!PossibleSize(width, height))
+        return D3DERR_INVALIDCALL;
     FormatInfo info;
     if (surface == nullptr || !LookupFormat(format, &info) || info.depth || info.compressed)
         return D3DERR_INVALIDCALL;
@@ -972,6 +987,8 @@ HRESULT Device9::CreateRenderTarget(UINT width, UINT height, D3DFORMAT format,
 HRESULT Device9::CreateDepthStencilSurface(UINT width, UINT height, D3DFORMAT format,
                                            D3DMULTISAMPLE_TYPE multisample, DWORD quality, BOOL,
                                            IDirect3DSurface9** surface, HANDLE*) {
+    if (!PossibleSize(width, height))
+        return D3DERR_INVALIDCALL;
     FormatInfo info;
     if (surface == nullptr || !LookupFormat(format, &info) || !info.depth)
         return D3DERR_INVALIDCALL;
@@ -990,6 +1007,8 @@ HRESULT Device9::CreateDepthStencilSurface(UINT width, UINT height, D3DFORMAT fo
 
 HRESULT Device9::CreateOffscreenPlainSurface(UINT width, UINT height, D3DFORMAT format, D3DPOOL pool,
                                              IDirect3DSurface9** surface, HANDLE*) {
+    if (!PossibleSize(width, height))
+        return D3DERR_INVALIDCALL;
     FormatInfo info;
     if (surface == nullptr || !LookupFormat(format, &info) || info.depth)
         return D3DERR_INVALIDCALL;
@@ -1047,15 +1066,48 @@ HRESULT Device9::CreateQuery(D3DQUERYTYPE type, IDirect3DQuery9** query) {
 
 // ---- state -----------------------------------------------------------------------
 
-DeviceState& Device9::Target() {
-    ++stateSerial_; // every setter goes through here
-    return recording_ != nullptr ? recording_->state : state_;
+DeviceState& Device9::Target(std::uint32_t changes) {
+    if (recording_ != nullptr)
+        return recording_->state;
+    Changed(changes);
+    return state_;
 }
+
+namespace {
+// The render states UploadConstants reads.
+bool FeedsConstants(DWORD state) {
+    switch (state) {
+    case D3DRS_ALPHATESTENABLE:
+    case D3DRS_ALPHAFUNC:
+    case D3DRS_ALPHAREF:
+    case D3DRS_FOGSTART:
+    case D3DRS_FOGEND:
+    case D3DRS_FOGCOLOR:
+    case D3DRS_FOGDENSITY:
+    case D3DRS_FOGENABLE:
+    case D3DRS_FOGTABLEMODE:
+    case D3DRS_FOGVERTEXMODE:
+    case D3DRS_RANGEFOGENABLE:
+    case D3DRS_CLIPPLANEENABLE:
+    case D3DRS_AMBIENT:
+    case D3DRS_TEXTUREFACTOR:
+        return true;
+    default:
+        return false;
+    }
+}
+// The world matrix only matters to the vertices.
+std::uint32_t TransformChanges(int slot) {
+    return slot == 24 ? kChangedVertexConstants : kChangedConstants;
+}
+} // namespace
 
 HRESULT Device9::SetRenderState(D3DRENDERSTATETYPE state, DWORD value) {
     if (static_cast<unsigned>(state) >= 256)
         return D3DERR_INVALIDCALL;
-    Target().renderStates[state] = value;
+    // Setting what is set already is common and costs a draw nothing.
+    if (recording_ != nullptr || state_.renderStates[state] != value)
+        Target(FeedsConstants(state) ? kChangedConstants : 0).renderStates[state] = value;
     if (StateMask* m = Mask())
         m->renderStates[state] = true;
     return D3D_OK;
@@ -1082,7 +1134,8 @@ HRESULT Device9::SetSamplerState(DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD 
     const int slot = SamplerSlot(sampler);
     if (slot < 0 || static_cast<unsigned>(type) >= 14)
         return D3DERR_INVALIDCALL;
-    Target().samplerStates[slot][type] = value;
+    if (recording_ != nullptr || state_.samplerStates[slot][type] != value)
+        Target(kChangedSamplers).samplerStates[slot][type] = value;
     if (StateMask* m = Mask())
         m->samplerStates[slot * 14 + type] = true;
     return D3D_OK;
@@ -1099,7 +1152,8 @@ HRESULT Device9::GetSamplerState(DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD*
 HRESULT Device9::SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE type, DWORD value) {
     if (stage >= 8 || static_cast<unsigned>(type) >= 33)
         return D3DERR_INVALIDCALL;
-    Target().textureStageStates[stage][type] = value;
+    if (recording_ != nullptr || state_.textureStageStates[stage][type] != value)
+        Target(kChangedConstants).textureStageStates[stage][type] = value;
     if (StateMask* m = Mask())
         m->textureStageStates[stage * 33 + type] = true;
     return D3D_OK;
@@ -1116,7 +1170,8 @@ HRESULT Device9::SetTexture(DWORD stage, IDirect3DBaseTexture9* texture) {
     const int slot = SamplerSlot(stage);
     if (slot < 0)
         return D3DERR_INVALIDCALL;
-    Target().textures[slot].Reset(texture);
+    if (recording_ != nullptr || state_.textures[slot].Get() != texture)
+        Target(0).textures[slot].Reset(texture);
     if (StateMask* m = Mask())
         m->textures[slot] = true;
     return D3D_OK;
@@ -1138,7 +1193,9 @@ HRESULT Device9::SetTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX* matr
         return D3DERR_INVALIDCALL;
     if (slot < 0)
         return D3D_OK; // world matrices 1..255 (vertex blending) are not emulated
-    Target().transforms[slot] = *matrix;
+    if (recording_ != nullptr ||
+        std::memcmp(&state_.transforms[slot], matrix, sizeof(*matrix)) != 0)
+        Target(TransformChanges(slot)).transforms[slot] = *matrix;
     if (StateMask* m = Mask())
         m->transforms[slot] = true;
     return D3D_OK;
@@ -1156,14 +1213,15 @@ HRESULT Device9::MultiplyTransform(D3DTRANSFORMSTATETYPE state, const D3DMATRIX*
     const int slot = TransformSlot(state);
     if (matrix == nullptr || slot < 0)
         return D3DERR_INVALIDCALL;
-    const D3DMATRIX result = Multiply(*matrix, Target().transforms[slot]);
+    const D3DMATRIX result = Multiply(*matrix, Target(0).transforms[slot]);
     return SetTransform(state, &result);
 }
 
 HRESULT Device9::SetViewport(const D3DVIEWPORT9* viewport) {
     if (viewport == nullptr)
         return D3DERR_INVALIDCALL;
-    Target().viewport = *viewport;
+    if (recording_ != nullptr || std::memcmp(&state_.viewport, viewport, sizeof(*viewport)) != 0)
+        Target(kChangedConstants).viewport = *viewport;
     if (StateMask* m = Mask())
         m->viewport = true;
     return D3D_OK;
@@ -1179,7 +1237,8 @@ HRESULT Device9::GetViewport(D3DVIEWPORT9* viewport) {
 HRESULT Device9::SetMaterial(const D3DMATERIAL9* material) {
     if (material == nullptr)
         return D3DERR_INVALIDCALL;
-    Target().material = *material;
+    if (recording_ != nullptr || std::memcmp(&state_.material, material, sizeof(*material)) != 0)
+        Target(kChangedVertexConstants).material = *material;
     if (StateMask* m = Mask())
         m->material = true;
     return D3D_OK;
@@ -1195,7 +1254,7 @@ HRESULT Device9::GetMaterial(D3DMATERIAL9* material) {
 HRESULT Device9::SetLight(DWORD index, const D3DLIGHT9* light) {
     if (light == nullptr)
         return D3DERR_INVALIDCALL;
-    Target().lights[index].light = *light;
+    Target(kChangedVertexConstants).lights[index].light = *light;
     if (StateMask* m = Mask())
         m->lights.push_back(index);
     return D3D_OK;
@@ -1210,7 +1269,7 @@ HRESULT Device9::GetLight(DWORD index, D3DLIGHT9* light) {
 }
 
 HRESULT Device9::LightEnable(DWORD index, BOOL enable) {
-    auto& entry = Target().lights[index];
+    auto& entry = Target(kChangedVertexConstants).lights[index];
     if (entry.light.Type == 0) { // D3D9 creates a default directional light
         entry.light.Type = D3DLIGHT_DIRECTIONAL;
         entry.light.Diffuse = {1, 1, 1, 0};
@@ -1233,7 +1292,7 @@ HRESULT Device9::GetLightEnable(DWORD index, BOOL* enable) {
 HRESULT Device9::SetClipPlane(DWORD index, const float* plane) {
     if (plane == nullptr || index >= 6)
         return D3DERR_INVALIDCALL;
-    std::memcpy(Target().clipPlanes[index], plane, sizeof(float) * 4);
+    std::memcpy(Target(kChangedConstants).clipPlanes[index], plane, sizeof(float) * 4);
     return D3D_OK;
 }
 
@@ -1275,7 +1334,7 @@ HRESULT Device9::GetCurrentTexturePalette(UINT* palette) {
 HRESULT Device9::SetScissorRect(const RECT* rect) {
     if (rect == nullptr)
         return D3DERR_INVALIDCALL;
-    Target().scissor = *rect;
+    Target(0).scissor = *rect;
     if (StateMask* m = Mask())
         m->scissor = true;
     return D3D_OK;
@@ -1302,8 +1361,8 @@ float Device9::GetNPatchMode() {
 }
 
 HRESULT Device9::SetVertexDeclaration(IDirect3DVertexDeclaration9* declaration) {
-    Target().declaration.Reset(static_cast<VertexDeclaration9*>(declaration));
-    Target().fvf = 0;
+    Target(0).declaration.Reset(static_cast<VertexDeclaration9*>(declaration));
+    Target(0).fvf = 0;
     if (StateMask* m = Mask())
         m->declaration = m->fvf = true;
     return D3D_OK;
@@ -1327,8 +1386,8 @@ HRESULT Device9::SetFVF(DWORD fvf) {
         decl.Attach(new VertexDeclaration9(this, FvfToDeclaration(fvf).data()));
         found = fvfDeclarations_.emplace(fvf, decl).first;
     }
-    Target().declaration = found->second;
-    Target().fvf = fvf;
+    Target(0).declaration = found->second;
+    Target(0).fvf = fvf;
     if (StateMask* m = Mask())
         m->declaration = m->fvf = true;
     return D3D_OK;
@@ -1342,7 +1401,8 @@ HRESULT Device9::GetFVF(DWORD* fvf) {
 }
 
 HRESULT Device9::SetVertexShader(IDirect3DVertexShader9* shader) {
-    Target().vertexShader.Reset(static_cast<VertexShader9*>(shader));
+    if (recording_ != nullptr || state_.vertexShader.Get() != shader)
+        Target(kChangedConstants).vertexShader.Reset(static_cast<VertexShader9*>(shader));
     if (StateMask* m = Mask())
         m->vertexShader = true;
     return D3D_OK;
@@ -1358,7 +1418,8 @@ HRESULT Device9::GetVertexShader(IDirect3DVertexShader9** shader) {
 }
 
 HRESULT Device9::SetPixelShader(IDirect3DPixelShader9* shader) {
-    Target().pixelShader.Reset(static_cast<PixelShader9*>(shader));
+    if (recording_ != nullptr || state_.pixelShader.Get() != shader)
+        Target(kChangedConstants).pixelShader.Reset(static_cast<PixelShader9*>(shader));
     if (StateMask* m = Mask())
         m->pixelShader = true;
     return D3D_OK;
@@ -1373,10 +1434,12 @@ HRESULT Device9::GetPixelShader(IDirect3DPixelShader9** shader) {
     return D3D_OK;
 }
 
-#define MDS_SET_CONST(member, maskMember, limit, type, width)                                     \
+#define MDS_SET_CONST(member, maskMember, limit, type, width, changes)                             \
     if (data == nullptr || start + count > (limit))                                                \
         return D3DERR_INVALIDCALL;                                                                 \
-    std::memcpy(&Target().member[start], data, sizeof(type) * (width) * count);                   \
+    if (recording_ != nullptr ||                                                                   \
+        std::memcmp(&state_.member[start], data, sizeof(type) * (width) * count) != 0)             \
+        std::memcpy(&Target(changes).member[start], data, sizeof(type) * (width) * count);         \
     if (StateMask* m = Mask())                                                                     \
         for (UINT i = 0; i < count; ++i)                                                           \
             m->maskMember[start + i] = true;                                                       \
@@ -1388,37 +1451,37 @@ HRESULT Device9::GetPixelShader(IDirect3DPixelShader9** shader) {
     return D3D_OK
 
 HRESULT Device9::SetVertexShaderConstantF(UINT start, const float* data, UINT count) {
-    MDS_SET_CONST(vsConstF, vsConstF, 256u, float, 4);
+    MDS_SET_CONST(vsConstF, vsConstF, 256u, float, 4, kChangedVertexConstants);
 }
 HRESULT Device9::GetVertexShaderConstantF(UINT start, float* data, UINT count) {
     MDS_GET_CONST(vsConstF, 256u, float, 4);
 }
 HRESULT Device9::SetVertexShaderConstantI(UINT start, const int* data, UINT count) {
-    MDS_SET_CONST(vsConstI, vsConstI, 16u, int, 4);
+    MDS_SET_CONST(vsConstI, vsConstI, 16u, int, 4, kChangedVertexConstants);
 }
 HRESULT Device9::GetVertexShaderConstantI(UINT start, int* data, UINT count) {
     MDS_GET_CONST(vsConstI, 16u, int, 4);
 }
 HRESULT Device9::SetVertexShaderConstantB(UINT start, const BOOL* data, UINT count) {
-    MDS_SET_CONST(vsConstB, vsConstB, 16u, BOOL, 1);
+    MDS_SET_CONST(vsConstB, vsConstB, 16u, BOOL, 1, kChangedVertexConstants);
 }
 HRESULT Device9::GetVertexShaderConstantB(UINT start, BOOL* data, UINT count) {
     MDS_GET_CONST(vsConstB, 16u, BOOL, 1);
 }
 HRESULT Device9::SetPixelShaderConstantF(UINT start, const float* data, UINT count) {
-    MDS_SET_CONST(psConstF, psConstF, 224u, float, 4);
+    MDS_SET_CONST(psConstF, psConstF, 224u, float, 4, kChangedPixelConstants);
 }
 HRESULT Device9::GetPixelShaderConstantF(UINT start, float* data, UINT count) {
     MDS_GET_CONST(psConstF, 224u, float, 4);
 }
 HRESULT Device9::SetPixelShaderConstantI(UINT start, const int* data, UINT count) {
-    MDS_SET_CONST(psConstI, psConstI, 16u, int, 4);
+    MDS_SET_CONST(psConstI, psConstI, 16u, int, 4, kChangedPixelConstants);
 }
 HRESULT Device9::GetPixelShaderConstantI(UINT start, int* data, UINT count) {
     MDS_GET_CONST(psConstI, 16u, int, 4);
 }
 HRESULT Device9::SetPixelShaderConstantB(UINT start, const BOOL* data, UINT count) {
-    MDS_SET_CONST(psConstB, psConstB, 16u, BOOL, 1);
+    MDS_SET_CONST(psConstB, psConstB, 16u, BOOL, 1, kChangedPixelConstants);
 }
 HRESULT Device9::GetPixelShaderConstantB(UINT start, BOOL* data, UINT count) {
     MDS_GET_CONST(psConstB, 16u, BOOL, 1);
@@ -1428,7 +1491,7 @@ HRESULT Device9::SetStreamSource(UINT stream, IDirect3DVertexBuffer9* buffer, UI
                                  UINT stride) {
     if (stream >= kMaxStreams)
         return D3DERR_INVALIDCALL;
-    auto& s = Target().streams[stream];
+    auto& s = Target(0).streams[stream];
     s.buffer.Reset(static_cast<VertexBuffer9*>(buffer));
     s.offset = offset;
     s.stride = stride;
@@ -1453,7 +1516,7 @@ HRESULT Device9::GetStreamSource(UINT stream, IDirect3DVertexBuffer9** buffer, U
 HRESULT Device9::SetStreamSourceFreq(UINT stream, UINT divider) {
     if (stream >= kMaxStreams)
         return D3DERR_INVALIDCALL;
-    Target().streams[stream].frequency = divider; // see InstanceCount / PrepareDraw
+    Target(0).streams[stream].frequency = divider; // see InstanceCount / PrepareDraw
     return D3D_OK;
 }
 
@@ -1465,7 +1528,7 @@ HRESULT Device9::GetStreamSourceFreq(UINT stream, UINT* divider) {
 }
 
 HRESULT Device9::SetIndices(IDirect3DIndexBuffer9* indices) {
-    Target().indices.Reset(static_cast<IndexBuffer9*>(indices));
+    Target(0).indices.Reset(static_cast<IndexBuffer9*>(indices));
     if (StateMask* m = Mask())
         m->indices = true;
     return D3D_OK;
@@ -1482,130 +1545,94 @@ HRESULT Device9::GetIndices(IDirect3DIndexBuffer9** indices) {
 
 // ---- state blocks ------------------------------------------------------------------
 
-void Device9::Capture(DeviceState* dst, const StateMask* mask) {
-    const DeviceState& src = state_;
-    const StateMask& m = *mask;
-    for (int i = 0; i < 256; ++i)
-        if (m.renderStates[i])
+namespace {
+// Copies what `mask` owns.  Returns what the copies changed (kChanged*).
+std::uint32_t CopyState(const DeviceState& src, const StateMask& mask, DeviceState* dst) {
+    const StateMask::Lists& m = mask.Entries();
+    std::uint32_t changes = 0;
+    for (const std::uint16_t i : m.renderStates)
+        if (dst->renderStates[i] != src.renderStates[i]) {
             dst->renderStates[i] = src.renderStates[i];
-    for (int s = 0; s < kMaxSamplers; ++s)
-        for (int t = 0; t < 14; ++t)
-            if (m.samplerStates[s * 14 + t])
-                dst->samplerStates[s][t] = src.samplerStates[s][t];
-    for (int s = 0; s < 8; ++s)
-        for (int t = 0; t < 33; ++t)
-            if (m.textureStageStates[s * 33 + t])
-                dst->textureStageStates[s][t] = src.textureStageStates[s][t];
-    for (int i = 0; i < kTransformSlots; ++i)
-        if (m.transforms[i])
-            dst->transforms[i] = src.transforms[i];
-    for (int i = 0; i < kMaxSamplers; ++i)
-        if (m.textures[i])
-            dst->textures[i] = src.textures[i];
-    if (m.vertexShader)
-        dst->vertexShader = src.vertexShader;
-    if (m.pixelShader)
-        dst->pixelShader = src.pixelShader;
-    if (m.declaration)
-        dst->declaration = src.declaration;
-    if (m.fvf)
+            changes |= FeedsConstants(i) ? kChangedConstants : 0u;
+        }
+    for (const std::uint16_t i : m.samplerStates)
+        if (dst->samplerStates[i / 14][i % 14] != src.samplerStates[i / 14][i % 14]) {
+            dst->samplerStates[i / 14][i % 14] = src.samplerStates[i / 14][i % 14];
+            changes |= kChangedSamplers;
+        }
+    for (const std::uint16_t i : m.textureStageStates)
+        if (dst->textureStageStates[i / 33][i % 33] != src.textureStageStates[i / 33][i % 33]) {
+            dst->textureStageStates[i / 33][i % 33] = src.textureStageStates[i / 33][i % 33];
+            changes |= kChangedConstants;
+        }
+    const auto copy = [&](void* to, const void* from, std::size_t bytes, std::uint32_t change) {
+        if (std::memcmp(to, from, bytes) != 0) {
+            std::memcpy(to, from, bytes);
+            changes |= change;
+        }
+    };
+    for (const std::uint16_t i : m.transforms)
+        copy(&dst->transforms[i], &src.transforms[i], sizeof(D3DMATRIX), TransformChanges(i));
+    const auto refer = [&](auto& to, const auto& from, std::uint32_t change) {
+        if (to.Get() != from.Get()) {
+            to = from;
+            changes |= change;
+        }
+    };
+    for (const std::uint16_t i : m.textures)
+        refer(dst->textures[i], src.textures[i], 0);
+    if (mask.vertexShader)
+        refer(dst->vertexShader, src.vertexShader, kChangedConstants);
+    if (mask.pixelShader)
+        refer(dst->pixelShader, src.pixelShader, kChangedConstants);
+    if (mask.declaration)
+        refer(dst->declaration, src.declaration, 0);
+    if (mask.fvf)
         dst->fvf = src.fvf;
-    for (int i = 0; i < 256; ++i)
-        if (m.vsConstF[i])
-            std::memcpy(dst->vsConstF[i], src.vsConstF[i], 16);
-    for (int i = 0; i < 224; ++i)
-        if (m.psConstF[i])
-            std::memcpy(dst->psConstF[i], src.psConstF[i], 16);
-    for (int i = 0; i < 16; ++i) {
-        if (m.vsConstI[i])
-            std::memcpy(dst->vsConstI[i], src.vsConstI[i], 16);
-        if (m.psConstI[i])
-            std::memcpy(dst->psConstI[i], src.psConstI[i], 16);
-        if (m.vsConstB[i])
-            dst->vsConstB[i] = src.vsConstB[i];
-        if (m.psConstB[i])
-            dst->psConstB[i] = src.psConstB[i];
+    for (const auto& run : m.vsConstF) // first register, count
+        copy(dst->vsConstF[run.first], src.vsConstF[run.first], std::size_t(run.second) * 16,
+             kChangedVertexConstants);
+    for (const auto& run : m.psConstF)
+        copy(dst->psConstF[run.first], src.psConstF[run.first], std::size_t(run.second) * 16,
+             kChangedPixelConstants);
+    for (const std::uint16_t i : m.vsConstI)
+        copy(dst->vsConstI[i], src.vsConstI[i], 16, kChangedVertexConstants);
+    for (const std::uint16_t i : m.psConstI)
+        copy(dst->psConstI[i], src.psConstI[i], 16, kChangedPixelConstants);
+    for (const std::uint16_t i : m.vsConstB)
+        copy(&dst->vsConstB[i], &src.vsConstB[i], sizeof(BOOL), kChangedVertexConstants);
+    for (const std::uint16_t i : m.psConstB)
+        copy(&dst->psConstB[i], &src.psConstB[i], sizeof(BOOL), kChangedPixelConstants);
+    for (const std::uint16_t i : m.streams) {
+        refer(dst->streams[i].buffer, src.streams[i].buffer, 0);
+        dst->streams[i].offset = src.streams[i].offset;
+        dst->streams[i].stride = src.streams[i].stride;
+        dst->streams[i].frequency = src.streams[i].frequency;
     }
-    for (int i = 0; i < kMaxStreams; ++i)
-        if (m.streams[i])
-            dst->streams[i] = src.streams[i];
-    if (m.indices)
-        dst->indices = src.indices;
-    if (m.viewport)
-        dst->viewport = src.viewport;
-    if (m.scissor)
+    if (mask.indices)
+        refer(dst->indices, src.indices, 0);
+    if (mask.viewport)
+        copy(&dst->viewport, &src.viewport, sizeof(src.viewport), kChangedConstants);
+    if (mask.scissor)
         dst->scissor = src.scissor;
-    if (m.material)
-        dst->material = src.material;
-    for (DWORD l : m.lights) {
+    if (mask.material)
+        copy(&dst->material, &src.material, sizeof(src.material), kChangedVertexConstants);
+    for (const DWORD l : mask.lights) {
         auto it = src.lights.find(l);
-        if (it != src.lights.end())
+        if (it != src.lights.end()) {
             dst->lights[l] = it->second;
+            changes |= kChangedVertexConstants;
+        }
     }
+    return changes;
 }
+} // namespace
 
+void Device9::Capture(DeviceState* dst, const StateMask* mask) { CopyState(state_, *mask, dst); }
+
+// Writes the live state even while recording (matches D3D9 closely enough).
 void Device9::Apply(const DeviceState& src, const StateMask& m) {
-    ++stateSerial_;
-    DeviceState* saved = &state_;
-    // Apply writes the live state even while recording (matches D3D9 closely enough).
-    DeviceState& dst = *saved;
-    for (int i = 0; i < 256; ++i)
-        if (m.renderStates[i])
-            dst.renderStates[i] = src.renderStates[i];
-    for (int s = 0; s < kMaxSamplers; ++s)
-        for (int t = 0; t < 14; ++t)
-            if (m.samplerStates[s * 14 + t])
-                dst.samplerStates[s][t] = src.samplerStates[s][t];
-    for (int s = 0; s < 8; ++s)
-        for (int t = 0; t < 33; ++t)
-            if (m.textureStageStates[s * 33 + t])
-                dst.textureStageStates[s][t] = src.textureStageStates[s][t];
-    for (int i = 0; i < kTransformSlots; ++i)
-        if (m.transforms[i])
-            dst.transforms[i] = src.transforms[i];
-    for (int i = 0; i < kMaxSamplers; ++i)
-        if (m.textures[i])
-            dst.textures[i] = src.textures[i];
-    if (m.vertexShader)
-        dst.vertexShader = src.vertexShader;
-    if (m.pixelShader)
-        dst.pixelShader = src.pixelShader;
-    if (m.declaration)
-        dst.declaration = src.declaration;
-    if (m.fvf)
-        dst.fvf = src.fvf;
-    for (int i = 0; i < 256; ++i)
-        if (m.vsConstF[i])
-            std::memcpy(dst.vsConstF[i], src.vsConstF[i], 16);
-    for (int i = 0; i < 224; ++i)
-        if (m.psConstF[i])
-            std::memcpy(dst.psConstF[i], src.psConstF[i], 16);
-    for (int i = 0; i < 16; ++i) {
-        if (m.vsConstI[i])
-            std::memcpy(dst.vsConstI[i], src.vsConstI[i], 16);
-        if (m.psConstI[i])
-            std::memcpy(dst.psConstI[i], src.psConstI[i], 16);
-        if (m.vsConstB[i])
-            dst.vsConstB[i] = src.vsConstB[i];
-        if (m.psConstB[i])
-            dst.psConstB[i] = src.psConstB[i];
-    }
-    for (int i = 0; i < kMaxStreams; ++i)
-        if (m.streams[i])
-            dst.streams[i] = src.streams[i];
-    if (m.indices)
-        dst.indices = src.indices;
-    if (m.viewport)
-        dst.viewport = src.viewport;
-    if (m.scissor)
-        dst.scissor = src.scissor;
-    if (m.material)
-        dst.material = src.material;
-    for (DWORD l : m.lights) {
-        auto it = src.lights.find(l);
-        if (it != src.lights.end())
-            dst.lights[l] = it->second;
-    }
+    Changed(CopyState(src, m, &state_));
 }
 
 HRESULT Device9::CreateStateBlock(D3DSTATEBLOCKTYPE, IDirect3DStateBlock9** block) {
@@ -1646,7 +1673,7 @@ HRESULT Device9::SetRenderTarget(DWORD index, IDirect3DSurface9* surface) {
     renderTargets_[index].Reset(s);
     if (index == 0) {
         // D3D9 resets the viewport and scissor rect to the new target.
-        ++stateSerial_;
+        Changed(kChangedAll);
         state_.viewport = {0, 0, s->Width(), s->Height(), 0.0f, 1.0f};
         state_.scissor = {0, 0, static_cast<LONG>(s->Width()), static_cast<LONG>(s->Height())};
     }
@@ -1803,27 +1830,31 @@ void Device9::FlushResources() {
 }
 
 rhi::Shader* Device9::FfpVertexShader(const FfpVertexKey& key) {
+    if (rhi::Shader* recent = lastFfpVertex_.Find(key))
+        return recent;
     const std::string id = "v" + key.Serialize();
     auto found = ffpShaders_.find(id);
     if (found != ffpShaders_.end())
-        return found->second.get();
+        return lastFfpVertex_.Add(key, found->second.get());
     std::unique_ptr<rhi::Shader> shader(
         InternalShader(BuildFfpVertexHlsl(key).c_str(), rhi::ShaderStage::Vertex));
     auto* raw = shader.get();
     ffpShaders_.emplace(id, std::move(shader));
-    return raw;
+    return lastFfpVertex_.Add(key, raw);
 }
 
 rhi::Shader* Device9::FfpPixelShader(const FfpPixelKey& key) {
+    if (rhi::Shader* recent = lastFfpPixel_.Find(key))
+        return recent;
     const std::string id = "p" + key.Serialize();
     auto found = ffpShaders_.find(id);
     if (found != ffpShaders_.end())
-        return found->second.get();
+        return lastFfpPixel_.Add(key, found->second.get());
     std::unique_ptr<rhi::Shader> shader(
         InternalShader(BuildFfpPixelHlsl(key).c_str(), rhi::ShaderStage::Pixel));
     auto* raw = shader.get();
     ffpShaders_.emplace(id, std::move(shader));
-    return raw;
+    return lastFfpPixel_.Add(key, raw);
 }
 
 // With multisampling DX11 / DX12 draw lines as rectangles 1.4 pixels wide, D3D9
@@ -1977,11 +2008,14 @@ rhi::Pipeline* Device9::ResolvePipeline(rhi::Shader* vs, rhi::Shader* ps,
 
 void Device9::UploadConstants(bool ffpVertex, bool ffpPixel) {
     const int ffp = (ffpVertex ? 1 : 0) | (ffpPixel ? 2 : 0);
-    if (constantsValid_[0] && constantsValid_[1] && uploadedSerial_ == stateSerial_ &&
-        uploadedFfp_ == ffp)
-        return; // nothing that feeds the registers changed since the last draw
-    uploadedSerial_ = stateSerial_;
+    // Only the stages whose registers may have changed since the last draw.
+    const bool stale[2] = {
+        !constantsValid_[0] || uploadedFfp_ != ffp || (changes_ & kChangedVertexConstants) != 0,
+        !constantsValid_[1] || uploadedFfp_ != ffp || (changes_ & kChangedPixelConstants) != 0};
+    changes_ &= ~std::uint32_t(kChangedConstants);
     uploadedFfp_ = ffp;
+    if (!stale[0] && !stale[1])
+        return;
     rhi::Float4 regs[rhi::kMaxConstantRegisters];
     const D3DVIEWPORT9& v = state_.viewport;
     const rhi::Float4 halfPixel = {v.Width > 0 ? 1.0f / v.Width : 0.0f,
@@ -2089,7 +2123,8 @@ void Device9::UploadConstants(bool ffpVertex, bool ffpPixel) {
 
     // ---- vertex stage ----
     std::memset(regs, 0, sizeof(regs));
-    if (!ffpVertex) {
+    if (!stale[0]) {
+    } else if (!ffpVertex) {
         std::memcpy(regs, state_.vsConstF, sizeof(state_.vsConstF));
         ints(state_.vsConstI, state_.vsConstB);
         overlay(state_.vertexShader->Translated());
@@ -2137,10 +2172,14 @@ void Device9::UploadConstants(bool ffpVertex, bool ffpPixel) {
     }
     regs[kConstHalfPixel] = halfPixel;
     regs[kConstAlphaTest] = alphaTest;
-    commit(0);
+    if (stale[0])
+        commit(0);
+    if (!stale[1])
+        return;
 
     // ---- pixel stage ----
-    std::memset(regs, 0, sizeof(regs));
+    if (stale[0])
+        std::memset(regs, 0, sizeof(regs));
     if (!ffpPixel) {
         std::memcpy(regs, state_.psConstF, sizeof(state_.psConstF));
         ints(state_.psConstI, state_.psConstB);
@@ -2157,6 +2196,8 @@ void Device9::UploadConstants(bool ffpVertex, bool ffpPixel) {
 
 void Device9::BindTexturesAndSamplers(bool) {
     auto& ctx = Context();
+    const bool samplers = !samplersValid_ || (changes_ & kChangedSamplers) != 0;
+    samplersValid_ = true;
     for (int slot = 0; slot < kMaxSamplers; ++slot) {
         const bool vertex = slot >= 16;
         const rhi::ShaderStage stage = vertex ? rhi::ShaderStage::Vertex : rhi::ShaderStage::Pixel;
@@ -2166,9 +2207,11 @@ void Device9::BindTexturesAndSamplers(bool) {
             ctx.SetTexture(stage, index, texture);
             boundTextures_[slot] = texture;
         }
-        ctx.SetSampler(stage, index, SamplerFromState(state_.samplerStates[slot]));
+        if (samplers)
+            ctx.SetSampler(stage, index, SamplerFromState(state_.samplerStates[slot]));
     }
     texturesValid_ = true;
+    changes_ &= ~std::uint32_t(kChangedSamplers);
 }
 
 void Device9::ReportStats() {
@@ -2552,7 +2595,13 @@ bool Device9::SkinVertices(IDirect3DVertexBuffer9* mainVertices, IDirect3DVertex
     std::uint32_t color = 0; // the CPU copy has it, whatever the pose
     std::memcpy(&color, edge->LastData().data() + 12, 4);
     std::uint64_t uploaded = 0;
-    const bool done = skinner_.Run(*rhi_, Context(), state, input, static_cast<std::uint32_t>(stride), color, &uploaded);
+    bool done = skinner_.Run(*rhi_, Context(), state, input, static_cast<std::uint32_t>(stride),
+                             color, &uploaded);
+    if (done && !state.checked) {
+        // Once per model: a driver that gets it wrong leaves the model to the CPU.
+        done = Skinner::Agrees(*rhi_, state, input, static_cast<std::uint32_t>(stride));
+        state.checked = true;
+    }
     stats_.bufferBytes += uploaded;
     InvalidateBindings(); // D3D11 dropped the render targets
     if (!done) {
@@ -2845,12 +2894,12 @@ bool Device9::PrepareDraw(D3DPRIMITIVETYPE type) {
         }
         derivedLayout_ = decl->RhiElements();
         AppendDerived(derived, &derivedLayout_);
+        // The pass binds its own pipeline/constants/textures.
+        constantsValid_[0] = constantsValid_[1] = false;
+        texturesValid_ = samplersValid_ = false;
         if (!nativePass_->Apply(ctx, HostPipelineDesc(ToTopology(type)), derivedLayout_))
             return skip("SM6 effect pass could not be applied");
         BindDerived(derived);
-        // The pass bound its own pipeline/constants/textures.
-        constantsValid_[0] = constantsValid_[1] = false;
-        texturesValid_ = false;
         for (UINT i = 0; i < kMaxStreams; ++i) {
             const auto& s = state_.streams[i];
             if (i == 0 && upActive_)
@@ -2882,7 +2931,8 @@ bool Device9::PrepareDraw(D3DPRIMITIVETYPE type) {
     const bool ffpPixel = !state_.pixelShader;
     if (!ffpVertex) {
         const auto& t = state_.vertexShader->Translated();
-        std::vector<InputKind> kinds;
+        std::vector<InputKind>& kinds = inputKinds_;
+        kinds.clear();
         for (const auto& in : t.inputs) {
             if (kinds.size() <= in.reg)
                 kinds.resize(in.reg + 1, InputKind::Float);
@@ -2935,7 +2985,8 @@ bool Device9::PrepareDraw(D3DPRIMITIVETYPE type) {
         vs = FfpVertexShader(key);
     }
     if (!ffpPixel) {
-        ps = state_.pixelShader->Compiled({}, nullptr);
+        static const std::vector<InputKind> kNone;
+        ps = state_.pixelShader->Compiled(kNone, nullptr);
     } else {
         FfpPixelKey key;
         key.specularEnable = state_.renderStates[D3DRS_SPECULARENABLE] != 0;
@@ -3766,21 +3817,34 @@ HRESULT Device9::Blit(Surface9* source, const RECT& sourceRect,
     // mip level is first copied into a scratch 2D texture of its size.
     if (source->Face() != 0 || source->Level() != 0 ||
         src->Desc().kind != rhi::TextureKind::Tex2D) {
-        rhi::TextureDesc sd;
-        sd.width = source->Width();
-        sd.height = source->Height();
-        sd.format = src->Desc().format;
-        sd.bindFlags = rhi::BindShaderResource;
-        const auto key = std::make_tuple(sd.width, sd.height, static_cast<int>(sd.format));
-        auto found = blitScratch_.find(key);
-        if (found == blitScratch_.end())
-            found = blitScratch_.emplace(key, rhi_->CreateTexture(sd, nullptr, 0)).first;
-        if (found->second == nullptr)
+        rhi::Texture* scratch =
+            ScratchTexture(source->Width(), source->Height(), src->Desc().format);
+        if (scratch == nullptr)
             return D3DERR_OUTOFVIDEOMEMORY;
-        Context().CopyTextureSubresource(found->second.get(), 0, 0, src, source->Face(),
-                                         source->Level());
-        src = found->second.get();
+        Context().CopyTextureSubresource(scratch, 0, 0, src, source->Face(), source->Level());
+        src = scratch;
     }
+    return BlitTexture(src, sourceRect, destRef, destRect, linear, output);
+}
+
+rhi::Texture* Device9::ScratchTexture(UINT width, UINT height, rhi::Format format) {
+    const auto key = std::make_tuple(width, height, static_cast<int>(format));
+    auto found = blitScratch_.find(key);
+    if (found == blitScratch_.end()) {
+        rhi::TextureDesc sd;
+        sd.width = width;
+        sd.height = height;
+        sd.format = format;
+        sd.bindFlags = rhi::BindShaderResource;
+        found = blitScratch_.emplace(key, rhi_->CreateTexture(sd, nullptr, 0)).first;
+    }
+    return found->second.get();
+}
+
+HRESULT Device9::BlitTexture(rhi::Texture* src, const RECT& sourceRect,
+                             const rhi::RenderTargetRef& destRef, const RECT& destRect, bool linear,
+                             const rhi::Float4* output) {
+    rhi::Texture* dest = destRef.texture;
     auto& ctx = Context();
     rhi::PipelineDesc d;
     const bool hdr = output != nullptr && blitHdrPs_ != nullptr;
@@ -3825,7 +3889,7 @@ HRESULT Device9::Blit(Surface9* source, const RECT& sourceRect,
         ctx.SetVertexBuffer(i, nullptr, 0, 0);
     ctx.Draw(4, 0);
     bindingsValid_ = false;
-    texturesValid_ = false;
+    texturesValid_ = samplersValid_ = false;
     constantsValid_[0] = constantsValid_[1] = false;
     return D3D_OK;
 }
@@ -3870,6 +3934,33 @@ HRESULT Device9::StretchRect(IDirect3DSurface9* source, const RECT* sourceRect,
     }
     if (src->RhiTexture() == nullptr) {
         // CPU source: upload into the destination region.
+        if (sr.right - sr.left != dr.right - dr.left || sr.bottom - sr.top != dr.bottom - dr.top) {
+            // Another size: through a texture of its own.
+            const FormatInfo& format = src->Format();
+            rhi::Texture* scratch =
+                format.compressed || format.rhiFormat == rhi::Format::Unknown
+                    ? nullptr
+                    : ScratchTexture(src->Width(), src->Height(), format.rhiFormat);
+            if (scratch == nullptr)
+                return D3DERR_INVALIDCALL;
+            const std::uint8_t* pixels = src->Shadow().data();
+            std::uint32_t pitch = src->Pitch();
+            std::vector<std::uint8_t> converted;
+            if (format.convert) {
+                const std::uint32_t row = src->Width() * rhi::FormatSize(format.rhiFormat);
+                converted.resize(std::size_t(row) * src->Height());
+                ConvertToRhi(format, pixels, pitch, converted.data(), row, src->Width(),
+                             src->Height());
+                pixels = converted.data();
+                pitch = row;
+            }
+            Context().UpdateTexture(scratch, 0, nullptr, pixels, pitch);
+            const HRESULT hr = BlitTexture(scratch, sr, dst->TargetRef(), dr,
+                                           filter != D3DTEXF_POINT && filter != D3DTEXF_NONE);
+            if (SUCCEEDED(hr))
+                dst->MarkGpuWritten();
+            return hr;
+        }
         auto& s = src->Shadow();
         auto& d = dst->Shadow();
         if (src->Format().format == dst->Format().format) {

@@ -94,6 +94,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0
         return 0;
 
+    if (RenderBackendGpuSkinningFailed())
+        MessageBoxW(
+            static_cast<HWND>(app->Hwnd()),
+            app->EnglishUI() != 0
+                ? L"The program ended right after it began to skin models on the GPU, so that "
+                  L"setting "
+                  L"was turned off.\nIt can be turned on again under File > Render settings."
+                : L"\u524D\u56DE\u306F\u3001GPU "
+                  L"\u3067\u306E\u30E2\u30C7\u30EB\u5909\u5F62\u3092\u59CB\u3081\u3066\u3059\u3050"
+                  L"\u306B\u7570\u5E38\u7D42\u4E86\u3057\u305F\u305F\u3081\u3001\u3053\u306E\u8A2D"
+                  L"\u5B9A\u3092\u30AA\u30D5\u306B\u3057\u307E\u3057\u305F\u3002"
+                  L"\n\u30D5\u30A1\u30A4\u30EB \u2192 "
+                  L"\u63CF\u753B\u8A2D\u5B9A\u304B\u3089\u3001\u3082\u3046\u4E00\u5EA6\u30AA\u30F3"
+                  L"\u306B\u3067\u304D\u307E\u3059\u3002",
+            L"MikuDanceStudio", MB_OK | MB_ICONINFORMATION);
     OfferAutoSaveRecovery(app); // copies of a session that did not end normally
     StartScenePlugins(app);     // plugins\*.dll
 

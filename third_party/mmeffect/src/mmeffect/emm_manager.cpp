@@ -24,6 +24,7 @@
 #include "model_data.h"
 #include "sas_exec.h"
 
+#include "mikudancestudio/load_times.hpp"
 #include "../include/MMDExport.h"  // ExpGetPmd*/ExpGetAcs* host enumeration
 
 namespace mme {
@@ -2042,6 +2043,10 @@ void MmeAutoLoadEmmForPmm(const char* pmmAnsi)
         return;
     }
     MmeLogWrite(("AutoLoading: " + emmPath + "\n\n").c_str(), 0);
+    namespace load_times = mikudancestudio::load_times;
+    const load_times::Timer timer(load_times::kEffects,
+                                  load_times::g_effectsPending ? &load_times::g_load : nullptr);
+    load_times::g_effectsPending = false;
     g_loadingProject = true;
     MmeEmmLoad(emmPath.c_str());
     g_loadingProject = false;

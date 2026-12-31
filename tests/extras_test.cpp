@@ -268,6 +268,7 @@ void TestPaste(Fixture& f) {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // keep the progress when something crashes
     try {
         TestStretch();
         std::puts("stretch passed");

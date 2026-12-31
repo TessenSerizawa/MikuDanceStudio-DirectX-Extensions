@@ -157,6 +157,7 @@ void OnDeviceCreated(MMDApp* app, HWND hwnd) {
         window = static_cast<HWND>(app->Hwnd());
     MmeHostSetPathProviders(&MmdModelPathW, &MmdAcsPathW);
     MmeHostSetParticleGuard(RenderBackendParticleGuard() ? 1 : 0);
+    g_gpuSkinningRan = &RenderBackendGpuSkinningRan;
     SetSkinningOptions(RenderBackendSmoothOutline(), RenderBackendGpuSkinning());
     MmeHostSetMainWindow(window);
     MmeHostSetDrawnWindow(window);

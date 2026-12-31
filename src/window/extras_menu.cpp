@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cwchar>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -18,11 +19,16 @@
 #include "mikudancestudio/model_tools.hpp"
 #include "mikudancestudio/playback_speed.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/edit_history.hpp"
+#include "mikudancestudio/scene_export.hpp"
 #include "mikudancestudio/scenes.hpp"
+#include "mikudancestudio/shortcuts.hpp"
 #include "mikudancestudio/simple_form.hpp"
 #include "mikudancestudio/timeline_view.hpp"
 
 namespace mikudancestudio {
+void AviBgOverlayRefresh(MMDApp* app); // bg_overlay.cpp
+
 namespace {
 
 enum : unsigned {
@@ -41,6 +47,14 @@ enum : unsigned {
     kSceneRename,
     kSceneExport,
     kSceneDelete,
+    kSlower, // these four only by key
+    kFaster,
+    kPreviousScene,
+    kNextScene,
+    kExportScenes,
+    kVideoOffset,
+    kSettings,
+    kShortcuts,
     kSceneFirst = kExtrasMenuFirst + 0x100, // one for each scene
     kSceneLast = kSceneFirst + 98,
 };
@@ -322,6 +336,164 @@ void DeleteScene(MMDApp* app) {
         scenes::Remove(app, scenes::Current());
 }
 
+void AskVideoOffset(MMDApp* app) {
+    std::vector<FormField> fields(2);
+    fields[0].kind = FormField::Kind::Note;
+    fields[0].label =
+        Text(app,
+             L"\u6B63\u306E\u6570\u3067\u9045\u304F\u3001\u8CA0\u306E\u6570\u3067\u65E9\u304F\u59CB"
+             L"\u307E\u308A\u307E\u3059\u3002\n\u59CB\u307E\u308B\u524D\u306F\u3001\u52D5\u753B"
+             L"\u306E\u6700\u521D\u306E\u753B\u50CF\u3092\u8868\u793A\u3057\u307E\u3059\u3002",
+             L"Positive: starts later, negative: earlier.\nBefore it starts its first picture is "
+             L"shown.");
+    fields[1].label =
+        Text(app, L"\u305A\u3089\u3059\u30D5\u30EC\u30FC\u30E0\u6570", L"Frames to move");
+    fields[1].text = std::to_wstring(scenes::g_videoOffset);
+    if (!AskForm(Main(app),
+                 Text(app,
+                      L"\u80CC\u666F\u52D5\u753B\u306E\u958B\u59CB\u4F4D\u7F6E\u3092\u8ABF\u6574",
+                      L"Move the start of the background video"),
+                 &fields, app->EnglishUI() != 0))
+        return;
+    const int offset = _wtoi(fields[1].text.c_str());
+    if (offset < -scenes::kMaxVideoOffset || offset > scenes::kMaxVideoOffset) {
+        Tell(app, Text(app, L"\u6570\u304C\u5927\u304D\u3059\u304E\u307E\u3059\u3002",
+                       L"The number is too large."));
+        return;
+    }
+    if (offset == scenes::g_videoOffset)
+        return;
+    scenes::g_videoOffset = offset;
+    AviBgOverlayRefresh(app);
+    app->SceneModified() = 1;
+    app->state.messageSeen = 1; // draw a frame
+    InvalidateRect(Main(app), nullptr, FALSE);
+}
+
+void AskSettings(MMDApp* app) {
+    wchar_t path[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring ini(path, length < MAX_PATH ? length : 0);
+    ini = ini.substr(0, ini.find_last_of(L'\\') + 1) + L"Data\\Renderer.ini";
+    struct Setting {
+        const wchar_t *section, *key;
+        int preset, low, high; // high 1: a check box
+        const wchar_t *japanese, *english;
+    };
+    static const Setting settings[] = {
+        {L"Edit", L"ModelUndoSteps", 60, 30, 1000,
+         L"\u5143\u306B\u623B\u3059\u56DE\u6570\uFF1A\u30E2\u30C7\u30EB", L"Undo steps: models"},
+        {L"Edit", L"CameraUndoSteps", 60, 1, 1000,
+         L"\u5143\u306B\u623B\u3059\u56DE\u6570\uFF1A\u30AB\u30E1\u30E9\u306A\u3069",
+         L"Undo steps: camera and so on"},
+        {L"Edit", L"CameraUndo", 1, 0, 1,
+         L"\u30AB\u30E1\u30E9\u3092\u5143\u306B\u623B\u305B\u308B\u3088\u3046\u306B\u3059\u308B",
+         L"Undo for the camera"},
+        {L"Edit", L"SceneUndo", 1, 0, 1,
+         L"\u7167\u660E\u3001\u5F71\u3001\u91CD\u529B\u3001\u30A2\u30AF\u30BB\u30B5\u30EA\u3092"
+         L"\u5143\u306B\u623B\u305B\u308B\u3088\u3046\u306B\u3059\u308B",
+         L"Undo for light, shadow, gravity and accessories"},
+        {L"Edit", L"MorphUndo", 1, 0, 1,
+         L"\u8868\u60C5\u3092\u5143\u306B\u623B\u305B\u308B\u3088\u3046\u306B\u3059\u308B",
+         L"Undo for morphs"},
+        {L"Edit", L"PlaybackSpeedKeepPitch", 1, 0, 1,
+         L"\u518D\u751F\u901F\u5EA6\u3092\u5909\u3048\u3066\u3082\u97F3\u306E\u9AD8\u3055\u3092"
+         L"\u4FDD\u3064",
+         L"Keep the pitch at other playback speeds"},
+        {L"Video", L"Mp4Mbps", 0, 0, 1000, L"MP4 \u306E\u30D3\u30C3\u30C8\u30EC\u30FC\u30C8 (Mbps)",
+         L"Bit rate of MP4 (Mbps)"},
+    };
+    std::vector<FormField> fields;
+    for (const Setting& s : settings) {
+        FormField field;
+        const int value =
+            static_cast<int>(GetPrivateProfileIntW(s.section, s.key, s.preset, ini.c_str()));
+        field.label = Text(app, s.japanese, s.english);
+        if (s.high == 1) {
+            field.kind = FormField::Kind::Check;
+            field.choice = value != 0;
+        } else {
+            field.text = std::to_wstring(value);
+        }
+        fields.push_back(field);
+    }
+    FormField note;
+    note.kind = FormField::Kind::Note;
+    note.label = Text(
+        app,
+        L"\u30E2\u30C7\u30EB\u306E\u56DE\u6570\u306F 30\uFF5E1000 "
+        L"\u3067\u3001\u6B21\u306B\u8D77\u52D5\u3057\u305F\u3068\u304D\u304B\u3089\u5909\u308F"
+        L"\u308A\u307E\u3059\u3002\n\u30D3\u30C3\u30C8\u30EC\u30FC\u30C8\u306E 0 "
+        L"\u306F\u81EA\u52D5\u3067\u3059\u3002",
+        L"The steps of models (30 to 1000) change with the next start.\nBit rate 0: automatic.");
+    fields.push_back(note);
+    while (
+        AskForm(Main(app),
+                Text(app, L"\u62E1\u5F35\u6A5F\u80FD\u306E\u8A2D\u5B9A", L"Settings of the extras"),
+                &fields, app->EnglishUI() != 0)) {
+        const Setting* wrong = nullptr;
+        std::vector<int> values;
+        for (std::size_t i = 0; i < std::size(settings); ++i) {
+            const Setting& s = settings[i];
+            wchar_t* end = nullptr;
+            const long value =
+                s.high == 1 ? fields[i].choice : std::wcstol(fields[i].text.c_str(), &end, 10);
+            if (s.high != 1 &&
+                (end == fields[i].text.c_str() || *end != L'\0' || value < s.low ||
+                 value > s.high) &&
+                wrong == nullptr)
+                wrong = &s;
+            values.push_back(static_cast<int>(value));
+        }
+        if (wrong != nullptr) {
+            Tell(app, std::wstring(Text(app, wrong->japanese, wrong->english)) + L": " +
+                          std::to_wstring(wrong->low) + L" - " + std::to_wstring(wrong->high));
+            continue;
+        }
+        CreateDirectoryW(ini.substr(0, ini.find_last_of(L'\\')).c_str(), nullptr);
+        bool good = true;
+        for (std::size_t i = 0; i < std::size(settings); ++i)
+            good = WritePrivateProfileStringW(settings[i].section, settings[i].key,
+                                              std::to_wstring(values[i]).c_str(),
+                                              ini.c_str()) != FALSE &&
+                   good;
+        if (!good)
+            Tell(app,
+                 Text(app,
+                      L"Data\\Renderer.ini "
+                      L"\u306B\u66F8\u304D\u8FBC\u3081\u307E\u305B\u3093\u3067\u3057\u305F\u3002",
+                      L"Data\\Renderer.ini could not be written."));
+        ReadEditHistorySettings(false);
+        return;
+    }
+}
+
+// The menu items with a key show it.
+void ShowShortcuts() {
+    static const struct {
+        unsigned id;
+        Shortcut shortcut;
+    } items[] = {{kSpeedFirst + 3, Shortcut::NormalSpeed}, {kRename, Shortcut::Rename},
+                 {kDuplicate, Shortcut::Duplicate},        {kCorrectKeys, Shortcut::CorrectKeys},
+                 {kSurfacePaste, Shortcut::SurfacePaste},  {kExportScenes, Shortcut::ExportScenes},
+                 {kSceneNew, Shortcut::NewScene},          {kSceneCopy, Shortcut::CopyScene}};
+    for (const auto& item : items) {
+        HMENU menu = item.id == kSceneNew || item.id == kSceneCopy ? g_sceneMenu : g_menu;
+        wchar_t text[256] = {};
+        if (GetMenuStringW(menu, item.id, text, 256, MF_BYCOMMAND) == 0)
+            continue;
+        std::wstring label = text;
+        label = label.substr(0, label.find(L'\t'));
+        if (const std::wstring key = ShortcutText(item.shortcut); !key.empty())
+            label += L"\t" + key;
+        if (label == text)
+            continue;
+        const UINT state = GetMenuState(menu, item.id, MF_BYCOMMAND);
+        ModifyMenuW(menu, item.id, MF_BYCOMMAND | MF_STRING | (state & (MF_CHECKED | MF_GRAYED)),
+                    item.id, label.c_str());
+    }
+}
+
 // "scene 1 | scene 2 | +" to the right of this menu in the menu bar.
 void ShowSceneButtons(MMDApp* app) {
     static std::vector<std::wstring> shown;
@@ -367,9 +539,7 @@ void InstallExtrasMenu(HWND main, bool english) {
     const wchar_t* const names[] = {L"0.25", L"0.5", L"0.75", L"1", L"1.25", L"1.5", L"2"};
     for (unsigned i = 0; i < 7; ++i)
         AppendMenuW(speed, MF_STRING, kSpeedFirst + i,
-                    (std::wstring(names[i]) + (english ? L"x" : L"\u500D") +
-                     (i == 3 ? L"\tCtrl+Shift+/" : L""))
-                        .c_str());
+                    (std::wstring(names[i]) + (english ? L"x" : L"\u500D")).c_str());
     AppendMenuW(g_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(speed),
                 text(L"\u518D\u751F\u901F\u5EA6(&S)", L"Playback speed(&S)"));
     AppendMenuW(g_menu, MF_STRING, kWaveShift,
@@ -399,6 +569,10 @@ void InstallExtrasMenu(HWND main, bool english) {
     AppendMenuW(g_menu, MF_STRING, kSurfacePaste,
                 text(L"\u30DC\u30FC\u30F3\u3092\u8868\u9762\u306B\u8CBC\u308A\u4ED8\u3051(&B)...",
                      L"Paste a bone onto a surface(&B)..."));
+    AppendMenuW(
+        g_menu, MF_STRING, kVideoOffset,
+        text(L"\u80CC\u666F\u52D5\u753B\u306E\u958B\u59CB\u4F4D\u7F6E\u3092\u8ABF\u6574(&V)...",
+             L"Move the start of the background video(&V)..."));
     HMENU scene = CreatePopupMenu();
     AppendMenuW(scene, MF_STRING, kSceneRename,
                 text(L"\u540D\u524D\u3092\u5909\u66F4(&N)...", L"Rename(&N)..."));
@@ -408,6 +582,15 @@ void InstallExtrasMenu(HWND main, bool english) {
     AppendMenuW(scene, MF_STRING, kSceneDelete, text(L"\u524A\u9664(&D)...", L"Delete(&D)..."));
     AppendMenuW(g_menu, MF_POPUP, reinterpret_cast<UINT_PTR>(scene),
                 text(L"\u8868\u793A\u4E2D\u306E\u30B7\u30FC\u30F3(&C)", L"The shown scene(&C)"));
+    AppendMenuW(g_menu, MF_STRING, kExportScenes,
+                text(L"\u5168\u30B7\u30FC\u30F3\u3092\u9806\u306B\u51FA\u529B(&A)...",
+                     L"Write all scenes(&A)..."));
+    AppendMenuW(g_menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(g_menu, MF_STRING, kSettings,
+                text(L"\u62E1\u5F35\u6A5F\u80FD\u306E\u8A2D\u5B9A(&O)...", L"Settings(&O)..."));
+    AppendMenuW(g_menu, MF_STRING, kShortcuts,
+                text(L"\u30B7\u30E7\u30FC\u30C8\u30AB\u30C3\u30C8\u30AD\u30FC(&Y)...",
+                     L"Shortcut keys(&Y)..."));
     int at = GetMenuItemCount(bar); // in front of the plug-in and MMEffect menus, which come later
     InsertMenuW(bar, static_cast<UINT>(at), MF_BYPOSITION | MF_POPUP,
                 reinterpret_cast<UINT_PTR>(g_menu), text(L"\u62E1\u5F35(&X)", L"Extras(&X)"));
@@ -421,6 +604,7 @@ void InstallExtrasMenu(HWND main, bool english) {
                      L"Copy of the shown scene(&C)"));
     InsertMenuW(bar, static_cast<UINT>(at + 1), MF_BYPOSITION | MF_POPUP,
                 reinterpret_cast<UINT_PTR>(g_sceneMenu), L"\uFF0B");
+    ShowShortcuts();
     DrawMenuBar(main);
 }
 
@@ -444,6 +628,8 @@ void UpdateExtrasMenu(MMDApp* app) {
     for (const unsigned id : {kSceneNew, kSceneCopy})
         EnableMenuItem(g_sceneMenu, id, still ? MF_ENABLED : MF_GRAYED);
     enable(kCorrectKeys, still);
+    enable(kExportScenes, still && scenes::Count() > 1);
+    enable(kVideoOffset, still && app->AviBackgroundEnabled() != 0);
 }
 
 bool HandleExtrasCommand(MMDApp* app, unsigned id) {
@@ -453,9 +639,33 @@ bool HandleExtrasCommand(MMDApp* app, unsigned id) {
         SetPlaybackSpeed(app, kSpeeds[id - kSpeedFirst]);
         return true;
     }
-    if (app->PlaybackActive() != 0)
+    if (id == kSlower || id == kFaster) {
+        StepPlaybackSpeed(app, id == kSlower ? -1 : 1);
+        return true;
+    }
+    if (app->PlaybackActive() != 0 || app->RecordingWindow() != nullptr || scene_export::Running())
         return true;
     switch (id) {
+    case kPreviousScene:
+    case kNextScene:
+        if (scenes::Count() > 1)
+            scenes::Show(app, (scenes::Current() + (id == kNextScene ? 1 : scenes::Count() - 1)) %
+                                  scenes::Count());
+        break;
+    case kExportScenes:
+        scene_export::Ask(app);
+        break;
+    case kVideoOffset:
+        if (app->AviBackgroundEnabled() != 0)
+            AskVideoOffset(app);
+        break;
+    case kSettings:
+        AskSettings(app);
+        break;
+    case kShortcuts:
+        AskShortcuts(app);
+        ShowShortcuts();
+        break;
     case kWaveShift:
         ShiftWaveFile(app);
         break;
@@ -511,28 +721,29 @@ bool HandleExtrasCommand(MMDApp* app, unsigned id) {
 bool HandleExtrasKey(MMDApp* app, const MSG& message) {
     if (EditToolsClick(app, message))
         return true;
-    if (message.message != WM_KEYDOWN || app == nullptr || LoadGuard::Active() ||
-        GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_SHIFT) >= 0)
+    if (app == nullptr || LoadGuard::Active() ||
+        (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN))
         return false;
-    if (message.wParam >= '1' && message.wParam <= '9') {
+    // Not in the windows of effects and plug-ins, which come through here as well.
+    const HWND root = GetAncestor(message.hwnd, GA_ROOT);
+    if (root != Main(app) && root != app->FloatingWindow())
+        return false;
+    if (message.message == WM_KEYDOWN && message.wParam >= '1' && message.wParam <= '9' &&
+        SceneNumberKeys() && GetKeyState(VK_CONTROL) < 0 && GetKeyState(VK_SHIFT) < 0) {
         const int scene = static_cast<int>(message.wParam - '1');
         if (scenes::Count() > 1 && scene < scenes::Count())
-            scenes::Show(app, scene);
+            HandleExtrasCommand(app, kSceneFirst + static_cast<unsigned>(scene));
         return true;
     }
-    switch (message.wParam) {
-    case VK_OEM_COMMA:
-        StepPlaybackSpeed(app, -1);
-        return true;
-    case VK_OEM_PERIOD:
-        StepPlaybackSpeed(app, 1);
-        return true;
-    case VK_OEM_2: // "/"
-        SetPlaybackSpeed(app, 1.0f);
-        return true;
-    default:
+    static const unsigned commands[] = {kSlower,    kFaster,      kSpeedFirst + 3, kPreviousScene,
+                                        kNextScene, kSceneNew,    kSceneCopy,      kRename,
+                                        kDuplicate, kCorrectKeys, kSurfacePaste,   kExportScenes};
+    static_assert(std::size(commands) == static_cast<std::size_t>(Shortcut::Count));
+    const Shortcut shortcut = ShortcutFor(message);
+    if (shortcut == Shortcut::Count)
         return false;
-    }
+    HandleExtrasCommand(app, commands[static_cast<std::size_t>(shortcut)]);
+    return true;
 }
 
 void ExtrasTick(MMDApp* app) {
@@ -541,6 +752,7 @@ void ExtrasTick(MMDApp* app) {
     TimelineViewTick(app);
     PlaybackSpeedTick(app);
     scenes::PlaybackEnded(app);
+    scene_export::Tick(app);
     ShowSceneButtons(app);
 }
 
