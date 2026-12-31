@@ -1,5 +1,7 @@
 # 源码格式
 
+中文 | [English](FORMATTING.en.md) | [日本語](FORMATTING.ja.md)
+
 根目录的 `.clang-format` 统一使用四空格缩进、100 列和同行大括号。保留 include 顺序、注释内容和字符串字面量，避免改变 Windows 头文件依赖及原版文本字节。`.gitattributes` 将这些源码固定为 LF，防止 Windows 的 Git 换行转换导致格式检查反复报错。
 
 VS Code 使用 Microsoft C/C++ 扩展（`ms-vscode.cpptools`）的 clang-format，C/C++ 文件保存时自动格式化。`.inc` 关联为 C++。仓库只共享 `.vscode/settings.json` 和扩展推荐，其他个人 IDE 文件继续忽略。

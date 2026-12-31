@@ -100,7 +100,7 @@ void CommitAccessory(MMDApp& app, int field, float value) {
             accessory->scale = value;
         } else {
             accessory->opacity = std::clamp(value, 0.0f, 1.0f);
-            char text[32];
+            char text[64];
             sprintf_s(text, "%3.2f", PanelDecimal(accessory->opacity));
             panel::ReplaceEditText(app.MainWindow(), field, text);
         }

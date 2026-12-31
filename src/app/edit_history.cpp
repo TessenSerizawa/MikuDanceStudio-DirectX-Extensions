@@ -1,4 +1,4 @@
-// Undo history of the scene tracks and of morph keys; see edit_history.hpp.
+// Undo history of the scene tracks and of morph and display keys; see edit_history.hpp.
 // The editing commands of the original are many and know nothing of it.  So the key
 // tables are compared with a copy after each edit, and the difference is one step.
 #define WIN32_LEAN_AND_MEAN
@@ -44,7 +44,7 @@ struct Track {
 
 struct History {
     int cameraSteps = 60;
-    bool camera = true, scene = true, morphs = true;
+    bool camera = true, scene = true, morphs = true, display = true;
     ULONGLONG looked = 0;
     Track tracks[kTracks];
     std::deque<Step> undo, redo;
@@ -191,13 +191,14 @@ bool ApplyStep(MMDApp* app, std::deque<Step>& from, std::deque<Step>& to, bool u
 
 void LookAtMorphs(MMDApp* app) {
     mdl::ModelRecord* const model = app->SelectedModel();
-    if (!State().morphs || model == nullptr || model->morphKeys == nullptr)
+    if (model == nullptr || model->morphKeys == nullptr || model->displayKeys == nullptr)
         return;
     mdl::MorphHistory& h = mdl::MorphHistories()[model];
     const int latest = static_cast<int>(model->LatestUndoCursor());
     const int depth = mdl::UndoHistoryDepth();
     if (h.known.empty()) {
         h.known.assign(model->morphKeys, model->morphKeys + mdl::kMorphKeyCapacity);
+        h.display = mdl::ReadDisplayTrack(*model);
         h.latest = latest;
     }
     // The editing commands write 1; 2 marks what has been seen here.
@@ -206,24 +207,34 @@ void LookAtMorphs(MMDApp* app) {
         for (int slot = h.latest; slot != latest;) {
             slot = (slot + 1) % depth;
             h.slots.erase(slot);
+            h.displaySlots.erase(slot);
         }
         h.slots.erase(latest);
+        h.displaySlots.erase(latest);
         model->undoDirty = 2;
     }
     h.latest = latest;
 
-    if (std::memcmp(h.known.data(), model->morphKeys, sizeof(mdl::MorphKey) * h.known.size()) == 0)
-        return;
     std::vector<mdl::MorphKeyChange> changes;
-    for (std::size_t i = 0; i < h.known.size(); ++i) {
-        if (!mdl::SameMorphKey(h.known[i], model->morphKeys[i]))
-            changes.push_back({static_cast<std::int32_t>(i), h.known[i], model->morphKeys[i]});
-        h.known[i] = model->morphKeys[i];
+    if (std::memcmp(h.known.data(), model->morphKeys,
+                    sizeof(mdl::MorphKey) * h.known.size()) != 0) {
+        for (std::size_t i = 0; i < h.known.size(); ++i) {
+            if (State().morphs && !mdl::SameMorphKey(h.known[i], model->morphKeys[i]))
+                changes.push_back({static_cast<std::int32_t>(i), h.known[i], model->morphKeys[i]});
+            h.known[i] = model->morphKeys[i];
+        }
     }
-    if (changes.empty())
+    mdl::DisplayTrackChange display;
+    if (!mdl::MatchesDisplayTrack(*model, h.display)) {
+        mdl::DisplayTrack now = mdl::ReadDisplayTrack(*model);
+        if (State().display)
+            display = {std::move(h.display), now};
+        h.display = std::move(now);
+    }
+    if (changes.empty() && display.after.empty())
         return;
     int slot = latest;
-    if (!edited) { // only morphs: a step of its own
+    if (!edited) { // no bone keys: a step of its own
         slot = (static_cast<int>(model->UndoCursor()) + 1) % depth;
         mdl::UndoRecord& undo = model->undoRings[0].slots[slot];
         ::operator delete(undo.bonePose);
@@ -238,7 +249,12 @@ void LookAtMorphs(MMDApp* app) {
         SyncButton(app, panel::kUndoButton, true);
         SyncButton(app, panel::kRedoButton, false);
     }
-    h.slots[slot] = std::move(changes);
+    h.slots.erase(slot);
+    h.displaySlots.erase(slot);
+    if (!changes.empty())
+        h.slots[slot] = std::move(changes);
+    if (!display.after.empty())
+        h.displaySlots[slot] = std::move(display);
 }
 
 std::string IniPath() {
@@ -259,6 +275,7 @@ void ReadEditHistorySettings(bool starting) {
     h.camera = read("CameraUndo", 1) != 0;
     h.scene = read("SceneUndo", 1) != 0;
     h.morphs = read("MorphUndo", 1) != 0;
+    h.display = read("DisplayUndo", 1) != 0;
     h.cameraSteps = std::clamp(read("CameraUndoSteps", 60), 1, 1000);
     if (starting)
         mdl::UndoHistorySetting() =

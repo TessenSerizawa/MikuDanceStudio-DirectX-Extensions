@@ -1,5 +1,5 @@
-// Extension: morph keys in the undo history of a model.  The rings of the original
-// only hold bone keys; the morph keys an edit changed are kept here, per ring slot.
+// Extension: morph and display keys in the undo history of a model.  The rings of the
+// original only hold bone keys; the others an edit changed are kept here, per ring slot.
 #pragma once
 
 #include <cstdint>
@@ -7,6 +7,7 @@
 #include <map>
 #include <vector>
 
+#include "mikudancestudio/display_lanes.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio::mdl {
@@ -16,17 +17,26 @@ struct MorphKeyChange {
     MorphKey before, after;
 };
 
+struct DisplayTrackChange {
+    DisplayTrack before, after;
+};
+
 struct MorphHistory {
     std::vector<MorphKey> known; // the keys at the last look
     int latest = 0;              // LatestUndoCursor() at the last look
     std::map<int, std::vector<MorphKeyChange>> slots;
+    DisplayTrack display; // the display track at the last look
+    std::map<int, DisplayTrackChange> displaySlots;
 };
 
 inline std::map<const ModelRecord*, MorphHistory>& MorphHistories() {
     static std::map<const ModelRecord*, MorphHistory> histories;
     return histories;
 }
-inline void ForgetUndoMorphs(const ModelRecord* model) { MorphHistories().erase(model); }
+inline void ForgetUndoMorphs(const ModelRecord* model) {
+    MorphHistories().erase(model);
+    ClearLaneSelection(*model);
+}
 
 // The selection mark is no edit.
 inline bool SameMorphKey(const MorphKey& a, const MorphKey& b) {
@@ -52,11 +62,25 @@ inline float MorphValueAt(const ModelRecord& model, std::uint32_t morph, std::ui
     return keys[morph].value;
 }
 
-// Takes back (or repeats) the morph keys of a ring slot.
+inline void SwapUndoDisplay(ModelRecord& model, MorphHistory& history, int slot, bool undo,
+                            std::uint32_t frame) {
+    const auto change = history.displaySlots.find(slot);
+    if (change == history.displaySlots.end())
+        return;
+    const DisplayTrack& track = undo ? change->second.before : change->second.after;
+    if (!WriteDisplayTrack(model, track, {}))
+        return;
+    ClearLaneSelection(model);
+    ApplyDisplayTrack(model, track, frame);
+    history.display = track;
+}
+
+// Takes back (or repeats) the morph and display keys of a ring slot.
 inline void SwapUndoMorphs(ModelRecord* model, int slot, bool undo, std::uint32_t frame) {
     const auto history = MorphHistories().find(model);
     if (history == MorphHistories().end() || model->morphKeys == nullptr)
         return;
+    SwapUndoDisplay(*model, history->second, slot, undo, frame);
     const auto changes = history->second.slots.find(slot);
     if (changes == history->second.slots.end())
         return;

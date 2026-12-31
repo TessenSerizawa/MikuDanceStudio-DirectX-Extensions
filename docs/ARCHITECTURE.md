@@ -1,5 +1,7 @@
 # 架构与兼容边界
 
+中文 | [English](ARCHITECTURE.en.md) | [日本語](ARCHITECTURE.ja.md)
+
 MikuDanceStudio 使用 C++、Win32 和 DirectX 9，内置 Bullet 2.75。主程序默认直接使用 Direct3D 9，可用 `-DMIKUDANCESTUDIO_EMBED_MME=ON` 启用内建 MME。行为目标及参考版本见 [x64 兼容性基准](X64_RECONSTRUCTION.md)，当前验证范围见 [移植状态](PORTING_STATUS.md)。
 
 ## 模块

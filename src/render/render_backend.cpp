@@ -454,7 +454,13 @@ void __cdecl PureCallHandler() {
     RaiseException(0xE0000001u, EXCEPTION_NONCONTINUABLE, 0, nullptr); // into CrashFilter
 }
 
+// A text that does not fit (a huge value from a damaged file) is dropped instead of
+// ending the program: the CRT functions then return their error codes.
+void __cdecl IgnoreInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned,
+                                    uintptr_t) {}
+
 void InstallCrashHandler() {
+    _set_invalid_parameter_handler(IgnoreInvalidParameter);
     static bool installed = false;
     char mode[8] = {};
     if (installed || (GetEnvironmentVariableA("MIKUDANCESTUDIO_CRASHDUMP", mode, sizeof(mode)) > 0 &&

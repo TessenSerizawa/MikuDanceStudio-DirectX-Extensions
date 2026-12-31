@@ -56,7 +56,9 @@ def check_build(build_dir, value):
         if line and not line.startswith(("//", "#")) and "=" in line:
             key, setting = line.split("=", 1)
             settings[key.split(":", 1)[0]] = setting
-    if settings.get("CMAKE_PROJECT_VERSION") != value:
+    # CMake stores 1.00 as 1.0 and 1.05 as 1.5 (cmake/Version.cmake).
+    major, minor = value.split(".")
+    if settings.get("CMAKE_PROJECT_VERSION") != f"{major}.{int(minor)}":
         raise ValueError(f"Reconfigure {build_dir} for VERSION {value}")
     if settings.get("MIKUDANCESTUDIO_DIAG", "").upper() not in {"0", "OFF", "NO", "FALSE"}:
         raise ValueError("Release requires MIKUDANCESTUDIO_DIAG=OFF")

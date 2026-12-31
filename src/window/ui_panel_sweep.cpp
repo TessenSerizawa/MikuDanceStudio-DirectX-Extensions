@@ -11,17 +11,21 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
+#include "display_lane_rows.hpp"
 
 namespace mikudancestudio {
 namespace {
 
 constexpr int kLabelWidth = 91;
 constexpr int kFirstLabelY = 17;
-constexpr int kDisplayGroup = 1;
+constexpr int kDisplayGroup = kDisplayTrackGroup;
 constexpr int kMorphGroup = 2;
 
 constexpr char kJpPlus[] = "\x81\x7b";
 constexpr char kJpMinus[] = "\x81\x7c";
+constexpr char kJpDisplay[] = "\x95\x5c\x8e\xa6";
+constexpr char kJpOutsideParent[] = "\x8a\x4f\x90\x65";
+constexpr char kJpRoot[] = "\x83\x8b\x81\x5b\x83\x67";
 constexpr char kJpCamera[] = "\x83\x4a\x83\x81\x83\x89";
 constexpr char kJpLight[] = "\x8f\xc6\x81\x40\x96\xbe";
 constexpr char kJpShadow[] = "\x83\x5a\x83\x8b\x83\x74\x89\x65";
@@ -103,7 +107,7 @@ struct TimelineLabels {
 
     void DrawGroupHeader(mdl::ModelRecord& model, int group, int row) const {
         const auto& frame = model.displayGroups[group];
-        if (group > kDisplayGroup) {
+        { // extension: also for the display track
             const char* expand = english ? "+" : kJpPlus;
             const char* collapse = english ? "-" : kJpMinus;
             const int y = kFirstLabelY + row * kTimelineTrackRowHeight;
@@ -114,6 +118,27 @@ struct TimelineLabels {
         model.boneListRowType[row] = static_cast<std::uint8_t>(group);
         if (!frame.flags)
             MapCollapsedGroup(model, group, row, name);
+    }
+
+    // Extension: a row for each value of the display keys.
+    void DrawDisplayLane(const mdl::ModelRecord& model, int lane, int row) const {
+        char name[64];
+        const int parent = mdl::LaneParent(model, lane);
+        const auto boneName = [&](int bone) {
+            if (bone < 0 || static_cast<std::uint32_t>(bone) >= model.boneCount)
+                return english ? "root" : kJpRoot;
+            const auto& record = model.boneTable[bone];
+            return english ? record.nameEn : record.name;
+        };
+        if (lane == 0)
+            _snprintf_s(name, _TRUNCATE, "%s", english ? "display" : kJpDisplay);
+        else if (parent < 0)
+            _snprintf_s(name, _TRUNCATE, "%s", boneName(model.ikChains[lane - 1].boneIndex));
+        else
+            _snprintf_s(name, _TRUNCATE, "%s:%s", english ? "OP" : kJpOutsideParent,
+                        boneName(parent == 0 ? -1 : model.boneOrderTable[parent].boneIndex));
+        Draw(name, row, (model.displayKeyframesPresent & 1) != 0, 15);
+        LaneRows().lanes[row] = lane;
     }
 
     void DrawModelTracks(mdl::ModelRecord& model) const {
@@ -142,6 +167,13 @@ struct TimelineLabels {
                 continue;
             if (group == kDisplayGroup) {
                 model.boneListSelLine = row - 1;
+                LaneRows().model = &model;
+                LaneRows().shown = mdl::ShownDisplayLanes(model);
+                for (const int lane : LaneRows().shown) {
+                    if (visible())
+                        DrawDisplayLane(model, lane, row++);
+                    ++model.boneListRows;
+                }
             } else if (group == kMorphGroup && model.facialFrameCount) {
                 for (int i = 0; i < model.facialFrameCount; ++i) {
                     const auto& face = model.displayFrames[i];
@@ -186,6 +218,7 @@ void RebuildTimelineTrackPanel(MMDApp* app) {
     DeleteDC(background);
 
     app->ClearPanelRowFlags();
+    LaneRows().Clear();
     const TimelineLabels labels{*app, panel, app->EnglishUI() != 0};
     if (app->CameraMode())
         labels.DrawGlobalTracks();

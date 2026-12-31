@@ -142,6 +142,7 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
     char name20[21]{};
     Rd(fd, name20, 0x14);  // 0x4598E4
     Rd(fd, mbPath, 0x100); // 0x4598FB
+    mbPath[0x100 - 1] = '\0';
     ResolveAnsiUserFile(wrap, mbPath, widePath, 0x100,
                         paths); // 0x459925
 
@@ -403,6 +404,7 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &b, 1);               // 0x45CA40
         s->state.waveEnabled = b ? 1 : 0;
         Rd(fd, mbPath, 0x100); // 0x45CA71
+        mbPath[0x100 - 1] = '\0';
         ResolveAnsiUserFile(wrap, mbPath, reinterpret_cast<wchar_t*>(s->state.wavPath), 0x100,
                             paths); // 0x45CA9A
         if (s->state.waveEnabled != 0)
@@ -412,6 +414,7 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &w2, 4);                                                          // 0x45CACF
         Rd(fd, &w3, 4);                                                          // 0x45CAE3
         Rd(fd, mbPath, 0x100);                                                   // 0x45CAFA
+        mbPath[0x100 - 1] = '\0';
         ResolveAnsiUserFile(wrap, mbPath, s->AviBackgroundPath(), 0x100, paths); // 0x45CB23
         if (mbPath[0] != 0)
             LoadAviFile(s); // 0x45CB34
@@ -444,6 +447,7 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &p2, 4);                                                              // 0x45CC70
         Rd(fd, &p3, 4);                                                              // 0x45CC84
         Rd(fd, mbPath, 0x100);                                                       // 0x45CC9B
+        mbPath[0x100 - 1] = '\0';
         ResolveAnsiUserFile(wrap, mbPath, s->PictureBackgroundPath(), 0x100, paths); // 0x45CCC4
         s->PictureBackgroundEnabled() = 0;
         if (mbPath[0] != 0)

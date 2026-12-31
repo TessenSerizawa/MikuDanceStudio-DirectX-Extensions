@@ -1,5 +1,7 @@
 ﻿# 内置 MMEffect
 
+中文 | [English](README.en.md) | [日本語](README.ja.md)
+
 MME v0.37 效果引擎通过 MMEffect 静态库直接链接进 MikuDanceStudio.exe。产品不依赖 MMEffect.dll、MMHack.dll 或代理 d3d9.dll，没有注入、IAT patch 或 vtable patch。系统 Direct3D 9 与对应架构的 Microsoft D3DX9 运行库仍是运行依赖。
 
 ## 集成和生命周期

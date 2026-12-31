@@ -25,7 +25,7 @@ void HandleMorphSlider(MMDApp& app, const panel::SliderBinding& binding, int pos
     const float weight = position / 100.0f;
     if (model->morphs)
         model->morphs[index].value = weight;
-    char text[32];
+    char text[64];
     sprintf_s(text, "%5.4f", weight);
     SetDlgItemTextA(app.MainWindow(), binding.edit, text);
 }
@@ -33,7 +33,7 @@ void HandleMorphSlider(MMDApp& app, const panel::SliderBinding& binding, int pos
 void HandleLightSlider(MMDApp& app, const panel::SliderBinding& binding, int position) {
     const int id = binding.slider;
     auto& light = app.SceneLight();
-    char text[32];
+    char text[64];
     if (id < panel::kLightDirSliderX) {
         constexpr float D3DCOLORVALUE::* colors[] = {&D3DCOLORVALUE::r, &D3DCOLORVALUE::g,
                                                      &D3DCOLORVALUE::b};
@@ -122,7 +122,7 @@ void HandleHScroll(HWND ctrl, WPARAM wParam) {
     if (!binding || binding->slider != id || !binding->edit)
         return;
     const int position = static_cast<int>(SendMessageA(ctrl, TBM_GETPOS, 0, 0));
-    char text[32];
+    char text[64];
     if (id == panel::kFovSlider) {
         app->CameraFov() = static_cast<float>(position);
         sprintf_s(text, "%3d", position);

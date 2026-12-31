@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <string>
 #include <utility>
@@ -17,6 +18,18 @@
 #include "mikudancestudio/draw_order.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+
+// The program's texture cache is not linked here.
+const mikudancestudio::ResourcePoolEntry*
+mikudancestudio::D3DRenderer::FindTextureEntry(const wchar_t* path) const {
+    for (const ResourcePoolEntry& entry : resourcePool) {
+        if (entry.path == nullptr)
+            return nullptr;
+        if (std::wcscmp(entry.path, path) == 0)
+            return &entry;
+    }
+    return nullptr;
+}
 
 using namespace mikudancestudio;
 

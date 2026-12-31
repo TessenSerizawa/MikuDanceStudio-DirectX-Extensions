@@ -9,7 +9,7 @@
 [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.20）を基に、**DirectX 11 / 12 での描画**と
 **Shader Model 5 / 6 のエフェクト**に対応させた非公式フォークです。
 
-MikuDanceStudio は、MikuMikuDance（MMD）v9.32 の動作を C++ で再現した 3D ダンスアニメーション制作ソフトです。
+MikuDanceStudio は MikuMikuDance（MMD）v9.32 の動作を C++ で再現した 3D ダンスアニメーション制作ソフトです。
 PMD / PMX モデル、VMDモーション、PMMプロジェクトを読み込めます。MikuMikuEffect（MME）を内蔵しているので、
 MME用のエフェクトも追加のインストールなしで使えます。
 
@@ -62,7 +62,7 @@ MME用のエフェクトも追加のインストールなしで使えます。
 1. [Releases](../../releases) から zip をダウンロードし、**フォルダーごと**展開します。
 2. `MikuDanceStudio-DirectX-Extensions.exe` を起動します。
 3. **最初は DirectX 9 で動きます。** 「ファイル → 描画API」で DirectX 11 か 12 を選び、再起動します。
-   使用中の API は、タイトルバーに `[DX12]` のように表示されます。
+   使用中の API はタイトルバーに `[DX12]` のように表示されます。
 
 画質や出力形式は「ファイル → 描画設定」、GPU は「ファイル → GPU」で変えられます。
 コマンドラインでも指定できます。

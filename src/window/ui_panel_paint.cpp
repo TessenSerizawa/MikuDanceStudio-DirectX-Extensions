@@ -16,6 +16,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
+#include "display_lane_rows.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -148,6 +149,17 @@ struct TimelinePanel {
                     index ? index : kTimelineRootHit;
             });
         }
+        for (int row = 1; row < kTimelineHitGridStride; ++row) { // extension
+            const int lane = LaneRows().At(model, row);
+            if (lane < 0)
+                continue;
+            const auto& selected = mdl::SelectedLaneKeys(model);
+            mdl::VisitLaneKeys(model, lane, [&](std::uint32_t at) {
+                const int column = static_cast<int>(at) - scroll;
+                if (column >= 0 && column < columns)
+                    DrawMarker(column, row, selected.count({at, lane}) ? kSheetOnX : kSheetOffX);
+            });
+        }
         for (std::uint32_t i = 0; i < model.morphCount; ++i) {
             const int link = model.morphTimelineRows[i];
             if (link)
@@ -261,6 +273,12 @@ void DrawSelectionBox(MMDApp* app, HDC panel, int height) {
 } // namespace
 
 void PanelPaint(MMDApp* app) {
+    // Extension: a key may have added or removed a row of the display track.
+    if (const auto* model = app->CameraMode() ? nullptr : app->SelectedModel();
+        model && LaneRows().model == model && LaneRows().shown != mdl::ShownDisplayLanes(*model)) {
+        RebuildTimelineTrackPanel(app); // paints the keys as well
+        return;
+    }
     // Extension: a wider name column moves everything here to the right.
     const int extra = TimelineNameExtra(app);
     HDC panel = app->PanelDC();

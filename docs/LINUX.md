@@ -1,6 +1,6 @@
 # Linux で動かす
-DX9 は DXVK、
-DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換される。
+
+DX9 と DX11 の描画は DXVK が、DX12 の描画は VKD3D-Proton が Vulkan に変換します。
 
 ## 必要なもの
 
@@ -15,8 +15,8 @@ DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換される。
 
 ## 使い方
 
-`mikudancestudio.sh` を `MikuDanceStudio-DirectX-Extensions.exe` と同じフォルダーに置く
-（リポジトリから使うときは `linux/` のままでよい）。
+`mikudancestudio.sh` を `MikuDanceStudio-DirectX-Extensions.exe` と同じフォルダーに置きます
+（リポジトリから使うときは `linux/` のままで構いません）。
 
 ```sh
 ./mikudancestudio.sh --check              # 動くかどうかの確認。何も変更しない
@@ -26,7 +26,7 @@ DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換される。
 ./mikudancestudio.sh --help
 ```
 
-初回の準備で次のものを取得する。DXVK と VKD3D-Proton は SHA-256 を照合する。
+初回の準備で次のものを取得します。DXVK と VKD3D-Proton は SHA-256 を照合します。
 
 | 項目 | 取得元 |
 | --- | --- |
@@ -35,28 +35,28 @@ DX11 も DXVK、DX12 は VKD3D-Proton が Vulkan に変換される。
 | `d3dx9_43.dll` `d3dcompiler_43.dll` | winetricks 経由で Microsoft の DirectX ランタイム |
 | `d3dcompiler_47.dll` | winetricks 経由。配布元は mozilla/fxc2 |
 
-Microsoft の DLL は MikuDanceStudio には同梱していない。自分で用意した 64 ビット版を使うときは、
-3 つを入れたフォルダーを `MIKUDANCESTUDIO_DLL_DIR` に指定する。
+Microsoft の DLL は MikuDanceStudio には同梱していません。自分で用意した 64 ビット版を使うときは、
+3 つを入れたフォルダーを `MIKUDANCESTUDIO_DLL_DIR` に指定します。
 
-作られる場所は `~/.local/share/mikudancestudio/prefix`（Wine の環境）と
-`~/.cache/mikudancestudio`（ダウンロード）の 2 つで、普段使っている `~/.wine` には触らない。
-やり直すときは `--setup`、完全に消すときはこの 2 つのフォルダーを削除する。
+作られるフォルダーは `~/.local/share/mikudancestudio/prefix`（Wine の環境）と
+`~/.cache/mikudancestudio`（ダウンロード）の 2 つです。普段使っている `~/.wine` は変更しません。
+やり直すときは `--setup` を付け、完全に消すときはこの 2 つのフォルダーを削除します。
 
 ## Windows 版との相違点
 
-* **AVI 出力**: Wine の DirectShow は AVI ファイルを書けないため、組み込みの書き出し処理を使う。
-  無圧縮で、コーデックは選べない。1 GB ごとに区切る OpenDML 形式なので、2 GB を超えても読める。
-* **MP4 出力**: Wine に H.264 エンコーダーがないときは、Linux 側の ffmpeg にフレームを渡して作る。
-  使う ffmpeg は `MIKUDANCESTUDIO_FFMPEG` で変えられる。
-* **物理演算**: 三角関数の丸めを Windows と揃えるため、C ランタイムを EXE に組み込んでいる
+* AVI 出力: Wine の DirectShow は AVI ファイルを書けないため、組み込みの書き出し処理を使います。
+  無圧縮で、コーデックは選べません。1 GB ごとに区切る OpenDML 形式なので、2 GB を超えても読めます。
+* MP4 出力: Wine に H.264 エンコーダーがないときは、Linux 側の ffmpeg にフレームを渡して作ります。
+  使う ffmpeg は `MIKUDANCESTUDIO_FFMPEG` で変えられます。
+* 物理演算: 三角関数の丸めを Windows と揃えるため、C ランタイムを EXE に組み込んでいます
   （CMake の `MIKUDANCESTUDIO_STATIC_CRT`、x64 の既定は ON）。
 
 ## トラブルシューティング
 
-* **起動直後に落ちる**: 画面のリフレッシュレートが 0 Hz と報告される環境（リモート画面など）では
-  DXVK が落ちる。`--desktop 1600x900` を付ける。
-* **「DirectSound が生成できません」**: 音声デバイスがない。OK を押せば音なしで使える。
-* **エフェクトがコンパイルできない**: `--setup` で DirectX 部品を入れ直す。
-  Wine 自身の `d3dx9_43` / `d3dcompiler` では MMD のエフェクトをコンパイルできない。
-* **SM6 のエフェクト**: `dxcompiler.dll` と `dxil.dll` を EXE と同じフォルダーに置く（Windows と同じ）。
-* **詳しい記録がほしい**: `WINEDEBUG=err+all DXVK_LOG_LEVEL=info VKD3D_DEBUG=warn ./mikudancestudio.sh`
+* 起動直後に落ちる: 画面のリフレッシュレートが 0 Hz と報告される環境（リモート画面など）では
+  DXVK が落ちます。`--desktop 1600x900` を付けてください。
+* 「DirectSound が生成できません」と表示される: 音声デバイスがありません。OK を押せば音なしで使えます。
+* エフェクトがコンパイルできない: `--setup` で DirectX 部品を入れ直してください。
+  Wine 自身の `d3dx9_43` / `d3dcompiler` では MMD のエフェクトをコンパイルできません。
+* SM6 のエフェクトを使う: `dxcompiler.dll` と `dxil.dll` を EXE と同じフォルダーに置きます（Windows と同じ）。
+* 詳しい記録がほしい: `WINEDEBUG=err+all DXVK_LOG_LEVEL=info VKD3D_DEBUG=warn ./mikudancestudio.sh` で起動します。

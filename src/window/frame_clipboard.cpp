@@ -9,6 +9,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <map>
+#include <utility>
+#include <vector>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -72,15 +76,106 @@ bool CopyModelTrack(const mdl::ModelRecord& model, const Key* keys, const mdl::K
     return true;
 }
 
+// ---- extension: single rows of the display track ---------------------------
+constexpr std::uint8_t kPartialRecord = 1; // in DisplayClipboardRecord::reserved[0]
+constexpr std::uint8_t kKeepVisible = 2;   // in DisplayClipboardRecord::visible
+
+std::map<std::uint32_t, std::vector<int>> SelectedLaneFrames(const mdl::ModelRecord& model) {
+    std::map<std::uint32_t, std::vector<int>> frames;
+    const auto whole = mdl::SelectedDisplayFrames(model); // these are copied completely
+    for (const auto& [frame, lane] : mdl::SelectedLaneKeys(model))
+        if (whole.count(frame) == 0 && mdl::HasLaneKey(model, lane, frame))
+            frames[frame].push_back(lane);
+    return frames;
+}
+
+void CopyLanes(mdl::DisplayClipboardRecord& out, const mdl::ModelRecord& model,
+               const std::vector<int>& lanes, std::uint32_t at, std::uint32_t frame) {
+    const mdl::DisplayKey* key = nullptr;
+    mdl::VisitDisplayKeys(model, [&](const mdl::DisplayKey& k) {
+        if (k.frame == at)
+            key = &k;
+    });
+    out.frame = frame;
+    out.reserved[0] = kPartialRecord;
+    out.visible = kKeepVisible;
+    out.ikStates = editor::AllocateRecords<mdl::IkClipboardState>(lanes.size());
+    out.selectorStates = editor::AllocateRecords<mdl::SelectorClipboardState>(lanes.size());
+    for (const int lane : lanes) {
+        const mdl::BoneReference value = mdl::LaneValue(model, *key, lane);
+        const int parent = mdl::LaneParent(model, lane);
+        if (lane == 0) {
+            out.visible = value.modelIndex != 0;
+        } else if (parent < 0) {
+            auto& state = out.ikStates[out.ikCount++];
+            editor::CopyName(state.boneName,
+                             model.boneTable[model.ikChains[lane - 1].boneIndex].name);
+            state.enabled = value.modelIndex != 0;
+        } else {
+            auto& state = out.selectorStates[out.selectorCount++];
+            if (parent != 0) // the root has no name
+                editor::CopyName(state.boneName,
+                                 model.boneTable[model.boneOrderTable[parent].boneIndex].name);
+            state.modelIndex = value.modelIndex;
+            state.boneIndex = value.boneIndex;
+        }
+    }
+}
+
+bool PasteLanes(mdl::ModelRecord& model, const mdl::DisplayClipboardRecord& key, int frame) {
+    if (frame < 0)
+        return true;
+    std::vector<std::pair<int, mdl::BoneReference>> values;
+    const auto named = [&](int bone, const char* name) {
+        return bone >= 0 && static_cast<std::uint32_t>(bone) < model.boneCount &&
+               std::strncmp(model.boneTable[bone].name, name, sizeof key.ikStates->boneName - 1) ==
+                   0;
+    };
+    if (key.visible != kKeepVisible)
+        values.push_back({0, {key.visible, 0}});
+    for (int i = 0; i < key.ikCount; ++i)
+        for (int n = 0; n < static_cast<int>(model.ikChainCount); ++n)
+            if (named(model.ikChains[n].boneIndex, key.ikStates[i].boneName))
+                values.push_back({1 + n, {key.ikStates[i].enabled, 0}});
+    for (int i = 0; i < key.selectorCount; ++i) {
+        const auto& state = key.selectorStates[i];
+        for (int n = 0; n < static_cast<int>(model.boneOrderCount); ++n)
+            if (state.boneName[0] == '\0' ? n == 0
+                                          : n != 0 && named(model.boneOrderTable[n].boneIndex,
+                                                            state.boneName))
+                values.push_back({1 + static_cast<int>(model.ikChainCount) + n,
+                                  {state.modelIndex, state.boneIndex}});
+    }
+    if (values.empty())
+        return true;
+    mdl::DisplayTrack track = mdl::ReadDisplayTrack(model);
+    mdl::LaneKeys selected = mdl::SelectedLaneKeys(model);
+    for (const auto& [lane, value] : values) {
+        track = mdl::SetLaneKey(track, lane, static_cast<std::uint32_t>(frame), value);
+        selected.insert({static_cast<std::uint32_t>(frame), lane});
+    }
+    if (!mdl::WriteDisplayTrack(model, track, mdl::SelectedDisplayFrames(model)))
+        return false;
+    mdl::SelectLaneKeys(model, std::move(selected));
+    return true;
+}
+
 bool CopyModelFrames(MMDApp& app, const mdl::ModelRecord& model) {
-    const auto [start, boneSlots, morphSlots, displaySlots] = mdl::ModelKeySelection(model);
+    auto [start, boneSlots, morphSlots, displaySlots] = mdl::ModelKeySelection(model);
+    // Extension: selected rows of the display track, a partial record for each frame.
+    const auto laneFrames = SelectedLaneFrames(model);
+    if (!laneFrames.empty())
+        start = (std::min)(start, laneFrames.begin()->first);
     ClipboardBuffer<mdl::BoneClipboardRecord> bones(boneSlots.size());
     ClipboardBuffer<mdl::MorphClipboardRecord> morphs(morphSlots.size());
-    ClipboardBuffer<mdl::DisplayClipboardRecord> displays(displaySlots.size());
+    ClipboardBuffer<mdl::DisplayClipboardRecord> displays(displaySlots.size() + laneFrames.size());
     if (!CopyModelTrack(model, model.boneKeys, boneSlots, start, bones) ||
         !CopyModelTrack(model, model.morphKeys, morphSlots, start, morphs) ||
         !CopyModelTrack(model, model.displayKeys, displaySlots, start, displays))
         return false;
+    std::size_t next = displaySlots.size();
+    for (const auto& [frame, lanes] : laneFrames)
+        CopyLanes(displays[next++], model, lanes, frame, frame - start);
     auto& counts = app.ClipboardCounts();
     bones.Replace(app.BoneClipboard(), counts.bones);
     morphs.Replace(app.MorphClipboard(), counts.morphs);
@@ -185,6 +280,11 @@ void PasteModelFrames(MMDApp& app, HWND hwnd, PasteMode mode) {
         for (std::uint32_t i = 0; i < counts.displays; ++i) {
             auto& key = app.DisplayClipboard()[i];
             RepairParentReferences(app, key);
+            if (key.reserved[0] == kPartialRecord) { // extension
+                if (!PasteLanes(model, key, frame + static_cast<int>(key.frame)))
+                    break;
+                continue;
+            }
             if (!editor::RegisterFrame(model, key, frame))
                 break;
         }

@@ -140,7 +140,7 @@ INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARA
         if (hCtrl != GetDlgItem(hDlg, panel::kGravityDirXSlider + axis))
             continue;
         const double value = SendMessageA(hCtrl, TBM_GETPOS, 0, 0) / 100.0;
-        char text[32];
+        char text[64];
         sprintf_s(text, "%3.2f", value);
         const int edit = panel::kGravityDirXEdit + axis;
         SetDlgItemTextA(hDlg, edit, text);

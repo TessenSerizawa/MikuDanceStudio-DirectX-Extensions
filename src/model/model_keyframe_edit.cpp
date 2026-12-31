@@ -405,6 +405,7 @@ void BeginRangeScaleBoneUndo(mdl::ModelRecord* model, int frame, int transformed
 void DeleteMarkedModelKeys(mdl::ModelRecord* model, int frame) {
     if (model == nullptr)
         return;
+    mdl::DeleteSelectedLaneKeys(*model); // extension
     mdl::BoneKey* const boneKeys = model->boneKeys;
     mdl::MorphKey* const morphKeys = model->morphKeys;
     mdl::DisplayKey* const displayKeys = model->displayKeys;

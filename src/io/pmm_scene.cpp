@@ -98,7 +98,7 @@ void ReadLightState(MMDApp& app, int fd) {
 SceneReadResult LocateAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, const char* name) {
     const HWND main = app.MainWindow();
     const bool english = app.EnglishUI() != 0;
-    char text[256];
+    char text[512];
     sprintf_s(text,
               english ? "Cannot open file:%s.\n\nPlease select accessory of %s." : kJpCannotOpenAcc,
               name, name);

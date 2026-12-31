@@ -104,7 +104,7 @@ void RefreshLightPanel(MMDApp* app) {
         SendDlgItemMessageA(main, panel::kLightDirSliderX + i, TBM_SETPOS, TRUE,
                             SliderPositionInHundredths(direction[i]));
 
-    char text[32];
+    char text[64];
     for (int i = 0; i < 3; ++i) {
         sprintf_s(text, "%3d", static_cast<int>(color[i] * 256.0f));
         ReplaceEditText(main, panel::kLightColorEditR + i, text);

@@ -65,10 +65,18 @@ void Inspect(Fixture& f) {
                 ApplyAccessoryTrack(&app, slot);
     }
 }
+
+// Text that does not fit ends a release build without a message.
+int currentCase = -1;
+void __cdecl InvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+    std::fprintf(stderr, "case %d: invalid parameter in a CRT function\n", currentCase);
+    std::_Exit(1);
+}
 } // namespace
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    _set_invalid_parameter_handler(InvalidParameter);
     const int first = argc > 1 ? std::atoi(argv[1]) : 0, last = argc > 2 ? std::atoi(argv[2]) : 150;
     try {
         Fixture f(true);
@@ -106,6 +114,7 @@ int main(int argc, char** argv) {
         CloseHandle(CreateThread(nullptr, 0, CancelDialogs, nullptr, 0, nullptr));
         int loaded = 0;
         for (int number = first; number < last; ++number) {
+            currentCase = number;
             std::mt19937 random(static_cast<unsigned>(number));
             std::vector<char> bytes = number % 5 == 4 ? legacy : good;
             const int kind = number % 4;

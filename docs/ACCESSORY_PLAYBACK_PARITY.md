@@ -1,5 +1,7 @@
 # Issue #7：附件播放容量与原版 x64 对照
 
+中文 | [English](ACCESSORY_PLAYBACK_PARITY.en.md) | [日本語](ACCESSORY_PLAYBACK_PARITY.ja.md)
+
 2026-10-30，对照 MikuMikuDanceE v9.32 x64 的附件播放行为。在独立测试进程中运行原版初始化、推进和停止逻辑，与移植实现作逐字节 A/B 对照；测试不启动原版 GUI。
 
 参考文件 SHA-256：`07516fd3bf1e6b1339836b6773a156f61bdd6f848eeb621fdda012375df313a1`。

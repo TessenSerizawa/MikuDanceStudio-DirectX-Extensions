@@ -13,6 +13,7 @@
 #include "timeline_selection.hpp"
 #include "interpolation_panel.hpp"
 #include "panel_input.hpp"
+#include "display_lane_rows.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -96,6 +97,19 @@ void ClickModelTrackName(MMDApp& app, mdl::ModelRecord& model, int row) {
         for (int i = 0; i < model.facialFrameCount; ++i)
             model.displayFrames[i].selected = 0;
         model.displayKeyframesPresent = 0;
+    }
+
+    // Extension: a row of the display track selects the track, as its header does.
+    if (const int lane = LaneRows().At(model, row); lane >= 0) {
+        model.displayKeyframesPresent = !model.displayKeyframesPresent;
+        if (mdl::IsIkLane(model, lane)) {
+            SendDlgItemMessageA(static_cast<HWND>(app.Hwnd()), panel::kIkChainCombo, CB_SETCURSEL,
+                                lane - 1, 0);
+            SyncModelEditControls(&model);
+        }
+        RebuildTimelineTrackPanel(&app);
+        InvalidateSelectionReadouts(&app);
+        return;
     }
 
     const int index = model.boneListRowRecord[row];

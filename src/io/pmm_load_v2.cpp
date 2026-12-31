@@ -654,10 +654,10 @@ ModelAction CheckModelStructure(PmmV2LoadContext& ctx, const PmmModelLoadWorkspa
     if (app.EnglishUI()) {
         const char* format = replacement ? "This model structure is different from pmm too. file:%s"
                                          : "Model structure is different from pmm. file:%s";
-        sprintf_s(app.state.statusText, 256, format, saved.sourceName);
+        _snprintf_s(app.state.statusText, 256, _TRUNCATE, format, saved.sourceName);
     } else {
-        sprintf_s(app.state.statusText, 256, replacement ? kJpStructFmt : kJpQuoted,
-                  saved.modelName);
+        _snprintf_s(app.state.statusText, 256, _TRUNCATE, replacement ? kJpStructFmt : kJpQuoted,
+                    saved.modelName);
     }
     if (saved.bonesMatch && saved.morphsMatch)
         return ModelAction::Continue;
@@ -676,6 +676,7 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
     if (!model || !ReadModelName(fd, saved.modelName) || !ReadModelName(fd, saved.sourceName) ||
         Rd(fd, ctx.text, sizeof ctx.text) != sizeof ctx.text)
         return false;
+    ctx.text[sizeof ctx.text - 1] = '\0';
 
     ResolveAnsiUserFile(ctx.wrap, ctx.text, ctx.widePath, _countof(ctx.widePath), *ctx.paths);
     LogPmmModelAttempt(ctx.text, ctx.widePath, ctx.wrap, app.Physics(), false);
@@ -693,9 +694,10 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
 
     if (!loaded) {
         if (app.EnglishUI())
-            sprintf_s(app.state.statusText, 256, "Cannot open the model file:%s", saved.sourceName);
+            _snprintf_s(app.state.statusText, 256, _TRUNCATE, "Cannot open the model file:%s",
+                        saved.sourceName);
         else
-            sprintf_s(app.state.statusText, 256, kJpQuoted, saved.modelName);
+            _snprintf_s(app.state.statusText, 256, _TRUNCATE, kJpQuoted, saved.modelName);
         const auto action = AskModelAction(ctx, ModelProblem::MissingFile);
         if (action == ModelAction::Abort ||
             (action == ModelAction::Locate && !LocateAndLoadModel(ctx, pending)))
@@ -944,6 +946,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &b, 1);               // 0x456C16
     s->state.waveEnabled = b ? 1 : 0;
     Rd(fd, mbPath, 0x100); // 0x456C43
+    mbPath[0x100 - 1] = '\0';
     ResolveAnsiUserFile(wrap, mbPath, reinterpret_cast<wchar_t*>(s->state.wavPath), 0x100, paths);
     if (s->state.waveEnabled != 0)
         LoadWaveFile(s); // 0x418500 (app-taking; path at +0xD0)
@@ -952,6 +955,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &w2, 4);
     Rd(fd, &w3, 4);
     Rd(fd, mbPath, 0x100); // 0x456CBF
+    mbPath[0x100 - 1] = '\0';
     ResolveAnsiUserFile(wrap, mbPath, s->AviBackgroundPath(), 0x100, paths);
     if (mbPath[0] != 0)
         LoadAviFile(s); // 0x433250 (app-taking; path at +0x9E1EC)
@@ -978,6 +982,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
     Rd(fd, &p2, 4);
     Rd(fd, &p3, 4);
     Rd(fd, mbPath, 0x100); // 0x456E58
+    mbPath[0x100 - 1] = '\0';
     ResolveAnsiUserFile(wrap, mbPath, s->PictureBackgroundPath(), 0x100, paths);
     s->PictureBackgroundEnabled() = 0;
     if (mbPath[0] != 0)

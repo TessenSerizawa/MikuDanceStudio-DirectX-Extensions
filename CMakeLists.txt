@@ -1141,7 +1141,7 @@ if(BUILD_TESTING)
 
     # Extensions: undo of scene and morph keys, the extras menu, several scenes, sound
     # and video formats, and damaged projects.
-    foreach(test edit_history extras scenes pmm_damaged media_decode)
+    foreach(test edit_history display_lanes extras scenes pmm_damaged media_decode)
         add_executable(${test}_test tests/${test}_test.cpp)
         target_link_libraries(${test}_test PRIVATE mikudancestudio_core MMEffect dsound)
         target_compile_definitions(${test}_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

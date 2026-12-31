@@ -8,6 +8,7 @@
 #include "mikudancestudio/timeline_view.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "../model/bone_edit_history.hpp"
+#include "display_lane_rows.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -59,7 +60,58 @@ std::uint8_t* GlobalSelection(MMDApp& app, int column, int row) {
     }
 }
 
+// Extension: the rows of the display track.
+mdl::LaneEdit laneDrag; // as it was when the drag began
+
+void ClickLaneCell(MMDApp& app, mdl::ModelRecord& model, int lane, int column) {
+    const auto frame = static_cast<std::uint32_t>(app.state.timelineStartFrame + column);
+    mdl::LaneKeys selected = mdl::SelectedLaneKeys(model);
+    if (!mdl::HasLaneKey(model, lane, frame)) {
+        if (!app.ShiftModifierActive())
+            ClearModelTimelineKeySelection(app);
+    } else if (app.ShiftModifierActive()) {
+        if (selected.erase({frame, lane}) == 0)
+            selected.insert({frame, lane});
+        mdl::SelectLaneKeys(model, std::move(selected));
+    } else if (selected.count({frame, lane}) != 0) {
+        app.DraggingTimelineKeys() = 1;
+    } else {
+        ClearModelTimelineKeySelection(app);
+        mdl::SelectLaneKeys(model, {{frame, lane}});
+    }
+}
+
+template <class Range>
+void SelectLaneBox(MMDApp& app, const mdl::ModelRecord& model, Range columns, Range rows) {
+    if (!app.ShiftModifierActive())
+        mdl::ClearLaneSelection(model);
+    mdl::LaneKeys selected = mdl::SelectedLaneKeys(model);
+    const int start = app.state.timelineStartFrame;
+    for (int row = rows.first; row < rows.last; ++row) {
+        const int lane = LaneRows().At(model, row);
+        if (lane < 0)
+            continue;
+        mdl::VisitLaneKeys(model, lane, [&](std::uint32_t frame) {
+            const int column = static_cast<int>(frame) - start;
+            if (column < columns.first || column >= columns.last)
+                return;
+            if (app.CtrlModifierActive())
+                selected.erase({frame, lane});
+            else
+                selected.insert({frame, lane});
+        });
+    }
+    if (!selected.empty())
+        mdl::SelectLaneKeys(model, std::move(selected));
+    else
+        mdl::ClearLaneSelection(model);
+}
+
 void ClickModelCell(MMDApp& app, mdl::ModelRecord& model, int column, int row) {
+    if (const int lane = LaneRows().At(model, row); lane >= 0) {
+        ClickLaneCell(app, model, lane, column);
+        return;
+    }
     const auto cell = TimelineCell(column, row);
     const int display = app.state.rowHitIk[cell];
     const int morph = app.state.rowHitMorph[cell];
@@ -146,6 +198,8 @@ void SelectModelBox(MMDApp& app, mdl::ModelRecord& model, CellRange columns, Cel
                                     select(model.boneKeys, app.state.rowHitBone[cell]);
                                 });
 
+    SelectLaneBox(app, model, columns, rows);
+
     // Collapsed rows represent multiple keys. PanelPaint visits their members.
     app.TimelineRangeFirstColumn() = columns.first;
     app.TimelineRangeLastColumn() = columns.last;
@@ -203,6 +257,12 @@ void CaptureDragSelection(MMDApp& app) {
     const mdl::ModelKeySelection selection(model);
     SnapshotBoneKeys(model, app.CurrentFrame(), selection.bones, static_cast<HWND>(app.Hwnd()));
     CollectModelTimelineSelection(app, selection);
+    laneDrag = {};
+    if (const auto& lanes = mdl::SelectedLaneKeys(model); !lanes.empty()) {
+        // The whole display track is rewritten, with the keys selected in its common row.
+        laneDrag = {mdl::ReadDisplayTrack(model), lanes, mdl::SelectedDisplayFrames(model)};
+        app.TimelineSelectionRecords(Band::ModelDisplay).clear();
+    }
 }
 
 void MoveSelectedKeys(MMDApp& app) {
@@ -242,6 +302,13 @@ void MoveSelectedKeys(MMDApp& app) {
         RefreshGlobalTracks(&app);
     } else if (auto* model = app.SelectedModel()) {
         moveTrack(Band::ModelDisplay, model->displayKeys, 1, model->maxFrame);
+        if (!laneDrag.track.empty()) { // extension
+            mdl::LaneEdit moved = mdl::MoveLaneKeys(laneDrag, delta);
+            if (mdl::WriteDisplayTrack(*model, moved.track, moved.whole)) {
+                mdl::SelectLaneKeys(*model, std::move(moved.selected));
+                app.LastRegisteredFrame() = std::max(app.LastRegisteredFrame(), model->maxFrame);
+            }
+        }
         moveTrack(Band::ModelMorph, model->morphKeys, model->morphCount, model->maxFrame);
         moveTrack(Band::ModelBone, model->boneKeys, model->boneCount, model->maxFrame);
         PanelPaint(&app);
@@ -292,6 +359,7 @@ void EndTimelineDrag(MMDApp& app) {
     if (!app.TimelineDragActive())
         return;
     app.ReleaseTimelineSelectionRecords();
+    laneDrag = {};
     app.TimelineDragActive() = 0;
     app.DraggingTimelineKeys() = 0;
     RefreshFrameSelection(app);

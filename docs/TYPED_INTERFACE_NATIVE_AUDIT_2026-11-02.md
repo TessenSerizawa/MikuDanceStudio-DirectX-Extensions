@@ -1,5 +1,7 @@
 # 内部接口兼容性核查与回归
 
+中文 | [English](TYPED_INTERFACE_NATIVE_AUDIT_2026-11-02.en.md) | [日本語](TYPED_INTERFACE_NATIVE_AUDIT_2026-11-02.ja.md)
+
 ## 范围与结论
 
 本轮整理 D3DX、COM 和模型接口的类型、参数名称及注释，检查字段宽度、缓冲布局、资源所有权和失败分支。2026-11-03 完成数组构造顺序、PMD 分配、模型析构、附件父模型检查、效果初始化及 HRESULT 判定的兼容性修正。

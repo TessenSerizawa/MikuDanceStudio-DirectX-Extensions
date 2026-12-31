@@ -1,5 +1,7 @@
 # res/ — 资源目录
 
+中文 | [English](README.en.md) | [日本語](README.ja.md)
+
 本目录持有宿主的 Win32 资源；内置 MME 的资源见 [MMEffect](../third_party/mmeffect/README.md)。资源由
 `scripts/gen_resources.py` 打包成 COFF `.res`（`gen_resources.res` 为 x86、
 `gen_resources_x64.res` 为 x64，仅 manifest 不同），提交入库后由 CMake 直接交给链接器嵌入

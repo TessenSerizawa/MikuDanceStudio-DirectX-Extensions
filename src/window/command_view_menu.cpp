@@ -236,7 +236,7 @@ INT_PTR CALLBACK NumericInputDlgProc(HWND dialog, UINT message, WPARAM wParam, L
     if (message == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(g_Block, dialog);
         for (int i = 0; i < FieldCount; ++i) {
-            char text[20];
+            char text[64];
             sprintf_s(text, "%7.3f", static_cast<double>(g_Block->RotationDialogTemp(i)));
             PrefillEdit(dialog, edits[i], text);
         }

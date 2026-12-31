@@ -22,7 +22,7 @@ inline void WarnBrokenDisplayKeyChain(HWND owner, const char* modelName, int fra
                                      "\x83t\x83\x8C\x81[\x83\x80\x88\xC8\x8D~\x82\xCC\x22\x95\x5C"
                                      "\x8E\xA6\xA5IK\x22\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
                                      "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";
-    char message[256];
+    char message[1024];
     sprintf_s(message, format, modelName, frame, modelName, frame);
     MessageBoxA(owner, message, caption, MB_OK);
 }
@@ -40,7 +40,7 @@ inline void WarnBrokenBoneKeyChain(HWND owner, const char* modelName, const char
                                      "[\x83\x80\x88\xC8\x8D~\x82\xCC%s\x82\xCC\x83\x82\x81[\x83"
                                      "V\x83\x87\x83\x93\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
                                      "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";
-    char message[256];
+    char message[1024];
     sprintf_s(message, format, modelName, boneName, frame, frame, boneName);
     MessageBoxA(owner, message, caption, MB_OK);
 }

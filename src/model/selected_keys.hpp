@@ -5,6 +5,7 @@
 #include <limits>
 #include <vector>
 
+#include "mikudancestudio/display_lanes.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio::mdl {
@@ -18,6 +19,7 @@ inline void ClearModelKeySelection(ModelRecord& model) {
     ClearModelKeyMarks(model.boneKeys, kBoneKeyCapacity);
     ClearModelKeyMarks(model.morphKeys, kMorphKeyCapacity);
     ClearModelKeyMarks(model.displayKeys, kDisplayKeyCapacity);
+    ClearLaneSelection(model);
 }
 
 // Clipboard and VMD records are emitted in storage order, with a shared origin
