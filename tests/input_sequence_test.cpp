@@ -25,8 +25,20 @@ MMDApp* editor;
 std::vector<Command> commands;
 HWND edit;
 bool changeFocusOnCommand;
+std::vector<int> boneButtons;
+ViewportEditMode modeAtCheck;
 
 LRESULT CALLBACK CommandSink(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == BM_GETCHECK)
+        return GetWindowLongPtrW(window, GWLP_USERDATA);
+    if (message == BM_SETCHECK && editor) {
+        const int id = GetDlgCtrlID(window);
+        boneButtons.push_back(id);
+        if (id == panel::kBoneSelectRadio)
+            modeAtCheck = editor->EditMode();
+        SetWindowLongPtrW(window, GWLP_USERDATA, w);
+        return 0;
+    }
     if (message == WM_COMMAND && HIWORD(w) == 0 && editor) {
         const int id = LOWORD(w);
         commands.push_back({id, editor->EditMode(), editor->PlaybackActive() != 0,
@@ -102,6 +114,10 @@ int main() {
     app->Renderer() = renderer.get();
     app->ModelSlot(0) = model.get();
     model->hwnd = window;
+    // Key redo seeks the model, including the permanent display track head.
+    mdl::DisplayKey display{};
+    display.visible = 1;
+    model->displayKeys = &display;
     model->undoDirty = 1;
     model->undoRings[0].slots[0].operation = mdl::UndoOperation::BoneKeys;
     model->undoRings[0].slots[0].frame = 47;
@@ -115,6 +131,17 @@ int main() {
                      commands[0].undoCursor == mdl::UndoHistoryDepth() - 1 &&
                      model->redoDirty == 1 && model->undoDirty == 0,
                  "Ctrl+Z + Enter did not register after restoring the real undo ring/frame");
+    ok &= expect(!app->PhysicsResetPending() && !app->SceneModified(),
+                 "keyboard undo must leave the button-only flags untouched");
+    app->LetterKeyState(LetterKey::Z) = 0;
+    app->LetterKeyState(LetterKey::X) = 1;
+    app->state.enterKeyState = 0;
+    app->CurrentFrame() = 63;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(app->CurrentFrame() == 47 && model->UndoCursor() == 0 && model->loadComplete &&
+                     !model->redoDirty && model->undoDirty && !app->PhysicsResetPending() &&
+                     !app->SceneModified(),
+                 "Ctrl+X must restore the previous frame and stop at the latest edit");
     ::operator delete(model->undoRings[1].slots[0].bonePose);
     ::operator delete(model->undoRings[1].slots[0].keySnapshots);
 
@@ -136,13 +163,13 @@ int main() {
                      commands[1].id == panel::kRegisterFrameButton,
                  "P failed to stop playback before the following Enter");
 
-    // Every control omitted by the old 12-item focus approximation suppresses
-    // F and model Enter, even with a stale viewport-active byte.
-    for (int id : {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit, panel::kCurrentFrameEdit,
-                   panel::kExpandShrinkButton, panel::kRangeStartEdit, panel::kRangeStopEdit,
-                   panel::kLightColorEditR, panel::kLightDirEditZ, panel::kAccPosXEdit,
-                   panel::kAccOpacityEdit, panel::kMorphEdit0, panel::kMorphEdit1,
-                   panel::kMorphEdit2, panel::kMorphEdit3, panel::kSelfShadowRangeEdit}) {
+    // Panel edits consume shortcuts even with a stale viewport-active flag.
+    for (int id :
+         {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit, panel::kCurrentFrameEdit,
+          panel::kExpandShrinkButton, panel::kRangeStartEdit, panel::kRangeStopEdit,
+          panel::kLightColorEditR, panel::kLightDirEditZ, panel::kAccPosXEdit,
+          panel::kAccOpacityEdit, panel::kMorphEdit0, panel::kMorphEdit1, panel::kMorphEdit2,
+          panel::kMorphEdit3, panel::kSelfShadowRangeEdit, panel::kFovEdit}) {
         HWND control = GetDlgItem(window, id);
         if (!control)
             control = child(id, L"EDIT", 0);
@@ -175,6 +202,68 @@ int main() {
     app->CameraMode() = 1;
     ConsumeKeyboardInput(app.get(), input);
     ok &= expect(commands.empty(), "A/S/D escaped the shared model-edit gate");
+
+    reset();
+    app->state.ctrlModifierState = key::Held;
+    app->state.shiftModifierState = key::Held;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    app->LetterKeyState(LetterKey::C) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.size() == 2 && commands[0].id == panel::kPasteButton &&
+                     commands[1].id == panel::kCopyFramesButton && !app->state.modelNonDisplayMode,
+                 "Ctrl+Shift+V must paste before copying on C");
+    app->PlaybackActive() = 1;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.size() == 2 && app->state.modelNonDisplayMode,
+                 "during playback Shift+V wins and copy is blocked");
+
+    reset();
+    app->state.ctrlModifierState = key::Pressed;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.empty() && app->state.characterTransparentMode,
+                 "a newly pressed Ctrl is not yet held");
+    app->LetterKeyState(LetterKey::V) = key::Held;
+    app->state.ctrlModifierState = key::Held;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.empty() && app->state.characterTransparentMode,
+                 "held V must not retrigger the command");
+
+    reset();
+    app->ViewportInputActive() = 1;
+    app->state.ctrlModifierState = key::Held;
+    app->LetterKeyState(LetterKey::S) = key::Pressed;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), {edit, false});
+    ok &= expect(commands.size() == 1 && commands.front().id == MDS_CMD_SAVE_PROJECT,
+                 "panel edit focus allows Ctrl+S while blocking Ctrl+V");
+
+    reset();
+    HWND floating = child(900, L"STATIC", 0);
+    app->FloatingWindow() = floating;
+    const HWND dockedEdit = child(panel::kReadoutPosXEdit, L"EDIT", 0);
+    const HWND floatingEdit =
+        CreateWindowW(L"EDIT", L"", WS_CHILD, 0, 0, 1, 1, floating,
+                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(panel::kReadoutPosXEdit)),
+                      cls.hInstance, nullptr);
+    ok &= expect(dockedEdit && floatingEdit && !PumpPanelFocusChain(app.get(), dockedEdit) &&
+                     PumpPanelFocusChain(app.get(), floatingEdit),
+                 "only the active viewport owns the position edit");
+
+    reset();
+    const std::vector<int> order = {panel::kBoxSelectRadio, panel::kBoneMoveRadio,
+                                    panel::kBoneRotateRadio, panel::kBoneSelectRadio};
+    for (int id : order)
+        if (!child(id, cls.lpszClassName, 0))
+            return 1;
+    app->EditMode() = ViewportEditMode::Rotate;
+    for (auto mode : {ViewportEditMode::Bone, ViewportEditMode::None}) {
+        boneButtons.clear();
+        app->LetterKeyState(LetterKey::C) = key::Pressed;
+        ConsumeKeyboardInput(app.get(), input);
+        ok &= expect(boneButtons == order && modeAtCheck == mode && app->EditMode() == mode,
+                     "C changes mode before notifying the selection button");
+    }
 
     editor = nullptr;
     DestroyWindow(window);

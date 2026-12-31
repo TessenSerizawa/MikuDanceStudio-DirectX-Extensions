@@ -164,7 +164,7 @@ struct Model {
         offset.offset[1] = 4;
         r.morph0Table = &base;
         r.morph0Count = 1;
-        morphs[1].type = 1;
+        morphs[1].type = mdl::PmxMorphType::vertex;
         morphs[1].vertexEntries = &offset;
         morphs[1].offsetCount = 1;
         Pose(0);

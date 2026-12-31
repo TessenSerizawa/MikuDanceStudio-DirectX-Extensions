@@ -6,7 +6,7 @@
 
 ## 日本語
 
-[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.19）を基に、**DirectX 11 / 12 での描画**と
+[MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio)（10.20）を基に、**DirectX 11 / 12 での描画**と
 **Shader Model 5 / 6 のエフェクト**に対応させた非公式フォークです。
 
 MikuDanceStudio は、MikuMikuDance（MMD）v9.32 の動作を C++ で再現した 3D ダンスアニメーション制作ソフトです。
@@ -149,7 +149,7 @@ Conan がない場合は `out\tools` に自動で入れます（ほかの環境�
 
 ## English
 
-An unofficial fork of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio) (based on 10.19) that adds
+An unofficial fork of [MikuDanceStudio](https://github.com/jstzwj/MikuDanceStudio) (based on 10.20) that adds
 **DirectX 11 / 12 renderers** and **Shader Model 5 / 6 effects**.
 
 MikuDanceStudio is a C++ reconstruction of MikuMikuDance (MMD) v9.32. It loads PMD / PMX models, VMD motions and
@@ -157,8 +157,6 @@ PMM projects, and has MikuMikuEffect (MME) built in.
 
 > This fork is not affiliated with the authors of MMD, MME or MikuDanceStudio.
 > Please report problems with it here, not to them.
-
-![Running with DirectX 12](docs/images/screenshot.png)
 
 ### What this fork adds
 

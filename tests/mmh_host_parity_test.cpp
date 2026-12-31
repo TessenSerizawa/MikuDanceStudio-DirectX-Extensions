@@ -1,12 +1,15 @@
 #include "scene_render_fixture.hpp"
 #include "native_mmd_queries.hpp"
+#include "reference_import.hpp"
 #include "native_mmh_oracle.hpp"
 #include "mme_host_api.h"
 #include "mmhack_api.h"
 #include "mmhack_state.h"
 #include "mikudancestudio/mme_bridge.hpp"
+#include "../src/render/capture.hpp"
 #include <sstream>
 #include <iomanip>
+#include <utility>
 
 extern "C" const wchar_t* MmdModelPathW(int);
 extern "C" const wchar_t* MmdAcsPathW(int);
@@ -18,6 +21,8 @@ using NativeId = std::conditional_t<sizeof(void*) == 8, unsigned long long, unsi
 NativeMmhOracle* oracle = nullptr;
 bool native = false;
 bool pmxScene = false;
+enum class ToonCase { None, Late, Early, File };
+ToonCase toonCase = ToonCase::None;
 constexpr DWORD kManagedMesh = 0x220; // D3DXMESH_VB_MANAGED | D3DXMESH_IB_MANAGED
 std::vector<std::string> events;
 ID3DXEffect* suppliedEffect = nullptr;
@@ -48,11 +53,65 @@ template <class R> R Query(const char* name, R(__cdecl* port)()) {
 bool Flag(const char* name, BOOL(__cdecl* port)()) {
     return native ? oracle->Export<bool(WINAPI*)()>(name)() : port() != FALSE;
 }
+std::array<D3DMATRIX, 3> LightMatrices() {
+    std::array<D3DMATRIX, 3> matrices{};
+    if (native) {
+        using QueryMatrices = void(WINAPI*)(D3DMATRIX*, D3DMATRIX*, D3DMATRIX*);
+        oracle->Export<QueryMatrices>("GetLightViewProjMatrix")(
+            &matrices[0], &matrices[1], &matrices[2]);
+    } else {
+        GetLightViewProjMatrix(&matrices[0], &matrices[1], &matrices[2]);
+    }
+    return matrices;
+}
+
+void CheckSingularLight(IDirect3DDevice9& device, const D3DLIGHT9& original) {
+    D3DXMATRIX combined;
+    Hr(suppliedEffect->GetMatrix("matLightViewProj", &combined), "read light projection");
+    D3DMATRIX fallback{};
+    fallback._42 = -1.f;
+    fallback._44 = 1.f;
+    static std::array<D3DMATRIX, 3> portViews{};
+    size_t i = 0;
+    for (float z : {1.f, -1.f, 0.f}) {
+        D3DLIGHT9 light = original;
+        light.Direction = {0, 0, z};
+        Hr(device.SetLight(0, &light), "light parallel to up or zero");
+        const auto matrices = LightMatrices();
+        const D3DXMATRIX view(matrices[0]);
+        D3DXMATRIX inverse;
+        Check(!D3DXMatrixInverse(&inverse, nullptr, &view), "singular light basis");
+        Check(!std::memcmp(&matrices[2], &combined, sizeof(combined)),
+              "the effect's combined matrix survives a singular view");
+
+        // Original MMHack overwrites this particular output with a product
+        // using an unwritten inverse. Only its explicit fallback is repeatable.
+        if (native) {
+            Check(!std::memcmp(&matrices[0], &portViews[i], sizeof(D3DMATRIX)),
+                  "singular light view matches the original");
+        } else {
+            portViews[i] = matrices[0];
+            Check(!std::memcmp(&matrices[1], &fallback, sizeof(fallback)),
+                  "singular light projection uses the explicit fallback");
+            D3DMATRIX projection{};
+            GetLightViewProjMatrix(nullptr, &projection, nullptr);
+            Check(!std::memcmp(&projection, &fallback, sizeof(fallback)),
+                  "projection-only query keeps the same fallback");
+        }
+        ++i;
+    }
+    Hr(device.SetLight(0, &original), "restore tracked light");
+}
+
 void Snapshot(const char* event) {
     std::ostringstream line;
     const int object = Identity(Query("GetCurrentModelID", GetCurrentModelID));
     const int subset = Query("GetCurrentSubsetIndex", GetCurrentSubsetIndex);
     const int pass = Query("GetCurrentDrawType", GetCurrentDrawType);
+    if (object != expectedObject || subset != expectedSubset || pass != expectedPass)
+        std::fprintf(stderr, "%s event %zu: (%d, %d, %d), expected (%d, %d, %d)\n",
+                     native ? "native" : "port", events.size(), object, subset, pass,
+                     expectedObject, expectedSubset, expectedPass);
     Check(object == expectedObject && subset == expectedSubset && pass == expectedPass,
           "callback object/subset/pass contract");
     Check(Query("GetCurrentEffect", GetCurrentEffect) == suppliedEffect,
@@ -66,12 +125,7 @@ void Snapshot(const char* event) {
          << " frame=" << Query("GetCurrentFrameTime", GetCurrentFrameTime)
          << " tex=" << TextureIdentity(Query("GetTexture", GetTexture))
          << " sph=" << TextureIdentity(Query("GetSphereMapTexture", GetSphereMapTexture));
-    D3DMATRIX matrices[3]{};
-    if (native)
-        oracle->Export<void(WINAPI*)(D3DMATRIX*, D3DMATRIX*, D3DMATRIX*)>("GetLightViewProjMatrix")(
-            matrices, matrices + 1, matrices + 2);
-    else
-        GetLightViewProjMatrix(matrices, matrices + 1, matrices + 2);
+    const auto matrices = LightMatrices();
     line << " matrices=" << std::hex << std::setfill('0');
     for (const auto& matrix : matrices) {
         std::array<DWORD, 16> bits;
@@ -81,12 +135,21 @@ void Snapshot(const char* event) {
     }
     events.push_back(line.str());
 }
+const wchar_t* MaterialName(unsigned long long id, unsigned subset, int kind) {
+    if (!native)
+        return GetMaterialName(id, subset, kind);
+    using GetName = const wchar_t*(WINAPI*)(NativeId, unsigned, int);
+    return oracle->Export<GetName>("GetMaterialName")(static_cast<DWORD>(id), subset, kind);
+}
+
 void Created(unsigned long long id, const char* filename, int kind, unsigned long materials) {
     events.push_back("create " + std::to_string(Identity(id)) + " " +
                      std::filesystem::path(filename).filename().string() + " " +
-                     std::to_string(kind) + " " + std::to_string(materials));
+                     std::to_string(kind) + " " + std::to_string(materials) +
+                     (MaterialName(id, 0, 0) ? " named" : " unnamed"));
 }
 void Deleted(unsigned long long id) {
+    Check(!MaterialName(id, 0, 0), "retired materials are hidden during deletion");
     events.push_back("delete " + std::to_string(Identity(id)));
 }
 
@@ -95,7 +158,10 @@ int WINAPI NInitialize(IDirect3DDevice9*) {
     return 0;
 }
 void WINAPI NBegin(IDirect3DDevice9*) {
-    events.push_back("begin");
+    events.push_back("begin " +
+                     std::to_string(Identity(Query("GetCurrentModelID", GetCurrentModelID))) + " " +
+                     std::to_string(Query("GetCurrentSubsetIndex", GetCurrentSubsetIndex)) + " " +
+                     std::to_string(Query("GetCurrentDrawType", GetCurrentDrawType)));
 }
 void WINAPI NEnd(IDirect3DDevice9*) {
     events.push_back("end");
@@ -186,12 +252,7 @@ void ConfigureNative(NativeMmhOracle& mmh, HWND window) {
 void CheckNames(mdl::ModelRecord& model) {
     for (unsigned subset : {0u, 1u, 1000u})
         for (int kind : {0, 1, 3}) {
-            const wchar_t* name =
-                native ? oracle->Export<const wchar_t*(WINAPI*)(NativeId, unsigned, int)>(
-                             "GetMaterialName")(
-                             static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&model)), subset,
-                             kind)
-                       : GetMaterialName(reinterpret_cast<std::uintptr_t>(&model), subset, kind);
+            const auto* name = MaterialName(reinterpret_cast<std::uintptr_t>(&model), subset, kind);
             std::string text = name ? "" : "null";
             if (name)
                 for (const wchar_t* p = name; *p; ++p)
@@ -201,8 +262,164 @@ void CheckNames(mdl::ModelRecord& model) {
         }
 }
 
+void WriteBitmap(const std::filesystem::path& file, DWORD pixel, int size = 2) {
+    BITMAPFILEHEADER header{};
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = info.biHeight = size;
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biSizeImage = size * size * sizeof(pixel);
+    header.bfType = 0x4d42;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + info.biSizeImage;
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    for (int i = 0; i < size * size; ++i)
+        out.write(reinterpret_cast<const char*>(&pixel), sizeof(pixel));
+    Check(out.good(), "write toon bitmap");
+}
+
+DWORD Pixel(IDirect3DTexture9* texture) {
+    D3DLOCKED_RECT lock{};
+    Hr(texture->LockRect(0, &lock, nullptr, D3DLOCK_READONLY), "read toon pixels");
+    const auto pixel = *static_cast<const DWORD*>(lock.pBits);
+    Hr(texture->UnlockRect(0), "unlock toon");
+    return pixel & 0xffffff;
+}
+
+void ExerciseCustomTextures(Fixture& f) {
+    auto cache = std::make_unique<D3DRenderer>();
+    cache->device = f.device;
+    const auto file = f.directory / "custom-toon.bmp";
+    WriteBitmap(file, 0xffee1122);
+    Check(LoadTextureShared(cache.get(), file.c_str()) == 1, "load custom toon");
+    auto& entry = cache->resourcePool[0];
+    auto* first = entry.texture;
+    Check(first && Pixel(first) == 0xee1122, "custom toon initial color");
+    Check(LoadTextureShared(cache.get(), file.c_str()) && entry.texture == first &&
+              cache->resourcePool[1].path == nullptr, "duplicate custom path uses one entry");
+    const auto later = f.directory / "later.bmp";
+    std::filesystem::remove(later);
+    Check(!LoadTextureShared(cache.get(), later.c_str()) && !cache->resourcePool[1].path,
+          "initial failure leaves the next slot free");
+    WriteBitmap(later, 0xff114455);
+    Check(LoadTextureShared(cache.get(), later.c_str()) &&
+              cache->FindTextureEntry(later.c_str()) == &cache->resourcePool[1],
+          "initial failure can be retried");
+    WriteBitmap(later, 0xff339944);
+    std::filesystem::remove(file);
+    ReloadTextureCache(cache.get());
+    Check(cache->FindTextureEntry(file.c_str()) == &entry && !entry.texture &&
+              !entry.rgb[0] && !entry.rgb[1] && !entry.rgb[2], "failed reload keeps a named slot");
+    auto* next = cache->FindTexture(later.c_str());
+    Check(next && Pixel(next) == 0x339944, "reload continues beyond a missing texture");
+    WriteBitmap(file, 0xff2255cc, 1);
+    Check(LoadTextureShared(cache.get(), file.c_str()) && !entry.texture &&
+              !cache->resourcePool[2].path, "a named slot waits for an explicit reload");
+    ReloadTextureCache(cache.get());
+    Check(entry.texture && Pixel(entry.texture) == 0x2255cc && entry.rgb[0] == 0x22 &&
+              entry.rgb[1] == 0x55 && entry.rgb[2] == 0xcc, "1x1 custom texture restored");
+    const auto key = file.generic_wstring();
+    auto& material = g_mmh.objects.find(GetCurrentModelID())->materials.at(0);
+    const auto previous = std::exchange(material.toonPath, key);
+    Check(GetToonTexture() == first, "custom toon keeps first registration after restore");
+    cache->ClearTextureCache();
+    Check(!cache->FindTextureEntry(file.c_str()) && !cache->resourcePool[1].texture &&
+              GetToonTexture() == first && Pixel(first) == 0xee1122,
+          "MMHack holds its own reference after renderer cleanup");
+    Check(!g_mmh.texCache.at(later.generic_wstring()).resolve(),
+          "first failed custom registration stays empty");
+    material.toonPath = previous;
+}
+
+void ExerciseToon(Fixture& f, mdl::ModelRecord& model, OriginalPhysicsModule* image,
+                  NativeMmdQueries* queries, IDirect3DDevice9* wrapped,
+                  Com<IDirect3DTexture9>& initial) {
+    auto& app = *f.app;
+    struct RestoreDirectory {
+        std::filesystem::path previous = std::filesystem::current_path();
+        ~RestoreDirectory() { SetCurrentDirectoryW(previous.c_str()); }
+    } restoreDirectory;
+    const auto file = f.directory / "data" / "toon01.bmp";
+    std::filesystem::create_directories(file.parent_path());
+    std::filesystem::remove(file);
+    wcscpy_s(app.ExeDir(), 256, f.directory.c_str());
+    const auto load = [&] {
+        if (image) {
+            ReferenceImport hook(*image, "D3DXCreateTextureFromFileExA",
+                                 oracle->At<FARPROC>(sizeof(void*) == 8 ? 0x4540 : 0x4180));
+            app.state.reservedHInstance = app.HInstance();
+            using Init = void(__thiscall*)(MMDAppState*);
+            image->Function<Init>(sizeof(void*) == 8 ? 0x9A130 : 0x24DC0)(&app.state);
+            app.state.reservedHInstance = nullptr;
+        } else {
+            Check(InitToonTextures(&app), "initialize shared toon slots");
+        }
+        for (int i = 0; i <= 10; ++i)
+            Check(app.ToonTexture(i) != nullptr, "all shared toon slots populated");
+    };
+    const auto draw = [&](int subset) {
+        app.ActiveRenderObject() = &model;
+        app.state.activeRenderPass = expectedPass = 1;
+        expectedObject = 1;
+        model.currentMaterial = expectedSubset = subset;
+        if (queries)
+            queries->Sync(app);
+        Hr(wrapped ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                   : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+           "track toon material");
+    };
+    const auto query = [] { return Query("GetToonTexture", GetToonTexture); };
+    if (toonCase == ToonCase::File)
+        WriteBitmap(file, 0xffee1122);
+    load();
+    initial.p = app.ToonTexture(1);
+    initial.p->AddRef(); // Keep the old identity distinct even in the native run.
+    draw(0);
+    if (toonCase == ToonCase::Early)
+        Check(query() == initial.p, "resolve embedded toon before restore");
+    WriteBitmap(file, 0xff2255cc);
+    load();
+    auto* restored = app.ToonTexture(1);
+    Check(Pixel(restored) == 0x2255cc && restored != initial.p, "restore external toon");
+    Near(app.state.toonEdgeTable[0], 0x22 / 256.0f, "toon red channel");
+    Near(app.state.toonEdgeTable[2], 0xcc / 256.0f, "toon blue channel");
+    auto* expected = toonCase == ToonCase::Late ? restored : initial.p;
+    Check(query() == expected, "toon identity after restore");
+    events.push_back("toon " + std::to_string(Pixel(expected)));
+    if (!image && toonCase == ToonCase::File)
+        ExerciseCustomTextures(f);
+    draw(1);
+    Check(query() == app.ToonTexture(0), "out-of-range material resolves default toon");
+}
+
+void CheckRecordingCopy(IDirect3DDevice9& device, IDirect3DDevice9* wrapped) {
+    Com<IDirect3DSurface9> target, other, system;
+    Hr(device.GetRenderTarget(0, target.Out()), "recording main target");
+    D3DSURFACE_DESC desc{};
+    Hr(target.p->GetDesc(&desc), "recording dimensions");
+    Hr(device.CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE,
+                                 0, FALSE, other.Out(), nullptr), "secondary target");
+    Hr(device.CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM,
+                                          system.Out(), nullptr), "readback surface");
+    const auto read = [&](IDirect3DSurface9* source) {
+        Hr(wrapped ? wrapped->GetRenderTargetData(source, system.p)
+                   : capture::ReadTarget(&device, source, system.p), "capture before EndScene");
+    };
+    const auto before = events.size();
+    read(other.p);
+    Check(events.size() == before, "secondary copies keep the scene open");
+    read(target.p);
+    Check(events.size() == before + 1 && events.back() == "end", "finish effects before readback");
+    read(target.p);
+    Check(events.size() == before + 1, "one callback for repeated copies");
+}
+
 void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accessory,
-              ID3DXEffect& effect, NativeMmdQueries* queries, IDirect3DDevice9* wrapped) {
+              ID3DXEffect& effect, NativeMmdQueries* queries, IDirect3DDevice9* wrapped,
+              OriginalPhysicsModule* image = nullptr) {
     auto& app = *f.app;
 #if defined(_M_IX86)
     // The mapped VC9 CRT starts after device creation in this fixture. Real
@@ -222,10 +439,12 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     const auto begin = [&] {
         if (queries)
             queries->Sync(app);
-        Hr(native ? wrapped->BeginScene() : MmeHostBeginScene(f.device, 0), "host begin");
+        Hr(native ? wrapped->BeginScene() : mikudancestudio::mme::BeginScene(&app, f.device),
+           "host begin");
     };
     const auto end = [&] {
-        Hr(native ? wrapped->EndScene() : MmeHostEndScene(f.device), "host end");
+        Hr(native ? wrapped->EndScene() : mikudancestudio::mme::EndScene(&app, f.device),
+           "host end");
     };
     const auto clear = [&](DWORD flags) {
         Check((native ? wrapped->Clear(0, nullptr, flags, 0xFF010203, 1, 0)
@@ -233,14 +452,108 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
               "host preserves clear callback HRESULT");
     };
     auto* textures = stableTextures;
+    // Slots can already be present while a file's geometry is still being built.
+    auto* mesh = std::exchange(accessory.mesh, nullptr);
+    auto* vertices = std::exchange(model.vertexBuffer, nullptr);
+    auto* edges = std::exchange(model.vertexBuffer2, nullptr);
+    auto* indices = std::exchange(model.indexBuffer, nullptr);
+    begin();
+    end();
+
+    WNDCLASSW preview{};
+    preview.hInstance = GetModuleHandleW(nullptr);
+    preview.lpfnWndProc = DefWindowProcW;
+    preview.lpszClassName = L"RecWindow";
+    Check(RegisterClassW(&preview) != 0, "register preview window");
+    const auto openPreview = [&] {
+        HWND window = CreateWindowW(preview.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
+                                    f.window, nullptr, preview.hInstance, nullptr);
+        Check(window != nullptr, "create recording preview");
+        return window;
+    };
+    HWND window = openPreview();
+    HWND edit = GetDlgItem(f.window, panel::kCurrentFrameEdit);
+    const auto checkClock = [&](bool editing, float seconds) {
+        Check(Flag("IsEditMode", IsEditMode) == editing, "MMHack recording edit mode");
+        Check(Query("GetCurrentFrameTime", GetCurrentFrameTime) == seconds,
+              "MMHack snapshots time at BeginScene");
+    };
+    const float savedTime = app.CurrentFrame() / 30.0f;
+    EnableWindow(edit, FALSE);
+    begin();
+    checkClock(false, savedTime);
+    end();
+    EnableWindow(edit, TRUE);
+    begin();
+    checkClock(true, savedTime);
+    end();
+
+    app.PlaybackActive() = 1;
+    app.PlaybackCursorSeconds() = .125f;
+    begin();
+    app.PlaybackCursorSeconds() = .25f;
+    checkClock(false, .125f);
+    CheckRecordingCopy(*f.device, wrapped);
+    const auto afterCopy = events.size();
+    end();
+    Check(events.size() == afterCopy, "EndScene must not repeat the capture callback");
+    begin();
+    checkClock(false, .25f);
+    end();
+    app.PlaybackActive() = 0;
+    app.PlaybackCursorSeconds() = 0;
+    DestroyWindow(window);
+    // Window destruction alone doesn't end recording in MMHack. It samples
+    // the thread's windows only when the host actually begins a scene.
+    window = openPreview();
+    begin();
+    checkClock(false, savedTime);
+    end();
+    DestroyWindow(window);
+    begin();
+    checkClock(true, savedTime);
+    end();
+    window = openPreview();
+    begin();
+    checkClock(true, savedTime);
+    end();
+    begin();
+    checkClock(false, savedTime);
+    end();
+    DestroyWindow(window);
+    UnregisterClassW(preview.lpszClassName, preview.hInstance);
+    begin();
+    checkClock(true, savedTime);
+    end();
+
+    // Neither vertex buffer is registered by MMHack. The index buffer alone
+    // is sufficient, even before restoring the vertex buffers.
+    model.vertexBuffer = vertices;
+    begin();
+    end();
+    model.vertexBuffer2 = edges;
+    begin();
+    end();
+    model.vertexBuffer = model.vertexBuffer2 = nullptr;
+    model.indexBuffer = indices;
+    begin();
+    end();
+    accessory.mesh = mesh;
+    model.vertexBuffer = vertices;
+    model.vertexBuffer2 = edges;
+
     begin();
     clear(D3DCLEAR_TARGET);
     clear(D3DCLEAR_ZBUFFER);
     CheckNames(model);
+    CheckSingularLight(*f.device, initialLight);
+    Com<IDirect3DTexture9> initial;
+    if (toonCase != ToonCase::None)
+        ExerciseToon(f, model, image, queries, wrapped, initial);
     for (void* object :
          {static_cast<void*>(&model), static_cast<void*>(&accessory), static_cast<void*>(nullptr)})
         for (int pass : {5, 1, 2, 4, 3})
-            for (int mode = 0; mode < 5; ++mode) {
+            for (int mode = 0; mode < 6; ++mode) {
                 app.ActiveRenderObject() = object;
                 app.state.activeRenderPass = pass;
                 model.currentMaterial = accessory.currentMaterial = mode % 2;
@@ -256,17 +569,17 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                 for (DWORD stage = 0; stage < 3; ++stage) {
                     Hr(f.device->SetTexture(stage, textures[stage == 2 ? 1 : 0]),
                        "bind tracked texture");
-                    Hr(f.device->SetTextureStageState(
-                           stage, D3DTSS_COLOROP,
-                           stage == 2 ? (mode == 2 ? D3DTOP_ADD : D3DTOP_MODULATE)
-                                      : D3DTOP_MODULATE),
+                    const bool subtexture = (mode == 3 && stage == 2) || (mode == 4 && stage == 1);
+                    const bool sphere = stage == 2 && mode != 0;
+                    const auto operation = (mode == 5 && stage == 1) ? D3DTOP_DISABLE :
+                        (sphere && (mode == 2 || mode == 4)) ? D3DTOP_ADD : D3DTOP_MODULATE;
+                    Hr(f.device->SetTextureStageState(stage, D3DTSS_COLOROP, operation),
                        "texture cascade");
                     Hr(f.device->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS,
-                                                      stage == 2 && mode ? D3DTTFF_COUNT2
-                                                                         : D3DTTFF_DISABLE),
+                            sphere || subtexture ? D3DTTFF_COUNT2 : D3DTTFF_DISABLE),
                        "sphere transform");
                     Hr(f.device->SetTextureStageState(stage, D3DTSS_TEXCOORDINDEX,
-                                                      mode == 3 ? 0 : D3DTSS_TCI_CAMERASPACENORMAL),
+                            subtexture ? 0 : D3DTSS_TCI_CAMERASPACENORMAL),
                        "sphere coordinates");
                 }
                 Hr(native
@@ -279,6 +592,7 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     Hr(native ? wrapped->DrawPrimitive(D3DPT_LINELIST, 0, 1)
               : MmeHostDrawPrimitive(f.device, D3DPT_LINELIST, 0, 1),
        "intercepted primitive");
+    model.currentMaterial = accessory.currentMaterial = 0;
     for (const auto& technique : g_tecTable) {
         const auto handle = effect.GetTechniqueByName(technique.name);
         Check(handle != nullptr, "standard technique exists");
@@ -306,12 +620,22 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                                                             0, 1),
                        "shader intercepted draw");
                 }
+            for (DWORD stage = 1; stage <= 2; ++stage)
+                Hr(f.device->SetTexture(stage, nullptr), "unbind shader textures");
+            Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                      : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+               "technique with unbound textures");
             Hr(effect.EndPass(), "standard effect end pass");
             Hr(effect.End(), "standard effect end");
         }
     }
     // Real D3DX mesh dispatch, including the original CloneMeshFVF wrapper.
     Hr(f.device->SetVertexShader(nullptr), "mesh fixed function path");
+    for (DWORD stage = 0; stage < 3; ++stage)
+        Hr(f.device->SetTexture(stage, nullptr), "clear fixed function textures");
+    Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+              : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+       "return to fixed function after effect draws");
     app.ActiveRenderObject() = &accessory;
     for (int pass : {5, 1, 2, 4, 3})
         for (unsigned subset = 0; subset < 2; ++subset) {
@@ -327,7 +651,58 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                       : mikudancestudio::mme::DrawAccessorySubset(&app, &accessory, subset),
                "real mesh subset draw");
             Check(events.size() == before + 1, "real subset reaches engine exactly once");
+            if (!native && pass == MMH_DRAW_ZPLOT && subset == 0) {
+                const auto scale = std::exchange(accessory.scale, 0.0f);
+                const auto matrices = LightMatrices();
+                accessory.scale = scale;
+                D3DXMATRIX combined;
+                Hr(effect.GetMatrix("matLightViewProj", &combined), "accessory projection");
+                Check(!std::memcmp(&matrices[2], &combined, sizeof(combined)),
+                      "zero-scale accessory skips the unavailable inverse");
+            }
         }
+    end();
+    // Change the split without replacing either object. Both orders change.
+    const int split = app.AccessoryRenderSplitOrder();
+    app.AccessoryRenderSplitOrder() = split == 0 ? 1 : 0;
+    begin();
+    for (void* object : {static_cast<void*>(&accessory), static_cast<void*>(&model)}) {
+        app.ActiveRenderObject() = object;
+        app.state.activeRenderPass = expectedPass = 1;
+        expectedObject = object == &model ? 1 : 2;
+        model.currentMaterial = accessory.currentMaterial = expectedSubset = 0;
+        if (queries)
+            queries->Sync(app);
+        Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                  : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+           "draw after reordering");
+    }
+    end();
+    app.AccessoryRenderSplitOrder() = split;
+    app.ActiveRenderObject() = nullptr;
+    app.ModelSlot(0) = nullptr;
+    app.AccessorySlot(0) = nullptr;
+    begin();
+    end();
+    // Replace both resources without an intervening frame of empty slots.
+    app.ModelSlot(0) = &model;
+    app.AccessorySlot(0) = &accessory;
+    {
+        auto* device = native ? wrapped : f.device;
+        Com<IDirect3DIndexBuffer9> temporaryIndices;
+        Hr(device->CreateIndexBuffer(6, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED,
+                                     temporaryIndices.Out(), nullptr), "temporary model indices");
+        Com<ID3DXMesh> temporaryMesh;
+        Hr(mesh->CloneMeshFVF(mesh->GetOptions(), mesh->GetFVF(), device, temporaryMesh.Out()),
+           "temporary accessory mesh");
+        model.indexBuffer = temporaryIndices.p;
+        accessory.mesh = temporaryMesh.p;
+        begin();
+        end();
+        model.indexBuffer = indices;
+        accessory.mesh = mesh;
+    }
+    begin();
     end();
     for (int cycle = 0; cycle < 3; ++cycle) {
         app.ModelSlot(0) = cycle == 0 ? nullptr : &model;
@@ -362,9 +737,34 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
         events.push_back("reset result " + std::to_string(result));
         Hr(effect.OnResetDevice(), "standard effect reset");
     }
+    // Reset drops fixed-function state. Restore the same camera and directional
+    // light before the first material draw on each device.
     Hr(f.device->SetTransform(D3DTS_WORLD, &initialWorld), "restored world");
+    Hr(f.device->SetTransform(D3DTS_VIEW, &initialView), "restored view");
+    Hr(f.device->SetLight(0, &initialLight), "restored light");
     begin();
+    if (toonCase != ToonCase::None) {
+        app.ActiveRenderObject() = &model;
+        app.state.activeRenderPass = expectedPass = 1;
+        expectedObject = 1;
+        model.currentMaterial = expectedSubset = 0;
+        if (queries)
+            queries->Sync(app);
+        Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                  : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+           "draw after reset");
+        auto* toon = Query("GetToonTexture", GetToonTexture);
+        const auto* expected = toonCase == ToonCase::Late ? app.ToonTexture(1) : initial.p;
+        Check(toon == expected, "managed toon identity survives reset");
+        events.push_back("reset toon " + std::to_string(Pixel(static_cast<IDirect3DTexture9*>(toon))));
+    }
     end();
+    if (toonCase != ToonCase::None) {
+        for (int i = 0; i <= 10; ++i) {
+            app.ToonTexture(i)->Release();
+            app.ToonTexture(i) = nullptr;
+        }
+    }
 }
 
 int Run(const std::filesystem::path& original, const std::filesystem::path& mmhack) {
@@ -391,7 +791,10 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
         f.renderer->device = wrapped;
     }
     complexScene = pmxScene;
-    auto& model = f.LoadModel(0, 0);
+    const auto pmd = f.directory / "first.pmd";
+    if (toonCase != ToonCase::None)
+        WriteModel(pmd, "child", "toon01.bmp");
+    auto& model = toonCase == ToonCase::None ? f.LoadModel(0, 1) : f.LoadModelFile(pmd, 0, 1);
     modelIdentity = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&model));
     f.renderer->device = f.device;
     const auto meshPath = f.directory / "fixture.x";
@@ -482,6 +885,8 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
     native = false;
     Exercise(f, model, accessory, *effect.p, nullptr, nullptr);
     mikudancestudio::mme::OnDeviceDestroyed(&app);
+    Check(!GetCurrentEffect() && !GetToonTexture() && g_mmh.texCache.empty() &&
+              g_mmh.techniques.empty() && g_mmh.objects.empty(), "device state released");
     const auto port = std::move(events);
     events.clear();
     if (mmh) {
@@ -507,26 +912,29 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
                wrapped, nullptr, nullptr, nullptr, nullptr, 0, nullptr, registered.Out(), nullptr),
            "native effect registration");
         native = true;
-        Exercise(f, model, accessory, *effect.p, queries.get(), wrapped);
+        Exercise(f, model, accessory, *effect.p, queries.get(), wrapped, module.get());
         accessory.mesh = mesh.p;
         clone.p->Release();
         clone.p = nullptr;
         nativeMesh.p->Release();
         nativeMesh.p = nullptr;
         mmh.reset();
-        Check(port.size() == events.size(), "native host event count");
-        for (std::size_t i = 0; i < port.size(); ++i)
+        for (std::size_t i = 0; i < port.size() && i < events.size(); ++i)
             if (port[i] != events[i]) {
                 std::fprintf(stderr, "event %zu\nPORT %s\nMMD  %s\n", i, port[i].c_str(),
                              events[i].c_str());
                 Check(false, "native MMHack callback differs");
             }
+        Check(port.size() == events.size(), "native host event count");
         std::printf("Native MMD/MMHack: %zu callback snapshots matched\n", port.size());
     } else {
         Check(port.size() >= 90, "host scenario coverage");
         std::printf("Host interception: %zu callback snapshots\n", port.size());
     }
-    g_mmh = MmhState{};
+    mikudancestudio::mme::OnDeviceCreated(&app, f.window);
+    Check(GetCurrentEffect() == effect.p && !g_mmh.techniques.empty(),
+          "fresh device registration rebuilds standard techniques");
+    mikudancestudio::mme::OnDeviceDestroyed(&app);
     f.renderer->effect = nullptr;
     return 0;
 }
@@ -570,9 +978,21 @@ HRESULT __cdecl CaptureClear(IDirect3DDevice9* d, DWORD c, const D3DRECT* r, DWO
     return NClear(d, c, r, f, color, z, s, main);
 }
 }
+void TestTextureRegistry();
+
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc >= 3 && std::wstring(argv[argc - 2]) == L"--pmx") {
+        if (argc == 2 && std::wstring(argv[1]) == L"--registry") {
+            TestTextureRegistry();
+            return 0;
+        }
+        if (argc >= 3 && std::wstring(argv[argc - 2]) == L"--toon") {
+            const std::wstring mode = argv[argc - 1];
+            Check(mode == L"late" || mode == L"early" || mode == L"file", "invalid toon case");
+            toonCase = mode == L"late" ? ToonCase::Late :
+                       mode == L"early" ? ToonCase::Early : ToonCase::File;
+            argc -= 2;
+        } else if (argc >= 3 && std::wstring(argv[argc - 2]) == L"--pmx") {
             Check(std::wstring(argv[argc - 1]) == L"1", "expected --pmx 1");
             pmxScene = true;
             argc -= 2;

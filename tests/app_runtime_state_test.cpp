@@ -22,8 +22,7 @@ template <class T> T* Allocate() {
 void TestClipboardRelease(MMDApp& app) {
     app.ClipboardCounts() = {1, 1, 1, 1, 1, 1, 1, 1};
     app.BonePoseClipboardCount() = 1;
-    app.BonePoseClipboard() = static_cast<mdl::BonePoseClipboardRecord*>(
-        ::operator new(sizeof(mdl::BonePoseClipboardRecord)));
+    app.BonePoseClipboard() = new mdl::BonePoseClipboardRecord[1]{};
     app.BoneClipboard() = Allocate<mdl::BoneClipboardRecord>();
     app.MorphClipboard() = Allocate<mdl::MorphClipboardRecord>();
     app.DisplayClipboard() = Allocate<mdl::DisplayClipboardRecord>();
@@ -48,18 +47,16 @@ void TestClipboardRelease(MMDApp& app) {
 void TestSelection(MMDApp& app, MMDApp& other) {
     for (int i = 0; i < 8; ++i) {
         auto band = static_cast<TimelineSelectionBand>(i);
-        app.TimelineSelectionCount(band) = i + 1;
-        app.TimelineSelectionRecords(band) = static_cast<TimelineSelectionRecord*>(
-            ::operator new(sizeof(TimelineSelectionRecord) * (i + 1)));
-        Check(other.TimelineSelectionCount(band) == 0 && !other.TimelineSelectionRecords(band),
+        app.TimelineSelectionRecords(band).resize(i + 1);
+        Check(other.TimelineSelectionRecords(band).empty(),
               "Selection records are isolated per application, including gravity");
     }
     app.ReleaseTimelineSelectionRecords();
     app.ReleaseTimelineSelectionRecords();
     for (int i = 0; i < 8; ++i) {
         auto band = static_cast<TimelineSelectionBand>(i);
-        Check(!app.TimelineSelectionRecords(band) && app.TimelineSelectionCount(band) == 0,
-              "Selection cleanup clears all eight native count/pointer pairs");
+        Check(app.TimelineSelectionRecords(band).empty(),
+              "Selection cleanup clears all eight bands");
     }
     app.TimelineRangeFirstColumn() = 15;
     app.TimelineRangeLastRow() = 30;

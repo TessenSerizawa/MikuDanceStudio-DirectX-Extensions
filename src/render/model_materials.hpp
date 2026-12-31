@@ -13,7 +13,10 @@ struct ModelRecord;
 // object/pass and shared render states; these walks publish the material cursor.
 // `list` (extension): only these materials, in this order; each keeps its own
 // index and range.
-void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly,
+void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model,
                         const std::vector<std::uint32_t>* list = nullptr);
+void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model,
+                              const std::vector<std::uint32_t>* list = nullptr);
+void DrawModelShadowCasters(MMDApp* app, mdl::ModelRecord* model);
 void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow);
 } // namespace mikudancestudio

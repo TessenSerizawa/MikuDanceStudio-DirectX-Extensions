@@ -18,6 +18,7 @@
 extern "C" {
 int ExpGetCurrentMaterial();
 int ExpGetCurrentObject();
+int ExpGetCurrentTechnic();
 }
 using namespace mikudancestudio;
 namespace {
@@ -171,10 +172,14 @@ HRESULT WINAPI Shader(void*, void*) {
 struct AccessoryMesh {
     void** vtable;
     unsigned draws = 0;
+    std::vector<std::array<int, 3>> submissions;
 };
 HRESULT WINAPI Subset(void* p, DWORD index) {
-    Check(index == 0, "accessory material subset");
-    ++static_cast<AccessoryMesh*>(p)->draws;
+    auto& mesh = *static_cast<AccessoryMesh*>(p);
+    Check(ExpGetCurrentMaterial() == static_cast<int>(index), "exported accessory material");
+    ++mesh.draws;
+    mesh.submissions.push_back(
+        {ExpGetCurrentObject(), ExpGetCurrentTechnic(), ExpGetCurrentMaterial()});
     return S_OK;
 }
 struct Buffer {
@@ -182,13 +187,17 @@ struct Buffer {
     std::array<mdl::EdgeVertex, 6> vertices{};
     unsigned locks = 0, unlocks = 0;
     UINT bytes = 0;
+    bool failLock = false;
+    void* memory = nullptr;
 };
 HRESULT WINAPI Lock(void* p, UINT offset, UINT bytes, void** out, DWORD flags) {
     auto& b = *static_cast<Buffer*>(p);
-    Check(offset == 0 && flags == 0, "model color locks the whole auxiliary range");
+    Check(offset == 0 && flags == 0, "vertex update starts at the beginning of the buffer");
     b.bytes = bytes;
     ++b.locks;
-    *out = b.vertices.data();
+    if (b.failLock)
+        return D3DERR_INVALIDCALL;
+    *out = b.memory ? b.memory : b.vertices.data();
     return S_OK;
 }
 HRESULT WINAPI Unlock(void* p) {
@@ -256,15 +265,15 @@ struct Fixture {
         effectTable[67] = reinterpret_cast<void*>(&End);
         bufferTable[11] = reinterpret_cast<void*>(&Lock);
         bufferTable[12] = reinterpret_cast<void*>(&Unlock);
-        renderer->resourcePool[0].heapBuffer = mainPath;
-        renderer->resourcePool[0].comObject = reinterpret_cast<IUnknown*>(&buffer);
-        renderer->resourcePool[1].heapBuffer = spherePath;
-        renderer->resourcePool[1].comObject = reinterpret_cast<IUnknown*>(&effect);
+        renderer->resourcePool[0].path = mainPath;
+        renderer->resourcePool[0].texture = reinterpret_cast<IDirect3DTexture9*>(&buffer);
+        renderer->resourcePool[1].path = spherePath;
+        renderer->resourcePool[1].texture = reinterpret_cast<IDirect3DTexture9*>(&effect);
     }
     ~Fixture() { g_Block = nullptr; }
-    void Body(bool effectPass = false, bool shadow = false) {
+    void Body() {
         device.draws.clear();
-        DrawModelMaterials(app.get(), model.get(), effectPass, shadow);
+        DrawModelMaterials(app.get(), model.get());
     }
 };
 void TestDraws() {
@@ -288,7 +297,7 @@ void TestDraws() {
     f.model->materialCount = 1;
     f.materials[0].faceVertexCount = 3;
     f.materials[0].diffuse[3] = 0.5f;
-    f.model->postLoadFlag2 = 1;
+    f.model->additiveBlend = 1;
     f.Body();
     Check(f.device.draws.size() == 2 && f.device.draws[0].cull == D3DCULL_CW &&
               f.device.draws[1].cull == D3DCULL_CCW && f.device.draws[0].dest == D3DBLEND_ONE &&
@@ -345,6 +354,91 @@ void TestTextureStages() {
     Check(f.device.textures[0] == reinterpret_cast<IDirect3DBaseTexture9*>(&f.effect) &&
               f.device.samplers[0][D3DSAMP_ADDRESSU] == D3DTADDRESS_CLAMP,
           "standard toon names use the shared table's one-based texture slot");
+
+    strcpy_s(f.model->pmdToonFileNames[2], "toon10.bmp");
+    f.app->ToonTexture(10) = reinterpret_cast<IDirect3DTexture9*>(&f.buffer);
+    f.app->state.toonEdgeTable[27] = 0.75f;
+    f.Body();
+    Check(f.device.textures[0] == f.app->ToonTexture(10),
+          "PMD shared toon selection follows the filename");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"][0] == 0.75f, "effect uses the remapped toon color");
+}
+void TestCustomToon() {
+    Fixture f;
+    f.model->physicsMode = 2;
+    auto& mat = f.materials[0];
+    mat.toonReference = 0;
+    for (float& channel : f.mul[0].channels.toonTint)
+        channel = 1.0f;
+    wcscpy_s(mat.toonPath, f.mainPath);
+    auto& entry = f.renderer->resourcePool[0];
+    entry.rgb[0] = 12;
+    entry.rgb[1] = 60;
+    entry.rgb[2] = 145;
+    f.Body();
+    Check(f.device.textures[0] == entry.texture, "PMX custom toon binds the shared texture");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] ==
+              std::array<float, 4>{12 / 256.f, 60 / 256.f, 145 / 256.f, 1.f},
+          "effect color uses the same PMX texture as fixed-function drawing");
+    wcscpy_s(mat.toonPath, L"missing.bmp");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] == std::array<float, 4>{1.f, 1.f, 1.f, 1.f},
+          "an absent custom toon leaves the white default");
+    auto& add = f.add[0].channels;
+    auto& mul = f.mul[0].channels;
+    add.textureTint[2] = .25f;
+    mul.textureTint[3] = .75f;
+    add.sphereTint[3] = -.5f;
+    mul.sphereTint[0] = 2;
+    add.toonTint[0] = -.25f;
+    mul.toonTint[0] = .5f;
+    add.toonTint[3] = .375f;
+    mul.toonTint[3] = .25f;
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] == std::array<float, 4>{.25f, 1, 1, .625f} &&
+              f.effect.colors["TexCAdd"][2] == .25f && f.effect.colors["TexCMul"][3] == .75f &&
+              f.effect.colors["SphCAdd"][3] == -.5f && f.effect.colors["SphCMul"][0] == 2,
+          "texture and sphere tints stay separate from the composed toon color");
+}
+void TestEffectTextureReload() {
+    Fixture f;
+    auto& material = f.materials[0];
+    auto& diffuse = f.renderer->resourcePool[0];
+    auto* original = diffuse.texture;
+    auto* sphere = f.renderer->resourcePool[1].texture;
+    f.model->physicsMode = 2;
+    wcscpy_s(material.texturePath, f.mainPath);
+    wcscpy_s(material.spherePath, f.spherePath);
+    material.sphereMode = 2;
+    const auto draw = [&] { DrawModelEffectMaterials(f.app.get(), f.model.get()); };
+    draw();
+    Check(f.device.textures[1] == original && f.device.textures[2] == sphere,
+          "PMX diffuse and sphere occupy separate stages");
+    diffuse.texture = nullptr;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && !f.device.textures[1] &&
+              f.device.textures[2] == sphere,
+          "an unavailable diffuse map does not promote the sphere to stage one");
+    diffuse.texture = original;
+    draw();
+    Check(f.effect.technique == "BShadowSphiaTextureTec" && f.device.textures[1] == original,
+          "the next draw sees the recovered diffuse map");
+    material.texturePath[0] = 0;
+    draw();
+    Check(f.effect.technique == "BShadowSphiaTec" && f.device.textures[1] == sphere,
+          "a material authored with just a sphere map still uses it");
+    f.model->physicsMode = 1;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && f.device.textures[1] == sphere,
+          "PMD ignores the second path when the first path is empty");
+    wcscpy_s(material.texturePath, f.mainPath);
+    diffuse.texture = nullptr;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && !f.device.textures[1],
+          "PMD clears stage one after losing the diffuse map of a two-map material");
+    diffuse.texture = original;
 }
 void TestEffectAndShadows() {
     Fixture f;
@@ -353,13 +447,16 @@ void TestEffectAndShadows() {
     wcscpy_s(m.texturePath, f.mainPath);
     wcscpy_s(m.spherePath, f.spherePath);
     m.sphereMode = 2;
-    f.Body(true);
+    f.device.stages[1][D3DTSS_COLOROP] = D3DTOP_ADD;
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD,
+          "effect drawing preserves the fixed-function texture cascade");
     Check(f.effect.technique == "BShadowSphiaTextureTec" && f.effect.additive &&
               f.effect.begins == 1 && f.effect.ends == 1 && f.effect.passes == 1 &&
               f.effect.passEnds == 1 && f.device.draws.size() == 1,
           "effect material selects combined sphere technique with paired pass boundaries");
     m.sphereMode = 3;
-    f.Body(true);
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
     Check(f.effect.technique == "BShadowTextureTexCd2Tec",
           "PMX additional-UV sphere uses its distinct effect technique");
     f.model->materialCount = 4;
@@ -367,11 +464,15 @@ void TestEffectAndShadows() {
     f.materials[1].diffuse[3] = 0.9800000190734863f;
     f.materials[2].edgeColor[3] = 0;
     f.materials[3].doubleSided = 1;
-    f.Body(true, true);
+    f.device.draws.clear();
+    DrawModelShadowCasters(f.app.get(), f.model.get());
+    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD && f.effect.begins == 2 &&
+              f.effect.ends == 2 && f.effect.passes == 3 && f.effect.passEnds == 3,
+          "shadow casters use the frame's effect and preserve the texture cascade");
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&
               f.device.draws[0].material == 3 && f.device.draws[0].cull == D3DCULL_NONE,
           "shadow map gates flags, special alpha and edge alpha without losing index ranges");
-    f.renderer->postProcessEnabled = 0;
+    f.renderer->standardEffectAvailable = 0;
     f.device.draws.clear();
     DrawModelEdgeGeometry(f.app.get(), f.model.get(), false);
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&
@@ -382,6 +483,53 @@ void TestEffectAndShadows() {
     Check(f.device.draws.size() == 3 && f.device.draws[0].start == 3,
           "projected shadow uses its separate PMX flag and includes non-outline materials");
 }
+void TestSkinningBuffers() {
+    Fixture f;
+    mdl::SkinnedVertexBase output{};
+    Buffer main{f.bufferTable.data()};
+    main.memory = &output;
+    f.model->vertexBuffer = reinterpret_cast<IDirect3DVertexBuffer9*>(&main);
+    f.model->vertexCount = 1;
+    f.model->edgeScale = 1;
+    mdl::PmdVertex source{};
+    source.normal[0] = 1;
+    source.weightPercent = 100;
+    f.model->rawVertices = &source;
+    mdl::BoneRecord bone{};
+    bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = 1;
+    bone.matInit[15] = 2;
+    f.model->boneTable = &bone;
+    f.model->boneCount = 1;
+    float world[16]{};
+    world[0] = world[5] = world[10] = world[15] = 1;
+    world[12] = 4;
+
+    f.buffer.failLock = true;
+    UpdateModelVertexBuffers(f.app.get(), f.model.get(), world);
+    Check(main.locks == 1 && main.unlocks == 1 && f.buffer.locks == 1 && !f.buffer.unlocks,
+          "edge lock failure releases only the main buffer");
+    f.buffer.failLock = false;
+    UpdateModelVertexBuffers(f.app.get(), f.model.get(), world);
+    Check(main.unlocks == 2 && f.buffer.unlocks == 1 && main.bytes == sizeof(output) &&
+              f.buffer.bytes == sizeof(mdl::EdgeVertex),
+          "the next frame updates and releases both buffers");
+    Check(f.buffer.vertices[0].position[0] == 8.0f * 0.000045f,
+          "world translation is scaled by the anchor's homogeneous coordinate");
+}
+
+void TestShadowPassSelection() {
+    Fixture f;
+    f.app->SelfShadowMode() = 1;
+    f.app->EditMode() = ViewportEditMode::Bone;
+    f.app->PlaybackActive() = 2;
+    f.app->state.selfShadowEnabled = 1;
+    Check(!UseEffectModelRenderer(f.app.get()), "playback flag uses bit zero");
+    f.app->EditMode() = ViewportEditMode::None;
+    Check(UseEffectModelRenderer(f.app.get()), "viewport enables shadow rendering");
+    f.app->state.selfShadowEnabled = 2;
+    Check(!UseEffectModelRenderer(f.app.get()), "self-shadow flag uses bit zero");
+}
+
 void TestColorAndOrder() {
     Fixture f;
     f.buffer.vertices[1].position[0] = 7;
@@ -398,13 +546,30 @@ void TestColorAndOrder() {
     other->comboSelIndex = 0;
     f.app->ModelSlot(1) = other.get();
     f.app->WireframeRenderingEnabled() = 1;
+    D3DMATRIX frame{};
+    frame._11 = frame._22 = frame._33 = frame._44 = 1.0f;
+    frame._41 = 3.25f;
     f.device.draws.clear();
-    RenderModelsFixed(f.app.get());
+    RenderModelsFixed(f.app.get(), frame);
     Check(f.device.draws.size() == 2 && f.device.draws[0].object == 0 &&
               f.device.draws[1].object == 1 && f.app->ActiveRenderObject() == nullptr &&
               f.device.states[D3DRS_FILLMODE] == D3DFILL_SOLID &&
               f.device.states[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL,
           "frame sorts sparse slots by draw order and publishes/restores object and states");
+    other->comboSelIndex = f.model->comboSelIndex;
+    other->loadComplete = 0;
+    f.device.draws.clear();
+    RenderModelsFixed(f.app.get(), frame);
+    Check(f.device.draws.empty() && !f.app->ActiveRenderObject(),
+          "an unloaded first match still occupies its display order");
+
+    f.app->GroundShadowEnabled() = 1;
+    f.app->PlaybackActive() = 1;
+    f.app->LightDirection()[1] = -1.0f;
+    f.device.transforms[D3DTS_WORLD]._41 = -12.0f;
+    RenderModelsFixed(f.app.get(), frame);
+    Check(std::memcmp(&f.device.transforms[D3DTS_WORLD], &frame, sizeof frame) == 0,
+          "ground shadow restores the supplied frame world after a device transform change");
 }
 void TestMaterialList() {
     Fixture f;
@@ -415,7 +580,10 @@ void TestMaterialList() {
     for (const bool effectPass : {false, true}) {
         const std::vector<std::uint32_t> list = {3, 1};
         f.device.draws.clear();
-        DrawModelMaterials(f.app.get(), f.model.get(), effectPass, false, &list);
+        if (effectPass)
+            DrawModelEffectMaterials(f.app.get(), f.model.get(), &list);
+        else
+            DrawModelMaterials(f.app.get(), f.model.get(), &list);
         Check(f.device.draws.size() == 2 && f.device.draws[0].start == 12 && f.device.draws[0].count == 3 &&
                   f.device.draws[0].material == 3 && f.device.draws[1].start == 3 &&
                   f.device.draws[1].count == 2 && f.device.draws[1].material == 1 &&
@@ -474,13 +642,63 @@ void TestAccessoryEffectInputs() {
     Check(mesh.draws == 1 && accessory.currentMaterial == -1 &&
               f.app->ActiveRenderObject() == nullptr,
           "accessory submission restores its cursor and active identity");
+
+    f.app->LightViewProjection()._11 = 2;
+    f.app->LightViewProjection()._41 = 7;
+    RenderAccessoriesShadow(f.app.get());
+    const auto& light = f.effect.matrices.at("matLightViewProj");
+    Check(mesh.draws == 2 && light._11 == 10 && light._41 == 13 &&
+              std::memcmp(&light, &projection, sizeof light) == 0,
+          "accessory depth uses placement times light VP for both effect matrices");
+    material.Diffuse.a = 0.98f;
+    RenderAccessoriesShadow(f.app.get());
+    Check(mesh.draws == 2 && accessory.currentMaterial == -1 && !f.app->ActiveRenderObject(),
+          "depth pass skips the 0.98 alpha marker and releases the accessory");
+
+    auto& app = *f.app;
+    app.AccessoryRenderSplitOrder() = 1;
+    std::array<D3DMATERIAL9, 2> materials{material, material};
+    materials[1].Diffuse.a = 1.0f;
+    accessory.materials = materials.data();
+    accessory.materialCount = 2;
+    accessory.order = 1;
+    auto before = accessory;
+    before.order = 0;
+    before.shadowEnabled = 0;
+    before.materialCount = 1;
+    app.AccessorySlot(mdl::kAccessorySlotCount - 1) = &before;
+    mesh.submissions.clear();
+    RenderAccessoriesEffectRange(&app, 0, 2);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{-1, 1, 0}, {3, 2, 0}, {3, 2, 1}},
+          "MMEffect sees draw order, fixed fallback and effect subsets independently of slots");
+    mesh.submissions.clear();
+    RenderAccessoriesShadow(&app);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{3, 5, 1}},
+          "depth excludes unshadowed accessories and retains subset index after the alpha marker");
+    accessory.additiveBlend = 1;
+    mesh.submissions.clear();
+    RenderAccessoriesShadow(&app);
+    Check(mesh.submissions.empty(), "additive accessories do not write depth");
+    RenderAccessoriesProjectedGroundShadowGeometry(&app);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{3, 3, 0}, {3, 3, 1}},
+          "ground shadows keep both subsets of an additive accessory");
+    accessory.visible = 0;
+    mesh.submissions.clear();
+    RenderAccessoriesEffectRange(&app, 1, 2);
+    RenderAccessoriesProjectedGroundShadowGeometry(&app);
+    Check(mesh.submissions.empty() && !app.ActiveRenderObject() && accessory.currentMaterial == -1,
+          "hidden accessory leaves no draw state");
 }
 }
 int main() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     TestDraws();
     TestTextureStages();
+    TestCustomToon();
+    TestEffectTextureReload();
     TestEffectAndShadows();
+    TestShadowPassSelection();
+    TestSkinningBuffers();
     TestColorAndOrder();
     TestMaterialList();
     TestAccessoryEffectInputs();

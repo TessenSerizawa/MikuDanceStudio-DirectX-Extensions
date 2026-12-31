@@ -1,6 +1,3 @@
-// ===========================================================================
-// VA 0x0042C810 - main-window D3D viewport refresh
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -9,12 +6,12 @@
 #include <algorithm>
 #include <cstdint>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/background_quad.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
-void PicBgOverlayRefresh(MMDApp* app); // VA 0x00417130
 namespace {
 
 struct ScreenVertex {
@@ -48,6 +45,25 @@ void WriteQuad(IDirect3DVertexBuffer9* buffer, float left, float top, float righ
     };
     std::copy(std::begin(vertices), std::end(vertices), out);
     buffer->Unlock();
+}
+
+void RefreshViewportOverlays(MMDApp& s) {
+    // Recording changes the render target, but overlay placement stays in editor coordinates.
+    const auto& view = s.ViewportRect();
+    const float width = static_cast<float>(view.right - view.left);
+    s.Renderer()->viewScale = static_cast<float>(width * kBackgroundScale / 1280);
+
+    if (s.WaveEnabled() != 0)
+        TimelineDrawTicks(s.TimelineStartFrame(), s.SidebarWidth());
+    if (s.PictureBackgroundEnabled() != 0)
+        PicBgOverlayRefresh(&s);
+
+    WriteQuad(s.LeftViewportVertices(), static_cast<float>(view.right) - width / 3.0f,
+              static_cast<float>(view.top), static_cast<float>(view.right),
+              static_cast<float>(view.top) + width / 3.0f, 1.0f, 1.0f);
+    WriteQuad(s.RightViewportVertices(), static_cast<float>(view.right) - 220.0f,
+              static_cast<float>(view.top), static_cast<float>(view.right) - 60.0f,
+              static_cast<float>(view.top) + 120.0f, 0.625f, 0.9375f);
 }
 
 } // namespace
@@ -127,23 +143,10 @@ void RefreshMainWindowViewport(MMDApp* app) {
     viewport.MaxZ = 1.0f;
     device->SetViewport(&viewport); // 0x42C9E5
 
-    const float aspect = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
-    wrapper->aspectRatio = aspect;
-    auto& api = d3dx::Get();
-    d3dx::D3DXMATRIXF projection{};
-    const float fovRadians = s.CameraFov() * 0.01745329238474369f;
-    api.perspectiveFovLH(&projection, fovRadians, aspect, 1.0f, 100000.0f);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+    wrapper->aspectRatio = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
+    ApplyCameraProjection(s);
 
-    wrapper->viewScale = static_cast<float>(static_cast<double>(viewport.Width) * 1.2 / 1280.0);
-
-    const float width = static_cast<float>(view.right - view.left);
-    WriteQuad(s.LeftViewportVertices(), static_cast<float>(view.right) - width / 3.0f,
-              static_cast<float>(view.top), static_cast<float>(view.right),
-              static_cast<float>(view.top) + width / 3.0f, 1.0f, 1.0f);
-    WriteQuad(s.RightViewportVertices(), static_cast<float>(view.right) - 220.0f,
-              static_cast<float>(view.top), static_cast<float>(view.right) - 60.0f,
-              static_cast<float>(view.top) + 120.0f, 0.625f, 0.9375f);
+    RefreshViewportOverlays(s);
 }
 
 void RefreshSeparateWindowViewport(MMDApp* app) { // 0x4290F0..0x42976B
@@ -214,28 +217,9 @@ void RefreshSeparateWindowViewport(MMDApp* app) { // 0x4290F0..0x42976B
     viewport.MaxZ = 1.0f;
     device->SetViewport(&viewport);
 
-    const float aspect = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
-    wrapper->aspectRatio = aspect;
-    auto& api = d3dx::Get();
-    d3dx::D3DXMATRIXF projection{};
-    api.perspectiveFovLH(&projection, s.CameraFov() * 0.01745329238474369f, aspect, 1.0f,
-                         100000.0f);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
-    wrapper->viewScale =
-        static_cast<float>(static_cast<double>(view.right - view.left) * 1.2 / 1280.0);
-
-    if (s.WaveEnabled() != 0)
-        TimelineDrawTicks(s.TimelineStartFrame(), s.SidebarWidth());
-    if (s.PictureBackgroundEnabled() != 0)
-        PicBgOverlayRefresh(app);
-
-    const float width = static_cast<float>(view.right - view.left);
-    WriteQuad(s.LeftViewportVertices(), static_cast<float>(view.right) - width / 3.0f,
-              static_cast<float>(view.top), static_cast<float>(view.right),
-              static_cast<float>(view.top) + width / 3.0f, 1.0f, 1.0f);
-    WriteQuad(s.RightViewportVertices(), static_cast<float>(view.right) - 220.0f,
-              static_cast<float>(view.top), static_cast<float>(view.right) - 60.0f,
-              static_cast<float>(view.top) + 120.0f, 0.625f, 0.9375f);
+    wrapper->aspectRatio = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
+    ApplyCameraProjection(s);
+    RefreshViewportOverlays(s);
 }
 
 } // namespace mikudancestudio

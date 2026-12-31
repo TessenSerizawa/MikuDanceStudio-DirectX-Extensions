@@ -42,14 +42,14 @@ void MMDApp::InitDefaults() {
     s.GroundGridEnabled() = 1;
     s.ViewportInputActive() = 1;
     s.FpsOverlayEnabled() = 0;
-    state.v32c = 0;
+    state.boneAxisRows = BoneAxisRows::Both;
     s.PlaybackActive() = 0;
     s.CameraReferenceMode() = CameraAttachmentReference::None;
     s.PlaybackLoopEnabled() = 0;
-    state.playbackReturnsToStartFrame = 0;
+    state.moveToPlaybackCursorOnStop = 0;
     state.viewportToolHovered = 0;
-    state.viewToolDragOperation = 0;
-    state.interactionDragMode = 0;
+    state.viewToolDragOperation = ViewportToolAction::None;
+    state.interactionDragMode = ViewportDragMode::None;
     s.ClearModelSlots();
     s.EditMode() = ViewportEditMode::None;
     state.groundShadowEnabled = 1;
@@ -61,12 +61,12 @@ void MMDApp::InitDefaults() {
     s.CurrentFrame() = 0;
     s.DraggedInterpolationPoint() = InterpolationControlPoint::None;
 
-    // 6-iteration light-default loop
+    auto& curves = state.curveClipboard;
     for (int i = 0; i < 6; ++i) {
-        state.lightA[i] = static_cast<unsigned char>(-64);
-        state.lightB[i] = 0;
-        state.lightC[i] = 64;
-        state.lightD[i] = 127;
+        curves.x1[i] = 0xC0; // Outside the panel until the first copy.
+        curves.y1[i] = 0;
+        curves.x2[i] = 64;
+        curves.y2[i] = 127;
     }
 
     BonePoseClipboard() = nullptr;
@@ -106,16 +106,16 @@ void MMDApp::InitDefaults() {
     s.SceneModified() = 0;
     state.followCameraEnabled = 0;
     s.PlaybackStartsAtCurrentFrame() = 0;
-    state.a0B10 = 0;
+    state.aviPlaybackSampleOffset = 0;
     s.GroundShadowColorDialog() = nullptr;
     EdgeThicknessDialog() = nullptr;
     state.projectedShadowBlendEnabled = 1;
-    state.coordinateSystem = 0;
+    state.coordinateSystem = ViewportCoordinates::Local;
     state.englishUI = 1;
     EnglishNameDialog() = nullptr;
     s.EnhancedModelDirty() = 0;
     FrameCopyOrPhysicsDialog() = nullptr;
-    RigidScratchArray() = nullptr;
+    PhysicsEditor().ReleaseRecords();
     // Frame-config trio 0xA0B00/0xA0B04/0xA0B08 (start frame / end frame /
     // fps).  Original InitDefaults leaves these alone - the ONLY writer in
     // the whole binary is the frame-range dialog OK handler (0x40F3C4:
@@ -138,7 +138,7 @@ void MMDApp::InitDefaults() {
     s.GravityX() = 0.0f;
     s.GravityY() = -1.0f;
     s.GravityZ() = 0.0f;
-    state.timelineAdvanceDue = 0;
+    state.imageSavePending = 0;
     s.RecordingCompletionFlag() = nullptr;
     state.recordPlaybackStartPending = 0;
     state.groundGridIndices = nullptr;
@@ -168,7 +168,7 @@ void MMDApp::InitDefaults() {
     state.selfShadowCompositionEnabled = 0;
     s.ShadowDistance() = 0.01125f;
     s.FloatingWindow() = nullptr;
-    state.selectionBoxDragging = 0;
+    state.timelineDragActive = 0;
     state.blackBackgroundEnabled = 0;
     state.modelNonDisplayMode = 0;
     state.wavPlaysOnFrameMove = 0;
@@ -188,7 +188,7 @@ void MMDApp::InitDefaults() {
     state.recordFullscreenActive = 0;
     s.AudioSeekReady() = 0;
     s.AviStereoOutput() = 0;
-    state.timelineAdvanceRequested = 0;
+    state.imageCaptureRequested = 0;
     s.AviStereoWidthMultiplier() = 2;
     state.depthDeviceEnabled = 0;
     state.oniModule = nullptr;
@@ -204,7 +204,7 @@ void MMDApp::InitDefaults() {
     state.selectionActiveLatch = 0; // x64 0x7FF7CB42CA4C: `mov [app+0xA137C], di`
     state.automaticFrameAdvanceEnabled = 0;
     state.messageSeen = 1;
-    s.TimelineSelectionChanged() = 0;
+    s.DraggingTimelineKeys() = 0;
     s.MainModelComboSelection() = 0;
     s.CameraParentModel() = -1;
     s.CameraParentBone() = 0;
@@ -230,13 +230,12 @@ void MMDApp::InitDefaults() {
     state.viewDirty = 0;
     state.cameraFollowWheelRefreshPending = 0;
     state.mouseJumped = 0;
-    SelectNavRecords() = 0;
     state.accessoryEditDialogOpen = 0;
     state.physicsBodiesMoved = 0;
     state.playbackAlwaysOnOffMode = 0;
     state.ignoreMouseMovesBelowViewport = 0;
-    state.a06B5 = 0;
-    state.a06B6 = 0;
+    state.ignoreMouseMovesOverViewControls = 0;
+    state.ignoreMouseMovesOutsideViewportWidth = 0;
 }
 
 } // namespace mikudancestudio

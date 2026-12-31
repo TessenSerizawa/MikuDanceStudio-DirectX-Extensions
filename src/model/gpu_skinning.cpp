@@ -147,7 +147,7 @@ void ReadMoving(const mdl::ModelRecord& model, UINT floats, std::vector<float>* 
 }
 
 void ReadBones(const mdl::ModelRecord& model, std::vector<float>* bones) {
-    d3dx::Api& api = d3dx::Get();
+    d3dx::Api api;
     bones->resize((std::size_t(model.boneCount) + 1) * 16);
     static const float kZero[16] = {};
     for (std::uint32_t b = 0; b <= model.boneCount; ++b) {

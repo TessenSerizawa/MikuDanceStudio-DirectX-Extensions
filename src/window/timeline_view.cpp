@@ -69,7 +69,7 @@ bool TimelineViewMessage(MMDApp* app, HWND main, UINT message, WPARAM, LPARAM lP
             return true;
         }
         // Selecting or moving keys paints the whole timeline on every move.
-        if (app->SelectionBoxDragging() != 0 || app->TimelineSelectionChanged() != 0) {
+        if (app->TimelineDragActive() != 0 || app->DraggingTimelineKeys() != 0) {
             g_haveMove = true;
             g_move = lParam;
             return true;

@@ -128,7 +128,7 @@ int main(int argc, char** argv) {
                 std::printf("case %d\n", number);
             wcscpy_s(app.EnvFileName(), 256, (f.directory / L"damaged.pmm").c_str());
             const auto start = std::chrono::steady_clock::now();
-            LoadSceneFile();
+            LoadSceneFile(app);
             if (app.ModelSlot(0) != nullptr || app.ModelSlot(7) != nullptr)
                 ++loaded;
             Inspect(f);

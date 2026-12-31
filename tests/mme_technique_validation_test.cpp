@@ -3,21 +3,13 @@
 #include "../third_party/mmeffect/src/mmeffect/effect_engine.cpp"
 #include "../third_party/mmeffect/src/mmeffect/emm_manager.cpp"
 #include "sas_exec.h"
+#include "d3d9_device_fixture.hpp"
 
 #include <cstdio>
 #include <cstdint>
 #include <vector>
 
-// Capture only the modal boundary. Production assignment, cache, binding,
-// selection and log/dedup code remain in use; no window is ever created.
-static std::vector<std::string> messages;
-static int WINAPI CaptureMessageBox(HWND, LPCSTR text, LPCSTR, UINT) {
-    messages.emplace_back(text);
-    return IDOK;
-}
-#define MessageBoxA CaptureMessageBox
-#include "../third_party/mmeffect/src/mmeffect/mme_log.cpp"
-#undef MessageBoxA
+#include "mme_message_fixture.hpp"
 
 namespace {
 int failures = 0;
@@ -44,13 +36,68 @@ void Order(mme::SasEffect& sas) {
     }
 }
 
+void CheckDrawTable() {
+    mme::SasEffect sas;
+    sas.effect = reinterpret_cast<ID3DXEffect*>(static_cast<std::uintptr_t>(1));
+    for (int mode = mme::kSasPassObject; mode <= mme::kSasPassZplot; ++mode) {
+        const int variants = mode <= mme::kSasPassObjectSS ? 8 : 1;
+        for (int flags = 0; flags < variants; ++flags) {
+            auto tech = Technique(static_cast<unsigned>(sas.techniques.size() + 1), "Draw", mode, true);
+            tech.useTexture = (flags & 1) != 0;
+            tech.useSpheremap = (flags & 2) != 0;
+            tech.useToon = (flags & 4) != 0;
+            tech.allSubsets = false;
+            tech.subsets[1] = 2;
+            sas.techniques.push_back(tech);
+        }
+    }
+    Order(sas);
+    mme::SasTechniqueTable table;
+    table.build(sas, 3);
+    for (int mode = 0; mode < 5; ++mode) {
+        for (int flags = 0; flags < 8; ++flags) {
+            const int expected = mode < 2 ? 8 * mode + flags : 16 + (mode - 2);
+            for (int subset : {1, 2}) {
+                Check(table.select(mode, subset, flags & 1, flags & 2, flags & 4) == expected,
+                      "Object modes use all three flags, other modes ignore them");
+            }
+        }
+        for (int subset : {-1, 0, 3, INT_MAX})
+            Check(table.select(mode, subset, false, false, false) == -1,
+                  "An excluded or out-of-range subset has no technique");
+    }
+    sas.scriptOrder = mme::kSasOrderPostprocess;
+    sas.techniques[0].allSubsets = true;
+    table.build(sas, 3);
+    Check(table.select(0, 0, false, false, false) == 0 &&
+          table.select(0, 1, false, false, false) == -1 &&
+          table.select(1, 1, false, false, false) == -1,
+          "Rebuilding a post-process table retains only object subset zero");
+}
+
+void ScriptContinuation() {
+    SnapshotDeviceFixture device(nullptr);
+    mme::SasEffect effect;
+    mme::SasTechnique technique;
+    technique.name = "Main";
+    mme::SasRunState state;
+    const char* script = " ; ScriptExternal = Color ; ; scriptexternal=color ";
+    Check(mme::SasCompileScript(effect, technique, script) && technique.script->size() == 2,
+          "two external commands should compile");
+    for (unsigned next = 1; next <= 2; ++next) {
+        Check(mme::SasRunTechnique(effect, technique, &device, state, mme::SasRunMode::ToExternal) == S_OK &&
+                  state.suspended && state.commandIndex == next,
+              "a step should stop immediately after each external command");
+    }
+    Check(mme::SasRunTechnique(effect, technique, &device, state, mme::SasRunMode::ToExternal) == S_OK &&
+              !state.suspended && state.commandIndex == 2,
+          "stepping past the last external command should finish");
+}
+
 void AssignmentFailures() {
     mme::MmeContext context(nullptr);
-    mme::EffectOwnerManager manager;
     auto* oldContext = mme::g_context;
-    auto* oldManager = mme::g_ownerManager;
     mme::g_context = &context;
-    mme::g_ownerManager = &manager;
     mme::MmeLogFlush(1);
     std::vector<std::shared_ptr<mme::LoadedEffect>> sources;
     auto seed = [&](const char* path, bool valid, int subset = -1) {
@@ -70,10 +117,7 @@ void AssignmentFailures() {
         return source;
     };
     auto add = [&](unsigned long long id, int count) {
-        auto* model = new mme::ModelData(nullptr, id, "cpu.x", 0, count, nullptr);
-        context.models.push_back(model);
-        context.modelRegistry[id] = model;
-        return model;
+        return context.addModel(id, "cpu.x", 0, count);
     };
     auto binding = [&](mme::ModelData* model, int subset = -1) {
         return mme::MmeFindMaterialBinding(0, model, subset, false);
@@ -101,7 +145,7 @@ void AssignmentFailures() {
           "A smaller model still binds the shared source after rejection");
     mme::MmeAssignEffect(101, -1, shared->path);
     Check(binding(compatible) == good && good->owner == shared && good->effect == shared->effect &&
-              mme::EffectCacheRef().at(shared->path) == shared,
+              mme::EffectCacheRef().at(shared->path).lock() == shared,
           "Rejecting another model leaves the live binding and shared cache unchanged");
     Check(messages.size() == 1, "Repeated identical failures are deduplicated within a phase");
 
@@ -127,11 +171,11 @@ void AssignmentFailures() {
     mme::MmeAssignEffect(103, -1, initial->path);
     Check(binding(reloadModel) && binding(reloadModel)->effect == initial->effect,
           "Hot reload begins with a valid assignment");
-    mme::MmeReleaseEffectBindings(initial->path);
+    mme::MmeEnsureMaterialBinding(0, reloadModel, -1, nullptr, initial->path, nullptr);
     Check(emptyBinding(reloadModel, -1, initial->path),
           "Reload releases the old effect before loading");
     auto invalidReload = seed("cpu-reload.fx", false);
-    Check(!mme::MmeRebindEffectAssignments(initial->path),
+    Check(!context.effects.load({0, reloadModel, -1}, initial->path)->effect,
           "Invalid hot reload cannot report success");
     Check(reloadModel->effectFile() == initial->path &&
               emptyBinding(reloadModel, -1, initial->path),
@@ -140,7 +184,7 @@ void AssignmentFailures() {
     Check(reloadModel->renderClass() == 2 && !reloadModel->drawsGeometry(),
           "Failed reload does not overwrite native class flags before a successful load");
     auto repaired = seed("cpu-reload.fx", true);
-    Check(mme::MmeRebindEffectAssignments(initial->path) && binding(reloadModel)->owner == repaired,
+    Check(context.effects.load({0, reloadModel, -1}, initial->path)->owner == repaired,
           "Repaired hot reload recovers from the retained assignment");
     Check(reloadModel->renderClass() == 0 && reloadModel->drawsGeometry(),
           "A repaired object effect resets previous scene-class flags");
@@ -160,16 +204,35 @@ void AssignmentFailures() {
               !binding(rejected) && !binding(rejected, 0),
           "Whole-object removal clears subset assignments and bindings");
 
+    const auto turn = context.effects.turnId(*good, "SceneColor");
+    auto child = seed("cpu-child.fx", true);
+    auto* nested = context.effects.load({turn, reloadModel, 1}, child->path);
+    Check(nested && nested->effect, "a nested material has its own binding");
+    mme::MmeEnsureMaterialBinding(0, compatible, -1, nullptr, shared->path, nullptr);
+    context.effects.pruneTurns({});
+    Check(context.effects.find({turn, reloadModel, 1}) == nested,
+          "a missing parent keeps its nested assignments");
+    auto* parent = binding(compatible);
+    auto& saved = parent->pendingOverrides["SceneColor"];
+    saved.effectOverrides[{103, -1}] = "base.fx";
+    saved.effectOverrides[{103, 1}] = "material.fx";
+    saved.shownOverrides[{103, 1}] = false;
+    context.effects.resetMaterials(reloadModel);
+    Check(!context.effects.find({turn, reloadModel, 1}) && !saved.hasMaterials(103) &&
+              saved.effectOverrides.at({103, -1}) == "base.fx",
+          "collapse clears both live and suspended materials, keeping whole object assignments");
+
     for (const auto& source : sources)
         source->effect = nullptr;
     mme::EffectCacheRef().clear();
     mme::MmeLogFlush(0);
     mme::g_context = oldContext;
-    mme::g_ownerManager = oldManager;
 }
 }
 
 int main() {
+    CheckDrawTable();
+    ScriptContinuation();
     const bool oldSkip = mme::g_skipValidation;
     mme::g_skipValidation = false;
     auto source = std::make_shared<mme::LoadedEffect>();

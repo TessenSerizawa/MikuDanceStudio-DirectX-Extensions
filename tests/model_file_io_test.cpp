@@ -1,5 +1,5 @@
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "pmm_io_common.hpp"
@@ -162,9 +162,10 @@ void AppendBone(Bytes& out, const char* name, unsigned frame, const mdl::BoneKey
     for (float value : key.rotation)
         out.Float(value);
     // Original VMD redundancy includes three bytes from position.x after
-    // the 16 control bytes. The fixture uses zero there deliberately.
+    // the 16 control bytes.
     std::array<unsigned char, 19> controls{};
     std::memcpy(controls.data(), key.interpolation, 16);
+    std::memcpy(controls.data() + 16, key.position, 3);
     for (int channel = 0; channel < 4; ++channel) {
         for (int column = 0; column < 4; ++column) {
             if (channel == 0 && column == 0) {
@@ -191,6 +192,7 @@ void TestVmdModel() {
     lastBone.previous = 1;
     lastBone.frame = 25;
     lastBone.physicsDisabled = 2;
+    lastBone.position[0] = 1.234567f;
     lastBone.position[1] = 3;
     lastBone.rotation[3] = 1;
     for (int i = 0; i < 16; ++i)
@@ -207,7 +209,7 @@ void TestVmdModel() {
     lastDisplay.visible = 2;
     lastDisplay.ikStates = &ikState;
     TempFile file;
-    SaveVmdFile(file.path);
+    SaveVmdFile(*f.app, file.path);
     const auto bytes = file.Read();
     Bytes expected;
     expected.Text("fixture", 20);
@@ -239,7 +241,7 @@ void TestVmdModel() {
     target.record->UndoCursor() = mdl::UndoHistoryDepth() - 1;
     f.Select(target);
     f.app->state.currentFrame = 100;
-    Check(LoadVmdMotion(f.app.get(), file.path) == 42 && soughtModel == target.record.get() &&
+    Check(LoadVmdMotion(*f.app, file.path) == 42 && soughtModel == target.record.get() &&
               soughtFrame == 100 && soughtPhysics == 0 && paints == 1 && selections == 1 &&
               seeks == 1,
           "VMD import seeks the selected real slot after repaint and curve refresh");
@@ -259,6 +261,44 @@ void TestVmdModel() {
             display.visible == 1 && display.ikStates[0] == 1,
         "VMD file reaches real registrars with the original offset, interpolation and display data");
 }
+void TestIncompleteMotionFiles() {
+    Fixture f;
+    Model model;
+    f.Select(model);
+    model.bones[1].allocated = 1;
+    model.bones[1].position[0] = 2;
+    model.boneTable[1].trans[0] = 5;
+    model.display[0].allocated = 1;
+    model.record->UndoCursor() = 3;
+    TempFile file;
+    SaveVmdFile(*f.app, file.path);
+    const auto valid = file.Read();
+    auto incomplete = valid;
+    incomplete.pop_back();
+    file.Write(incomplete);
+    Check(LoadVmdMotion(*f.app, file.path) == 0 && model.record->UndoCursor() == 3 &&
+              model.bones[1].allocated && model.display[0].allocated && seeks == 0,
+          "truncated IK state leaves the model and history untouched");
+    auto huge = valid;
+    std::memset(huge.data() + 50, 0xff, 4);
+    file.Write(huge);
+    Check(LoadVmdMotion(*f.app, file.path) == 0 && model.record->UndoCursor() == 3 &&
+              model.bones[1].allocated && !model.record->undoDirty && paints == 0,
+          "reject impossible track size before allocating undo buffers");
+    for (const char* text : {"Vocaloid Pose Data file\n\nfixture.osm;\n-1;\n\n",
+                             "Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
+                             "Bone0{target\n  1,2,3;\n  0,0,0,1;\n}\n\n"
+                             "Bone1{base\n  4,5,6;\n  0,0,",
+                             "Vocaloid Pose Data file\n\nfixture.osm;\n1;\n\n"
+                             "Bone0{target\n  1,2,3;\n  0,0,0,1;\n\n"}) {
+        file.Write(text);
+        Check(!LoadVpdFile(*f.app, file.path), "reject incomplete pose");
+        Check(model.record->UndoCursor() == 3 && !model.selected[1] &&
+                  model.boneTable[1].trans[0] == 5,
+              "incomplete VPD never applies a partial pose");
+    }
+}
+
 void TestVmdCamera() {
     Fixture f;
     f.app->CameraMode() = 1;
@@ -289,7 +329,7 @@ void TestVmdCamera() {
     shadow.mode = 2;
     shadow.distance = .0125f;
     TempFile file;
-    SaveVmdFile(file.path);
+    SaveVmdFile(*f.app, file.path);
     const auto bytes = file.Read();
     Bytes expected;
     expected.U32(0);
@@ -328,7 +368,7 @@ void TestVmdFixedAxis() {
             source.bones[1].rotation[1] = -.48f;
             source.bones[1].rotation[3] = .8f;
             TempFile file;
-            SaveVmdFile(file.path);
+            SaveVmdFile(*f.app, file.path);
             Model target;
             target.record->physicsMode = pmx ? 2 : 0;
             auto& bone = target.boneTable[1];
@@ -338,7 +378,7 @@ void TestVmdFixedAxis() {
             bone.tailBone = 0;
             target.boneTable[0].position[1] = 1;
             f.Select(target);
-            Check(LoadVmdMotion(f.app.get(), file.path) == 42, "load fixed-axis VMD");
+            Check(LoadVmdMotion(*f.app, file.path) == 42, "load fixed-axis VMD");
             const auto& key = target.bones[1];
             Check(std::fabs(key.rotation[0] - (mode == 2 ? .36f : 0.f)) < .000001f &&
                       std::fabs(key.rotation[1] - (mode == 2 ? -.48f : -.6f)) < .000001f &&
@@ -487,6 +527,43 @@ void TestPmmModel() {
     Check(_tell(fd) == sparseBoneOffset + 57 && decoded.physicsDisabled == 7 &&
               decoded.allocated == 1 && denseBoneOffset < sparseBoneOffset,
           "PMM v1 reader consumes 57 bytes and leaves the absent physics byte untouched");
+
+    // A sparse slot is followed by a complete key, even at the end of a track.
+    const auto shortTrack = [&](auto* keys, auto readKey, int bytes) {
+        const std::uint32_t record[] = {1, 1};
+        _lseek(fd, 0, SEEK_SET);
+        Check(_write(fd, record, sizeof record) == sizeof record, "write sparse slot");
+        Check(_chsize_s(fd, sizeof record + bytes - 1) == 0, "truncate last key");
+        _lseek(fd, 0, SEEK_SET);
+        Check(!pmm_io::ReadKeyTrack(fd, keys, 0, 2, readKey), "reject truncated sparse key");
+        const unsigned char last = 0;
+        Check(_write(fd, &last, 1) == 1, "complete key");
+        _lseek(fd, 0, SEEK_SET);
+        Check(pmm_io::ReadKeyTrack(fd, keys, 0, 2, readKey), "accept complete sparse key");
+    };
+    mdl::BoneKey bones[2]{};
+    mdl::MorphKey morphs[2]{};
+    mdl::AccessoryKey accessories[2]{};
+    shortTrack(bones, pmm_io::ReadPmmBoneKey<pmm_io::PmmStream::V1>, 57);
+    shortTrack(bones, pmm_io::ReadPmmBoneKey<pmm_io::PmmStream::V2>, 58);
+    shortTrack(morphs, pmm_io::ReadPmmMorphKey, 17);
+    shortTrack(accessories, pmm_io::ReadPmmAccessoryKey, 51);
+
+    mdl::CameraKey cameras[2]{};
+    for (auto version : {pmm_io::PmmStream::V1, pmm_io::PmmStream::V2}) {
+        const int keySize = version == pmm_io::PmmStream::V1 ? 70 : 78;
+        const std::uint32_t record[] = {1, 1};
+        _lseek(fd, keySize, SEEK_SET);
+        Check(_write(fd, record, sizeof record) == sizeof record, "write camera key count and slot");
+        Check(_chsize_s(fd, 2 * keySize + sizeof record - 1) == 0, "truncate camera selection");
+        _lseek(fd, 0, SEEK_SET);
+        Check(!pmm_io::ReadGlobalTrack(fd, cameras, version), "reject truncated camera track");
+        const unsigned char selected = 1;
+        Check(_write(fd, &selected, 1) == 1, "complete camera selection");
+        _lseek(fd, 0, SEEK_SET);
+        Check(pmm_io::ReadGlobalTrack(fd, cameras, version) && cameras[1].selected,
+              "accept complete camera track");
+    }
 }
 void TestVsq(bool pmx) {
     Fixture f;
@@ -543,10 +620,12 @@ void TestVsq(bool pmx) {
     midi.data.insert(midi.data.end(), track.data.begin(), track.data.end());
     TempFile file(L".vsq");
     file.Write(midi.data);
-    const std::wstring originalPath = file.path;
+    const std::wstring originalPath(file.path);
     expectVmdRefresh = false;
-    LoadVsqFile(f.app.get(), file.path);
-    DeleteFileW(originalPath.c_str());
+    LoadVsqFile(*f.app, file.path);
+    Check(file.path == originalPath, "VSQ leaves the input path intact");
+    const auto timing = originalPath.substr(0, originalPath.size() - 4) + L".txt";
+    Check(DeleteFileW(timing.c_str()), "VSQ leaves a closed timing file");
     Check(paints == 1 && seeks == 1 && selections == 0 && soughtModel == model.record.get() &&
               soughtFrame == 150 && f.app->state.currentFrame == 150 &&
               f.app->state.timelineStartFrame == 144 && f.app->LastRegisteredFrame() == 150,
@@ -584,19 +663,21 @@ void TestVpd() {
     f.Select(model);
     model.selected[1] = 2;
     model.boneTable[1].trans[0] = 3;
+    model.boneTable[1].trans[1] = .0078125f;
+    model.boneTable[1].trans[2] = -.0078125f;
     model.boneTable[1].ikBackup[0] = 9;
     model.boneTable[1].ikBackup[6] = 1;
     f.app->PlaybackPhysicsMode() = 2;
     TempFile file;
     for (unsigned flag : {0u, 1u, 2u, 3u}) {
         model.boneTable[1].hasRigidBody = static_cast<unsigned char>(flag);
-        SaveVpdFile(file.path);
+        Check(SaveVpdFile(*f.app, file.path), "write selected pose");
         const auto bytes = file.Read();
         const std::string text(bytes.begin(), bytes.end());
         Check(
             text.find("Bone0{target\r\n") != std::string::npos &&
                 text.find(flag & 1 ? "  9.000000,0.000000,0.000000;"
-                                   : "  3.000000,0.000000,0.000000;") != std::string::npos &&
+                                   : "  3.000000,0.007813,-0.007813;") != std::string::npos &&
                 text.find("Bone1{") == std::string::npos,
             "VPD saves selected bones and uses the reference's raw rigid-body bit for pose source");
     }
@@ -613,7 +694,7 @@ void TestVpd() {
     file.Write("Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
                "Bone0{target\n  1,2,3;\n  0.36,-0.48,0,0.8;\n}\n\n"
                "Bone1{missing\n  4,5,6;\n  0,0,0,1;\n}\n\n");
-    LoadVpdFile(file.path);
+    Check(LoadVpdFile(*f.app, file.path), "read complete pose");
     for (int i : {1, 2}) {
         const auto& bone = model.boneTable[i];
         Check(
@@ -651,14 +732,15 @@ int SeekModelFrame(mdl::ModelRecord& model, int frame, int physics) {
     soughtPhysics = physics;
     return 42;
 }
-void ReloadModels(MMDApp*) {
-}
-void ApplyGravityTrack(MMDApp*) {
+void SeekSelectedModelToCurrentFrame(MMDApp* app) {
+    SeekModelFrame(*app->SelectedModel(), app->CurrentFrame(), app->PlaybackPhysicsMode());
+    app->RecordedFrameCountByte1() = 1;
 }
 }
 int main() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     TestVmdModel();
+    TestIncompleteMotionFiles();
     TestVmdCamera();
     TestVmdFixedAxis();
     TestPmmModel();

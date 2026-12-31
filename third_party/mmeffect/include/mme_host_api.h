@@ -43,11 +43,7 @@ void __cdecl MmeHostShutdownRuntime();
 // Record MMD's main window (target for MME menu injection and subclassing). Call after device creation, before the first frame.
 void __cdecl MmeHostSetMainWindow(HWND window);
 
-// Register direct accessors for original host model/accessory wide paths (internal MmdModelPathW/MmdAcsPathW in
-// src/exports/effect_api.cpp, not exported). Equivalent to original MMHack's
-// D3DXLoadMeshFromXW hook [0x1800043b0] registering the unchanged wide path in ObjData+0x30
-// (wide-character material/toon parsing throughout, without an SJIS round trip). MMEffect.dll cannot resolve non-exported
-// symbols from the EXE import library, so inject function pointers here. Call after device creation, before the first frame.
+// Supply wide paths directly so material and toon lookup retains Unicode names.
 typedef const wchar_t* (__cdecl* MmeHostPathProviderFn)(int index);
 void __cdecl MmeHostSetPathProviders(MmeHostPathProviderFn model_path,
                                      MmeHostPathProviderFn acs_path);
@@ -113,10 +109,10 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device);
 void __cdecl MmeHostNotifyPmmLoaded(const wchar_t* path);
 void __cdecl MmeHostNotifyPmmSaved(const wchar_t* path);
 
-// Texture creation records (original Hooked_D3DXCreateTextureFromFileEx* tracking; bare toon01..10
-// aliases are registered automatically).
-void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
-                                        IDirect3DBaseTexture9* texture);
+// A failed file load still registers the name. The optional shared table
+// contains the host's toon slots 0..10.
+void __cdecl MmeHostRecordTextureFile(const wchar_t* path, IDirect3DBaseTexture9* texture,
+                                     IDirect3DTexture9* const* toonSlots);
 
 // True when the effect engine is initialized and enabled (used by the host for accessory manual DrawSubset and other
 // decisions to bypass ID3DXMesh's internal drawing). Can be 1 only after registering the standard effect.

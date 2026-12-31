@@ -32,7 +32,7 @@ void Check(bool ok, const char* message) {
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_VSCROLL) {
         scrolls.push_back(LOWORD(wp));
-        mds::HandleVScroll(lp, wp);
+        mds::HandleVScroll(reinterpret_cast<HWND>(lp), wp);
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -231,7 +231,7 @@ void TestScroll() {
               f.app->state.scrollNPos == 5 &&
               f.app->state.scrollFMask == (SIF_RANGE | SIF_PAGE | SIF_POS),
           "paint refresh publishes the original scrollbar range, page and thumb baseline");
-    const LPARAM bar = reinterpret_cast<LPARAM>(GetDlgItem(f.window, mds::panel::kTimelineVScroll));
+    const HWND bar = GetDlgItem(f.window, mds::panel::kTimelineVScroll);
     mds::HandleVScroll(bar, MAKEWPARAM(SB_THUMBTRACK, 7));
     Check(f.model->boneListPos == 7,
           "thumb tracking applies a delta against the published position");
@@ -282,7 +282,7 @@ void TestAccessoryParent() {
     accessory.parentBone = 4;
     accessory.scale = 1;
     f.app->AccessorySlot(17) = &accessory;
-    f.app->state.selectedObjectSlot = 17;
+    f.app->state.selectedAccessorySlot = 17;
     f.model->comboSelIndex = 2;
     HWND modelCombo = Child(f.window, mds::panel::kMainComboGround, "COMBOBOX", CBS_DROPDOWNLIST);
     HWND boneCombo = Child(f.window, mds::panel::kAttachBoneCombo, "COMBOBOX", CBS_DROPDOWNLIST);
@@ -356,8 +356,7 @@ void TestAccessoryRows() {
     Check(f.app->state.scrollNPage == 2 && f.app->state.scrollNMax == 3 &&
               f.app->state.scrollNPos == 1,
           "accessory scrollbar range uses the accessory match count and its own position");
-    mds::HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(f.window, mds::panel::kTimelineVScroll)),
-                       SB_PAGEUP);
+    mds::HandleVScroll(GetDlgItem(f.window, mds::panel::kTimelineVScroll), SB_PAGEUP);
     Check(f.app->DisplayObjectListScrollPosition() == 0,
           "accessory page scroll updates accessory state independently of the model list");
 }
@@ -373,7 +372,7 @@ void TestCoordinateSystemClick() {
     const auto click = [&](int expected) {
         f.app->LeftMouseButtonState() = 1;
         mds::ConsumeFrameInput(f.app.get());
-        Check(f.app->state.coordinateSystem == expected,
+        Check(f.app->state.coordinateSystem == static_cast<mds::ViewportCoordinates>(expected),
               "click advances to the next coordinate system");
         Check(f.app->PanelRowFlags()[2] == 1, "switching coordinates preserves the marked row");
         Check(paints == 0, "switching coordinates skips the timeline repaint");

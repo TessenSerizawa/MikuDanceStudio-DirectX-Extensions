@@ -17,6 +17,7 @@ namespace mdl = mikudancestudio::mdl;
 namespace {
 int failures;
 std::vector<char> events;
+double audioPosition;
 mdl::ModelRecord* observedModel;
 std::vector<float> poseAtFrameChange;
 struct PhysicsChange {
@@ -63,7 +64,7 @@ struct Fixture {
         };
         control(mds::panel::kCurrentFrameEdit, "EDIT", 0);
         control(mds::panel::kPhysicsCheckbox, "BUTTON", BS_CHECKBOX);
-        control(mds::panel::kPhysicsFrameCheckbox, "BUTTON", BS_CHECKBOX);
+        control(mds::panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
         originalEditProc = reinterpret_cast<WNDPROC>(
             SetWindowLongPtrA(GetDlgItem(window, mds::panel::kCurrentFrameEdit), GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(EditProc)));
@@ -159,7 +160,7 @@ void TestRegistration() {
               f.Undo().recordCount == 3 && f.Undo().keySnapshots[0].index == 1 &&
               f.Undo().keySnapshots[1].index == 4 && f.Undo().keySnapshots[2].index == 5,
           "middle insertion keeps the reference link and snapshot order");
-    CheckDlgButton(f.window, mds::panel::kPhysicsFrameCheckbox, BST_CHECKED);
+    CheckDlgButton(f.window, mds::panel::kAutoInterpolationCheckbox, BST_CHECKED);
     f.bones[1].trans[0] = 35.0f;
     f.Register(10);
     Check(f.keys[5].interpolation[0] == 64 && f.keys[5].interpolation[4] == 0 &&
@@ -331,6 +332,36 @@ void TestFrameLineSnapshots() {
     }
 }
 
+void TestMergeIntoFrameZero() {
+    Fixture f;
+    f.app->CurrentFrame() = 0;
+    f.keys[1].next = 3;
+    f.keys[1].physicsDisabled = 1;
+    auto& first = f.keys[3];
+    first.frame = 1;
+    first.previous = 1;
+    first.next = 4;
+    first.position[0] = 5;
+    first.rotation[3] = 1;
+    first.interpolation[5] = 37;
+    first.allocated = 1;
+    f.keys[4].frame = 6;
+    f.keys[4].previous = 3;
+    mds::DeleteBoneCameraFrameLine(f.app.get());
+    const auto& head = f.keys[1];
+    Check(head.frame == 0 && head.position[0] == 5 && head.interpolation[5] == 37 &&
+              head.allocated == 1 && head.physicsDisabled == 1,
+          "merging into frame zero keeps the head's physics setting");
+    Check(head.next == 4 && f.keys[4].previous == 1 && f.keys[4].frame == 5,
+          "the following key points back to the track head");
+    Check(first.frame == 0 && first.position[0] == 0 && first.allocated == 0 &&
+              first.previous == 0 && first.next == 0,
+          "the merged bone slot is detached before reuse");
+    Check(f.Undo().recordCount == 2 && f.Undo().keySnapshots[0].index == 3 &&
+              f.Undo().keySnapshots[1].index == 4,
+          "the merge records shifted slots in storage order");
+}
+
 void TestFrameStepping() {
     for (bool forward : {true, false}) {
         Fixture f;
@@ -355,6 +386,29 @@ void TestFrameStepping() {
     Check(f.app->CurrentFrame() == 0 && f.model->UndoCursor() == mdl::UndoHistoryDepth() - 1 &&
               f.selected[0] == 1,
           "selection alone creates no undo, and backward stepping stops at frame zero");
+}
+
+void TestFrameStepAudio() {
+    Fixture f;
+    f.app->WaveEnabled() = 1;
+    f.app->state.wavPlaysOnFrameMove = 1;
+    f.app->CurrentFrame() = 10;
+    mds::StepFrame(f.app.get(), true);
+#if defined(_M_IX86)
+    constexpr double expected = 10.0 / 30.0;
+#else
+    constexpr double expected = 10.0f / 30.0f;
+#endif
+    Check(f.app->AudioSeekReady() && events == std::vector<char>{'S', 'P', 'T', 'N', 'W'} &&
+              audioPosition == expected,
+          "manual stepping redraws the waveform before seeking to the previous frame");
+
+    events.clear();
+    f.app->AudioSeekReady() = 0;
+    f.app->AutomaticFrameAdvanceEnabled() = 1;
+    mds::StepFrame(f.app.get(), false);
+    Check(f.app->AudioSeekReady() && events == std::vector<char>{'S', 'P', 'T'},
+          "automatic stepping marks audio ready without restarting it");
 }
 
 void TestEmptyEditAndRingReuse() {
@@ -399,8 +453,6 @@ void NotifyBonePhysicsMode(mdl::ModelRecord* model, int bone, unsigned char disa
     physicsChanges.push_back(
         {bone, disabled, model->boneTable[bone].physicsDisabled, model->boneTable[bone].trans[0]});
 }
-// Edit/snapshot/undo code is real. Observe evaluation and painting boundaries;
-// unrelated audio/scene paths must not execute in this fixture.
 int SeekModelFrame(mdl::ModelRecord&, int frame, int) {
     events.push_back('S');
     return frame;
@@ -441,13 +493,14 @@ void AviBgOverlayRefresh(MMDApp*) {
     std::abort();
 }
 void TimelineDrawTicks(int, int) {
-    std::abort();
+    events.push_back('T');
 }
 void SetFrameNormalized(int) {
-    std::abort();
+    events.push_back('N');
 }
-void WaveRestartAt(WaveAudioContext*, double) {
-    std::abort();
+void WaveRestartAt(WaveAudioContext*, double seconds) {
+    audioPosition = seconds;
+    events.push_back('W');
 }
 } // namespace mikudancestudio
 
@@ -469,7 +522,9 @@ int main() {
     TestChainedUndo();
     TestPoseAndEmptyUndo();
     TestFrameLineSnapshots();
+    TestMergeIntoFrameZero();
     TestFrameStepping();
+    TestFrameStepAudio();
     TestEmptyEditAndRingReuse();
     return failures == 0 ? 0 : 1;
 }

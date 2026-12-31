@@ -1,0 +1,84 @@
+#pragma once
+
+#include "mikudancestudio/model.hpp"
+#include "interpolation_curve.hpp"
+#include "model_file.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <type_traits>
+#include <utility>
+
+#include "mikudancestudio/zeroed_table.hpp"
+
+namespace mikudancestudio::model_load {
+
+template <typename T> T* AllocateUninitialized(std::size_t count) {
+    static_assert(std::is_trivially_default_constructible_v<T> &&
+                  std::is_trivially_destructible_v<T>);
+    if (count > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+        throw std::bad_array_new_length();
+    auto* data = static_cast<T*>(::operator new(count * sizeof(T)));
+    std::uninitialized_default_construct_n(data, count);
+    return data;
+}
+
+template <typename T> T* AllocateArray(std::size_t count) {
+    // Pages nobody touches cost nothing.
+    return mdl::NewZeroed<T>(count ? count : 1);
+}
+
+inline void AllocateBones(mdl::ModelRecord& model) {
+    const auto count = model.boneCount;
+    model.boneTable = AllocateArray<mdl::BoneRecord>(count);
+    model.boneKeyCursors = AllocateArray<std::uint32_t>(count);
+    model.boneTrackActive = AllocateArray<std::uint8_t>(count);
+    model.boneSelection = AllocateArray<std::uint8_t>(count);
+    if (count)
+        model.boneSelection[0] = 1;
+    model.bonePhysicsState = AllocateArray<std::uint8_t>(count);
+}
+
+inline void AllocateMorphs(mdl::ModelRecord& model) {
+    if (model.morphCount > mdl::kMorphKeyCapacity)
+        throw InvalidModel{};
+    model.morphs = AllocateArray<mdl::MorphRecord>(model.morphCount);
+    model.morphKeyCursors = AllocateArray<std::uint32_t>(model.morphCount);
+    model.morphTrackActive = AllocateArray<std::uint8_t>(model.morphCount);
+}
+
+inline void InitializeAnimation(mdl::ModelRecord& model) {
+    model.boneKeys = AllocateArray<mdl::BoneKey>(mdl::kBoneKeyCapacity);
+    model.morphKeys = AllocateArray<mdl::MorphKey>(mdl::kMorphKeyCapacity);
+    model.displayKeys = AllocateArray<mdl::DisplayKey>(mdl::kDisplayKeyCapacity);
+    for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i) {
+        auto& key = model.displayKeys[i];
+        if (model.ikChainCount) {
+            auto* flags = AllocateUninitialized<std::uint8_t>(model.ikChainCount);
+            mdl::IkStates(key) = flags;
+            std::fill_n(flags, model.ikChainCount, 1);
+        }
+        key.visible = 1;
+        if (model.boneOrderCount) {
+            auto* pairs = AllocateUninitialized<mdl::BoneReference>(model.boneOrderCount);
+            mdl::SelectorStates(key) = pairs;
+            for (std::uint32_t j = 0; j < model.boneOrderCount; ++j) {
+                pairs[j].modelIndex = -1;
+                pairs[j].boneIndex = 0;
+            }
+        }
+    }
+    // Zero (no row) until the timeline is laid out: it may be painted before that.
+    model.boneTimelineRows = AllocateArray<std::int32_t>(model.boneCount);
+    model.morphTimelineRows = AllocateArray<std::int32_t>(model.morphCount);
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        auto& key = model.boneKeys[i];
+        mdl::ResetBoneInterpolation(key);
+        key.rotation[3] = 1.0f;
+    }
+}
+
+} // namespace mikudancestudio::model_load

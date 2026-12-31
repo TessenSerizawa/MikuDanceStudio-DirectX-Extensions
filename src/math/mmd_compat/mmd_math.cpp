@@ -9,9 +9,15 @@
 
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
 
+#include "../../app/timeline_interpolation.hpp"
 #include <cmath>
 #pragma float_control(precise, on)
 #include <xmmintrin.h>
+
+float mikudancestudio::InterpolateKeyValue(float start, float end, float amount) {
+    const float delta = end - start;
+    return static_cast<float>(static_cast<double>(delta) * amount + start);
+}
 
 namespace mikudancestudio::mmd_math {
 namespace {
@@ -348,6 +354,23 @@ void integrateRotation(const float* angularVelocity, float timeStep, float* axis
 }
 
 #pragma float_control(pop)
+float keyframeFraction(unsigned elapsed, unsigned duration) {
+    return static_cast<float>(static_cast<double>(elapsed) / duration);
+}
+
+double recordingFrame(double ticks, float fps, unsigned first) {
+    // Keep the fractional frame in x87 precision until both the end check and time conversion.
+    return ticks / fps + first;
+}
+
+long long mediaTicks(float seconds, int ticksPerSecond) {
+    return static_cast<long long>(static_cast<double>(seconds) * ticksPerSecond);
+}
+
+int gravityNoiseOffset(int delta, float fraction) {
+    return static_cast<int>(static_cast<double>(delta) * fraction);
+}
+
 void gravityNoise(int rStrength, int rX, int rY, int rZ, int noise, float magnitude,
                   const float* direction, float* gravity) {
     volatile float strength =

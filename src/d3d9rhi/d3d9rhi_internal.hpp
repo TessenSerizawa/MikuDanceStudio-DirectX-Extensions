@@ -676,6 +676,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetDeclaration(D3DVERTEXELEMENT9* elements, UINT* count) override;
 
     const std::vector<D3DVERTEXELEMENT9>& Elements() const { return elements_; }
+    DWORD fvf = 0; // the format it stands for when SetFVF made it
     const std::vector<rhi::VertexElement>& RhiElements() const { return rhiElements_; }
     // Input kind for an input with (usage, index), Float when absent.
     InputKind KindFor(BYTE usage, BYTE index) const;

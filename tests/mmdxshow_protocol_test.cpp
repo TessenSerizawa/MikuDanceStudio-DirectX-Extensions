@@ -1,9 +1,13 @@
 #include <initguid.h>
 #include "../src/mmdxshow/mmdxshow.hpp"
+#include <amvideo.h>
+#include <vfwmsgs.h>
+#include <uuids.h>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <wrl/client.h>
 
 namespace {
 int failures = 0;
@@ -13,6 +17,37 @@ void Check(bool ok, const char* message) {
         ++failures;
     }
 }
+void CheckTimestamps(IPushSource* source, const BITMAPINFOHEADER& format) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IBaseFilter> filter;
+    ComPtr<IEnumPins> pins;
+    ComPtr<IPin> pin;
+    ULONG fetched;
+    if (source->QueryInterface(IID_PPV_ARGS(&filter)) != S_OK ||
+        filter->EnumPins(&pins) != S_OK || pins->Next(1, &pin, &fetched) != S_OK) {
+        Check(false, "find push pin");
+        return;
+    }
+    for (const float rate : {24.0f, 29.97f, 30.0f, 60.0f}) {
+        Check(source->SetBitmapInfo(&format, sizeof format, rate) == S_OK, "reconfigure rate");
+        ComPtr<IEnumMediaTypes> types;
+        AM_MEDIA_TYPE* media = nullptr;
+        if (pin->EnumMediaTypes(&types) != S_OK || types->Next(1, &media, &fetched) != S_OK) {
+            Check(false, "enumerate configured format");
+            return;
+        }
+        Check(media->formattype == FORMAT_VideoInfo && media->subtype == MEDIASUBTYPE_ARGB32 &&
+                  media->cbFormat >= sizeof(VIDEOINFOHEADER) && media->pbFormat &&
+                  reinterpret_cast<VIDEOINFOHEADER*>(media->pbFormat)->AvgTimePerFrame ==
+                      10000000 / static_cast<int>(rate),
+              "100 ns sample interval at configured rate");
+        if (media->pUnk)
+            media->pUnk->Release();
+        CoTaskMemFree(media->pbFormat);
+        CoTaskMemFree(media);
+    }
+}
+
 }
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2)
@@ -55,6 +90,9 @@ int wmain(int argc, wchar_t** argv) {
                 PIN_DIRECTION direction = PINDIR_INPUT;
                 Check(pin->QueryDirection(&direction) == S_OK && direction == PINDIR_OUTPUT,
                       "pin direction is read from its own base subobject");
+                AM_MEDIA_TYPE media{};
+                Check(pin->ReceiveConnection(pin, &media) == VFW_E_INVALID_DIRECTION,
+                      "reject another output before negotiating the media type");
                 PIN_INFO info{};
                 Check(pin->QueryPinInfo(&info) == S_OK && info.pFilter == filter,
                       "pin retains its owner filter");
@@ -93,6 +131,7 @@ int wmain(int argc, wchar_t** argv) {
     const void* config = *reinterpret_cast<void**>(pin + configMember);
     Check(config && std::memcmp(config, &bitmap, 40) == 0,
           "bitmap resides at the original ABI offset");
+    CheckTimestamps(push, bitmap);
     BYTE state = 99;
     Check(push->GetStreamingState(&state) == S_OK && state == 1,
           "configuration acknowledges the initial frame");

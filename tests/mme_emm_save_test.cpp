@@ -4,6 +4,11 @@
 #include "mme_globals.h"
 #include "model_data.h"
 #include "mme_dlg.h"
+#include "mme_log.h"
+#include "mme_host_api.h"
+#include "mme_abi.h"
+#include <fstream>
+#include <combaseapi.h>
 #include "../third_party/mmeffect/src/mmhack/mmhack_state.h"
 
 #include "mikudancestudio/globals.hpp"
@@ -33,11 +38,9 @@ const mme::EmmEffectEntry& Entry(const mme::EmmEffectSection& section, const cha
 struct Globals {
     mikudancestudio::MMDApp* app = mikudancestudio::g_Block;
     mme::MmeContext* context = mme::g_context;
-    mme::EffectOwnerManager* manager = mme::g_ownerManager;
     ~Globals() {
         mikudancestudio::g_Block = app;
         mme::g_context = context;
-        mme::g_ownerManager = manager;
     }
 };
 
@@ -48,6 +51,16 @@ void Run() {
     std::array<mdl::AccessoryRecord, 2> accessories{};
     std::memset(&app->state, 0, sizeof app->state);
     wcscpy_s(model->path, L"C:\\fixture\\first.pmd");
+    std::array<mdl::BoneRecord, 2> bones{};
+    std::array<mdl::MorphRecord, 2> morphs{};
+    strcpy_s(bones[0].name, "shared");
+    strcpy_s(bones[1].name, "hand");
+    strcpy_s(morphs[0].name, "smile");
+    strcpy_s(morphs[1].name, "shared");
+    model->boneTable = bones.data();
+    model->morphs = morphs.data();
+    model->boneCount = model->morphCount = 2;
+    model->loadComplete = 1;
     app->ModelSlot(0) = model.get();
     for (int i = 0; i < 2; ++i) {
         wcscpy_s(accessories[i].sourcePath, L"C:\\fixture\\multi.x");
@@ -55,27 +68,33 @@ void Run() {
     }
     mme::MmeContext context(nullptr);
     mme::SasEffect effect, nestedEffect, secondEffect;
-    mme::EffectOwnerManager manager;
     Globals globals;
     g_Block = app.get();
     mme::g_context = &context;
-    mme::g_ownerManager = &manager;
     const auto add = [&](void* id, const char* path, int kind) {
         const auto key = reinterpret_cast<unsigned long long>(id);
-        auto* data = new mme::ModelData(nullptr, key, path, kind, 2, nullptr);
-        context.models.push_back(data);
-        context.modelRegistry[key] = data;
-        return data;
+        return context.addModel(key, path, kind, 2);
     };
     const auto modelId = reinterpret_cast<unsigned long long>(model.get());
-    auto& metadata = g_mmh.objData[modelId];
-    metadata.isPmd = true;
-    metadata.mats.resize(2);
-    metadata.mats[0].name0 = L"\u6750\u8cea\u540d";
-    metadata.mats[1].name0 = L"Japanese";
-    metadata.mats[1].name1 = L"English";
+    Microsoft::WRL::ComPtr<IStream> geometry;
+    Check(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &geometry)), "test geometry lifetime");
+    g_mmh.objects.synchronize({{modelId, mme::HostObjectKind::Model, 0, geometry.Get()}},
+        [](auto) {},
+        [](auto& object, int) {
+            object.materials.resize(2);
+            object.materials[0].japaneseName = L"\u6750\u8cea\u540d";
+            object.materials[1].japaneseName = L"Japanese";
+            object.materials[1].englishName = L"English";
+        },
+        [](const auto&) { return 1; });
     auto* pmd = add(model.get(), "C:\\fixture\\first.pmd", 1);
-    g_mmh.objData.erase(modelId);
+    g_mmh.objects.clear();
+    const auto* hand = pmd->findNameIndex("hand");
+    const auto* smile = pmd->findNameIndex("smile");
+    const auto* shared = pmd->findNameIndex("shared");
+    Check(hand && *hand == 1 && smile && *smile == -1 && shared && *shared == -2 &&
+              !pmd->findNameIndex("missing"),
+          "morphs follow bones and replace earlier entries with the same name");
     auto* carrier = add(&accessories[0], "C:\\fixture\\multi.x", 0);
     auto* other = add(&accessories[1], "C:\\fixture\\multi.x", 0);
     Check(mme::MmeDlgSubsetRowLabel(*pmd, 0, true) == L"  |-- 0: subset0" &&
@@ -85,17 +104,16 @@ void Run() {
           "GUI labels retain subset number, cached localized name and Unicode fallback");
     // A real GUI save with one loaded model writes Pmd1, not Pmd0. Keys
     // follow the absolute display order, including mixed object types.
-    pmd->passPlanScratch().renderOrder = 1;
-    carrier->passPlanScratch().renderOrder = 0;
-    other->passPlanScratch().renderOrder = 2;
+    pmd->setPlan({1});
+    carrier->setPlan({0});
+    other->setPlan({2});
     const std::string main = "C:\\effects\\Main\\main.fx";
     pmd->setEffectFile(main);
     other->setEffectFile(main);
     carrier->setEffectFile("C:\\effects\\ray.fx");
-    carrier->setRenderClass(2);
-    auto* binding = new mme::MaterialBinding;
+    carrier->setRenderClass(mme::kSasOrderPostprocess);
+    auto* binding = context.effects.replace({0, carrier, -1}, std::make_unique<mme::MaterialBinding>());
     binding->sas = &effect;
-    manager.bindings[{0, carrier, -1}] = binding;
 
     // These names, owner rows and visibility-presence expectations were
     // captured from MMEffect 0.37's real writer after drawing ray-mmd.
@@ -106,7 +124,7 @@ void Run() {
     for (const char* name : names) {
         mme::SasResource resource;
         resource.name = name;
-        resource.semanticId = 0x2E;
+        resource.semanticId = mme::kSasOffScreenRenderTarget;
         if (resource.name == "MaterialMap") {
             resource.defaultEffectMap = {{"self", "hide"},
                                          {"*.pmd", "C:\\effects\\materials\\material_2.0.fx"},
@@ -129,6 +147,12 @@ void Run() {
     Check(saved.Load(output.c_str()), "parse saved live mapping");
     Check(saved.objectRecords().size() == 3 && saved.effectSections().size() == 10,
           "save all duplicate instances and nine offscreen owners");
+    Check(saved.Save(output.c_str()), "write a parsed mapping without reconstructing it");
+    mme::EmmFile roundtrip;
+    Check(roundtrip.Load(output.c_str()) && roundtrip.defaultEffect() == saved.defaultEffect() &&
+          roundtrip.effectSections().size() == saved.effectSections().size() &&
+          Entry(roundtrip.effectSections().front(), "Pmd1").effectPath == main,
+          "load-save retains the main section alongside its offscreen sections");
     const auto& root = saved.effectSections().front();
     Check(root.isDefault() && root.entries.size() == 2, "scene carrier has no base path row");
     Check(saved.objectRecords()[0].slot == 0 && !saved.objectRecords()[0].isModel &&
@@ -170,19 +194,37 @@ void Run() {
     Check(!Entry(saved.effectSections().front(), "Acs2").hasShow,
           "reset clears visibility row presence");
 
-    pmd->passPlanScratch().renderOrder = 10;
-    carrier->passPlanScratch().renderOrder = 20;
-    other->passPlanScratch().renderOrder = 30;
+    // sdPBR's pre/post effects are also hidden on targets owned by a different object.
+    auto& target = effect.resources.back();
+    mme::MmeAssignmentTarget offscreen{carrier, &target};
+    for (auto order : {mme::kSasOrderPreprocess, mme::kSasOrderPostprocess}) {
+        other->setRenderClass(order);
+        const auto checkVisibility = [&](bool visible) {
+            Check(mme::MmeEmmSave(output.c_str()) && saved.Load(output.c_str()),
+                  "save a scene effect matched by a wildcard path");
+            const auto& entry = Entry(saved.effectSections().back(), "Acs2");
+            Check(entry.effectPath.empty() && entry.hasShow && entry.shown == visible,
+                  "a scene effect saves only its offscreen visibility");
+        };
+        checkVisibility(false);
+        offscreen.setShown(other, -1, true);
+        checkVisibility(true);
+        offscreen.reset(other, -1);
+        checkVisibility(false);
+    }
+    other->setRenderClass(mme::kSasOrderStandard);
+
+    pmd->setPlan({10});
+    carrier->setPlan({20});
+    other->setPlan({30});
     binding->offscreenTurns["MaterialMap"] = 7;
-    auto* nestedBinding = new mme::MaterialBinding;
+    auto* nestedBinding = context.effects.replace({7, pmd, 0}, std::make_unique<mme::MaterialBinding>());
     nestedBinding->sas = &nestedEffect;
-    manager.bindings[{7, pmd, 0}] = nestedBinding;
-    auto* secondBinding = new mme::MaterialBinding;
+    auto* secondBinding = context.effects.replace({0, other, -1}, std::make_unique<mme::MaterialBinding>());
     secondBinding->sas = &secondEffect;
-    manager.bindings[{0, other, -1}] = secondBinding;
     mme::SasResource nested;
     nested.name = "MaterialMap";
-    nested.semanticId = 0x2E;
+    nested.semanticId = mme::kSasOffScreenRenderTarget;
     nestedEffect.resources.push_back(nested);
     secondEffect.resources.push_back(nested);
     Check(mme::MmeEmmSave(output.c_str()) && saved.Load(output.c_str()), "save nested owners");
@@ -214,6 +256,8 @@ void Run() {
         }
         entries.push_back(std::move(entry));
     }
+    entries[0].subsetPaths[2147483647] = "none";
+    entries[0].subsetShows[2147483647] = false;
     incoming.SetDefaultEntries(entries);
     mme::EmmEffectSection unresolved;
     unresolved.name = "Effect@MaterialMap";
@@ -227,15 +271,130 @@ void Run() {
     unresolved.entries.push_back(scoped);
     incoming.SetOwnerSections({unresolved});
     Check(incoming.Save(output.c_str()), "write reordered incoming mapping");
-    pmd->passPlanScratch().renderOrder = 2;
-    carrier->passPlanScratch().renderOrder = 3;
-    other->passPlanScratch().renderOrder = 1;
+    pmd->setPlan({2});
+    carrier->setPlan({3});
+    other->setPlan({1});
     Check(mme::MmeEmmLoad(output.c_str()), "apply mapping without D3D");
     Check(!other->shown() && other->shownRecorded() && carrier->shown() &&
               !carrier->shownRecorded(),
           "duplicate rows match current display order");
     Check(pmd->shown() && !pmd->shownRecorded(),
           "unresolved offscreen visibility must not overwrite base visibility");
+
+    Check(!pmd->subsetEffects().count(2147483647) && !pmd->subsetShows().count(2147483647),
+          "ignore sparse file entries beyond the model's material count");
+
+    // Prime the log's repeated-message filter so these expected errors stay non-modal.
+    mme::MmeLogFlush(1);
+    const auto error = "Error: failed to load file: " + output + " (line 8):\r\n  'Pmd10 = none'\r\n";
+    mme::MmeLogShouldShowMessageBox(error.c_str());
+    std::ofstream(output) << "[Info]\nVersion = 3\n[Object]\nPmd10 = first.pmd\n"
+                            "[Effect]\nDefault = none\nPmd10 = none\nPmd10 = none";
+    Check(!saved.Load(output.c_str()) && saved.effectSections().size() == 12,
+          "a duplicate row rejects the entire file and retains the last good parse");
+    Check(!mme::MmeEmmLoad(output.c_str()) && !other->shown() && other->shownRecorded(),
+          "a failed scene import does not change existing assignments");
+    mme::MmeLogFlush(0);
+
+    const auto preset = std::filesystem::absolute("mme-assignment.emd").string();
+    pmd->setShown(false);
+    pmd->setSubsetEffect(1, "");
+    mme::MmeEmmSetSubsetShown(pmd, 1, true);
+    Check(mme::MmeEmdSave(preset.c_str(), pmd), "save explicitly hidden model with no effect");
+    mme::EmdFile emd;
+    Check(emd.Load(preset.c_str()) && emd.entry().hasShow && !emd.entry().shown &&
+          emd.entry().effectPath == "none" && emd.entry().subsetPaths.at(1) == "none" &&
+          emd.entry().subsetShows.at(1), "visibility is independent of the assigned path");
+    Check(mme::MmeEmdLoad(preset.c_str(), {other, carrier}) &&
+          !other->shown() && !carrier->shown() && mme::MmeEmmEffectiveSubsetShown(other, 1),
+          "apply a single preset to all selected objects");
+    mme::MmeAssignmentTarget mainTab;
+    mainTab.setShown(pmd, 1, false);
+    mainTab.setShown(pmd, -1, true);
+    Check(mainTab.shown(pmd, 1) && pmd->subsetShows().empty(),
+          "matching the parent restores inherited visibility");
+    pmd->setEffectFile(main);
+    pmd->setSubsetEffect(0, "test.fx");
+    Check(mainTab.effectPath(pmd, 0) == "test.fx" && mainTab.effectPath(pmd, 1).empty(),
+          "the path picker distinguishes a subset effect and an explicit none");
+    mainTab.assign(pmd, 0, "test.fx");
+    Check(mainTab.effectPath(pmd, 0) == main && !pmd->subsetEffects().count(0),
+          "reselecting a subset's current path removes its assignment");
+
+    mme::SasResource resource;
+    mme::MmeAssignmentTarget tab{carrier, &resource};
+    tab.assign(other, 1, "unchanged.fx");
+    tab.assign(pmd, 0, "obsolete.fx");
+    Check(mme::MmeEmdLoad(preset.c_str(), {pmd}, tab) &&
+          !tab.shown(pmd) && tab.shown(pmd, 1) && tab.effectPath(pmd, 0).empty() &&
+          mainTab.shown(pmd) && mainTab.effectPath(pmd) == main,
+          "import replaces just the chosen offscreen mapping");
+    Check(mme::MmeEmdSave(preset.c_str(), pmd, tab) && emd.Load(preset.c_str()) &&
+          emd.entry().effectPath == "none" && emd.entry().hasShow && !emd.entry().shown &&
+          emd.entry().subsetShows.at(1), "export reads from the selected tab");
+    tab.setShown(pmd, 1, false);
+    tab.setShown(pmd, -1, true);
+    Check(tab.shown(pmd, 1), "offscreen visibility inherits from the same tab");
+    tab.reset(pmd, 1);
+    Check(resource.effectOverrides.count({pmd->objectId(), -1}) &&
+          !resource.effectOverrides.count({pmd->objectId(), 1}),
+          "resetting one material keeps the offscreen object's assignment");
+    tab.reset(pmd);
+    Check(resource.shownOverrides.empty() && resource.effectOverrides.size() == 1 &&
+          tab.effectPath(other, 1) == "unchanged.fx", "reset leaves other objects alone");
+    mainTab.assign(pmd, -1, "");
+    Check(pmd->subsetEffects().count(1), "editing an object leaves explicit materials alone");
+    mainTab.reset(pmd, 1);
+    Check(pmd->subsetEffects().empty(), "a main material can return to inheritance");
+    mme::MmeLogFlush(1);
+    const bool previousLanguage = mme::g_uiJapaneseFlag;
+    mme::g_uiJapaneseFlag = false;
+    const auto versionError = "MikuMikuEffect ver.0.37 cannot support this EMM file format:\n" + preset;
+    mme::MmeLogShouldShowMessageBox(versionError.c_str());
+    std::ofstream(preset) << "[Info]\nVersion = 4\n[Effect]\nObj = none\nObj.show = false\n";
+    Check(!mme::MmeEmdLoad(preset.c_str(), {pmd}) && pmd->shown(),
+          "unsupported preset versions cannot replace live assignments");
+    mme::MmeLogFlush(0);
+    mme::g_uiJapaneseFlag = previousLanguage;
+    const auto project = std::filesystem::absolute("mme.take.01.pmm");
+    const auto copy = std::filesystem::absolute("mme.take.02.pmm");
+    auto mapping = project;
+    auto secondMapping = copy;
+    mapping.replace_extension(".emm");
+    secondMapping.replace_extension(".emm");
+    std::filesystem::remove(mapping);
+    std::filesystem::remove(secondMapping);
+    const auto autoSave = mme::g_emmAutoSave;
+    mme::g_emmAutoSave = false;
+    MmeHostNotifyPmmSaved(project.c_str());
+    OnDeleteModel(nullptr, 0);
+    Check(!SavedPMMFile() && !std::filesystem::exists(mapping), "disabled auto save consumes the notification");
+    mme::g_emmAutoSave = true;
+    pmd->setShown(false);
+    MmeHostNotifyPmmSaved(project.c_str());
+    MmeHostNotifyPmmSaved(copy.c_str());
+    OnDeleteModel(nullptr, 0);
+    Check(!SavedPMMFile() && std::filesystem::exists(mapping) && std::filesystem::exists(secondMapping),
+          "save as drains all project paths, preserving dots in the stem");
+    mme::g_emmAutoSave = false;
+    pmd->setShown(true);
+    MmeHostNotifyPmmLoaded(L"(invalid)");
+    MmeHostNotifyPmmLoaded(project.c_str());
+    mme::MmeRebuildRenderPassPlan();
+    Check(!pmd->shown() && !LoadedPMMFile(), "the latest project loads once even when auto save is off");
+    pmd->setShown(true);
+    mme::MmeRebuildRenderPassPlan();
+    Check(pmd->shown(), "the next frame keeps live edits");
+    std::filesystem::remove(secondMapping);
+    MmeHostNotifyPmmLoaded(project.c_str());
+    MmeHostNotifyPmmLoaded(copy.c_str());
+    mme::MmeRebuildRenderPassPlan();
+    Check(pmd->shown() && !LoadedPMMFile(), "a missing sibling does not load the previous project");
+    mme::g_emmAutoSave = autoSave;
+    mme::MmeLogFlush(false);
+    std::filesystem::remove(mapping);
+    std::filesystem::remove(preset);
+    std::filesystem::remove(output);
 }
 } // namespace
 

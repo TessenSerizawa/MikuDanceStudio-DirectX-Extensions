@@ -142,7 +142,7 @@ int DuplicateModel(MMDApp* app, int slot) {
     std::copy_n(source->boneOrderTable, source->boneOrderCount, copy->boneOrderTable);
     copy->maxFrame = source->maxFrame;
     copy->edgeScale = source->edgeScale;
-    copy->toonFlag = source->toonFlag;
+    copy->shadowEnabled = source->shadowEnabled;
 
     // "name (2)", or the next free number
     std::set<std::wstring> used;
@@ -274,7 +274,7 @@ bool UndoParentMigration(MMDApp* app) {
 
 void CameraParentMatrix(float out[16]) {
     MMDApp* const app = g_Block;
-    auto& api = d3dx::Get();
+    d3dx::Api api;
     // The same view as UpdateSceneViewTransform builds, from the camera of this frame.
     float focus[3] = {app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ()};
     float eye[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};

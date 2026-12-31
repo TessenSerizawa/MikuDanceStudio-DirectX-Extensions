@@ -110,7 +110,7 @@ View MakeView(MMDApp& app, const mdl::ModelRecord& model, bool side) {
 void DrawFixedSet(Fixture& f, mdl::ModelRecord& model, Recorder& out) {
     auto& app = *f.app;
     app.state.selfShadowEnabled = 0;
-    f.renderer->postProcessEnabled = 0;
+    f.renderer->standardEffectAvailable = 0;
     for (int side : {0, 1}) {
         View view = MakeView(app, model, side != 0);
         for (float edge : {0.0f, 1.0f}) {
@@ -127,7 +127,7 @@ void DrawFixedSet(Fixture& f, mdl::ModelRecord& model, Recorder& out) {
             Hr(f.device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER), "alpha function");
             Hr(f.device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1, 0), "clear");
             Hr(f.device->BeginScene(), "begin");
-            DrawModelMaterials(&app, &model, false, false);
+            DrawModelMaterials(&app, &model);
             if (edge > 0) {
                 Hr(f.device->SetRenderState(D3DRS_LIGHTING, FALSE), "edge lighting");
                 Hr(f.device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW), "edge cull");
@@ -145,9 +145,9 @@ void PrepareEffectScene(Fixture& f, mdl::ModelRecord& model) {
     app.CameraMode() = 1;
     app.PlaybackActive() = 1;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 1;
+    app.SelfShadowMode() = 1;
     app.state.selfShadowEnabled = 1;
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     D3DXMATRIX identity;
     D3DXMatrixIdentity(&identity);
     std::memcpy(&app.ViewRotationTransform(), &identity, sizeof identity);
@@ -164,7 +164,7 @@ void DrawEffectSet(Fixture& f, mdl::ModelRecord& model, Recorder& out) {
         for (int scenario = 1; scenario <= 6; ++scenario) {
             View view = MakeView(app, model, scenario == 6);
             UpdateModelVertexBuffers(&app, &model, &view.world._11);
-            app.ShadowMode() = scenario == 1 || scenario == 3 ? 1 : 2;
+            app.SelfShadowMode() = scenario == 1 || scenario == 3 ? 1 : 2;
             app.ResetSceneLight();
             if (scenario == 3 || scenario == 4) {
                 const D3DVECTOR direction{1, -1, scenario == 3 ? -20.0f : 20.0f};
@@ -275,10 +275,10 @@ void DrawMmeSet(Fixture& f, mdl::ModelRecord& model, Set set, const Path& modelE
     const auto accessoryId = reinterpret_cast<std::uintptr_t>(app.AccessorySlot(0));
     const auto assign = [](std::uintptr_t id, const Path& path) {
         Check(::mme::MmeAssignEffect(id, -1, path.string()), "assign effect");
-        auto* entry = ::mme::MmeFindOrCreateModelEntry(id);
-        auto* binding = ::mme::MmeActiveModelBinding(entry);
-        if (binding == nullptr || binding->sas == nullptr || ::mme::SasHadErrors(binding->sas)) {
-            if (binding != nullptr && binding->sas != nullptr)
+        auto* entry = ::mme::MmeGetContext()->findModel(id);
+        auto* binding = entry ? ::mme::MmeActiveModelBinding(entry) : nullptr;
+        if (binding == nullptr || !binding->sas || ::mme::SasHadErrors(binding->sas)) {
+            if (binding != nullptr && binding->sas)
                 std::printf("%s\n", ::mme::SasGetLog(binding->sas));
             Check(false, "the effect loads without errors");
         }
@@ -357,7 +357,7 @@ int RunChild(int backend, Set set, int samples, const std::wstring& modelName, c
     app.ResetSceneLight();
     app.CameraFov() = 30;
     app.GroundGridEnabled() = app.GroundShadowEnabled() = 0;
-    f.renderer->shaderModelCaps = caps.MaxAnisotropy;
+    f.renderer->maxAnisotropy = caps.MaxAnisotropy;
     app.SetSelectedModelSlot(0);
     SeekModelFrame(model, 0, 0);
     ModelApplyMorphs(&model);

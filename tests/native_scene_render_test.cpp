@@ -1,51 +1,94 @@
 #include <omp.h>
 #include "native_host_fixture.hpp"
+#include "original_camera.hpp"
+#include <commctrl.h>
+#include "mme_dlg.h"
+
+#include "reference_import.hpp"
 
 namespace {
-// Restrict the original hook installation to this mapped test image's IAT.
-// The original loaders still perform all mesh/texture work and registration.
-struct ReferenceImport {
-    IMAGE_THUNK_DATA* slot = nullptr;
-    ULONG_PTR previous = 0;
-    ReferenceImport(OriginalPhysicsModule& image, const char* symbol, FARPROC replacement) {
-        auto* base = image.Function<unsigned char*>(0);
-        const auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
-        const auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-        auto* descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
-            base + nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
-        for (; descriptor->Name; ++descriptor) {
-            auto* names =
-                reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor->OriginalFirstThunk);
-            auto* slots = reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor->FirstThunk);
-            for (; names->u1.AddressOfData; ++names, ++slots) {
-                if (!IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal) &&
-                    !std::strcmp(
-                        reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)
-                            ->Name,
-                        symbol)) {
-                    slot = slots;
-                    previous = slot->u1.Function;
-                    Write(reinterpret_cast<ULONG_PTR>(replacement));
-                    return;
-                }
-            }
-        }
-        Check(false, "original render import not found");
-    }
-    void Write(ULONG_PTR address) {
-        DWORD protection;
-        Check(VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection) != FALSE,
-              "original render IAT protection");
-        slot->u1.Function = address;
-        VirtualProtect(slot, sizeof(*slot), protection, &protection);
-    }
-    void Restore() {
-        if (slot)
-            Write(previous);
-        slot = nullptr;
-    }
-    ~ReferenceImport() { Restore(); }
+struct FileChoice {
+    const char* filter;
+    std::string path;
+    std::string initialName;
+    std::string initialDirectory;
+    bool reached = false;
 };
+FileChoice choice;
+} // namespace
+
+BOOL WINAPI PickMappingFile(OPENFILENAMEA* dialog) {
+    const bool save = (dialog->Flags & OFN_OVERWRITEPROMPT) != 0;
+    if (!choice.filter || !dialog->lpstrFilter || !std::strstr(dialog->lpstrFilter, choice.filter) ||
+        dialog->nMaxFile != MAX_PATH || !dialog->hwndOwner ||
+        (save ? dialog->Flags != (OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST) ||
+                    !dialog->lpstrDefExt || std::strcmp(dialog->lpstrDefExt, "emm")
+              : dialog->Flags != (OFN_FILEMUSTEXIST | OFN_HIDEREADONLY)))
+        return FALSE;
+    choice.reached = true;
+    choice.initialName = dialog->lpstrFile;
+    choice.initialDirectory = dialog->lpstrInitialDir ? dialog->lpstrInitialDir : "";
+    if (choice.path.empty())
+        return FALSE;
+    strcpy_s(dialog->lpstrFile, dialog->nMaxFile, choice.path.c_str());
+    dialog->nFileOffset = static_cast<WORD>(choice.path.find_last_of("\\/") + 1);
+    return TRUE;
+}
+
+namespace {
+void CheckAssignmentEditor(HWND owner, NativeMmeOracle* engine, const std::filesystem::path& directory) {
+    const auto dialog = engine ? engine->CreateAssignmentDialog(owner)
+                               : ::mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), owner);
+    Check(dialog != nullptr, "create hidden assignment dialog");
+    const auto list = GetDlgItem(dialog, 1003);
+    Check(ListView_GetItemCount(list) == 7, "open with material overrides expanded");
+    auto cancel = [&](UINT id, const char* filter) {
+        choice = {filter};
+        SendMessageW(dialog, WM_COMMAND, id, 0);
+        Check(choice.reached, "open and cancel assignment picker");
+    };
+    cancel(40009, "*.emm");
+    Check(!choice.initialDirectory.empty() && choice.initialName.empty(), "initial scene directory");
+    cancel(40010, "*.emm");
+    Check(!choice.initialDirectory.empty(), "save scene directory");
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    cancel(40007, "*.fx");
+    Check(choice.initialDirectory.empty() &&
+              std::filesystem::path(choice.initialName).filename() == "scene.fx",
+          "single selection starts from its effect file");
+    ListView_SetItemState(list, 3, LVIS_SELECTED, LVIS_SELECTED);
+    cancel(40007, "*.fx");
+    Check(!choice.initialDirectory.empty() && choice.initialName.empty(), "mixed effects start with a blank name");
+    ListView_SetItemState(list, 3, 0, LVIS_SELECTED);
+    std::string previous;
+    auto command = [&](UINT id, const char* name, const std::filesystem::path& folder = {}) {
+        const auto prefix = engine ? std::string("native_") : std::string("port_");
+        choice = {"*.emd", (directory / folder / (prefix + name)).string()};
+        SendMessageW(dialog, WM_COMMAND, id, 0);
+        Check(choice.reached && !choice.initialDirectory.empty(), "EMD menu item reached its file picker");
+        Check(previous.empty() || previous == choice.initialDirectory, "the previous preset directory is retained");
+        previous = choice.path.substr(0, choice.path.find_last_of("\\/") + 1);
+    };
+    command(40017, "model.emd");
+    std::filesystem::create_directories(directory / "presets");
+    command(40017, "neighbour.emd", "presets");
+    ListView_SetItemState(list, 2, 0, LVIS_SELECTED);
+    ListView_SetItemState(list, 4, LVIS_SELECTED, LVIS_SELECTED);
+    command(40017, "accessory.emd");
+    command(40016, "model.emd");
+    command(40017, "imported.emd");
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    ListView_SetCheckState(list, 2, FALSE);
+    Check(!ListView_GetCheckState(list, 4), "visibility follows selected objects");
+    SendMessageW(dialog, WM_COMMAND, 40006, 0);
+    Check(ListView_GetItemCount(list) == 4, "collapse both material lists");
+    ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    command(40017, "collapsed.emd");
+    choice = {};
+    SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    Check(!IsWindow(dialog), "cancel preset edits");
+}
 
 struct NativeAccessories {
     OriginalModel& original;
@@ -93,9 +136,9 @@ struct NativeAccessories {
         for (int i = 0; i < 2; ++i)
             Clear(i);
         for (auto& resource : original.renderer->resourcePool) {
-            if (resource.comObject)
-                resource.comObject->Release();
-            Free(resource.heapBuffer);
+            if (resource.texture)
+                resource.texture->Release();
+            Free(resource.path);
             resource = {};
         }
     }
@@ -131,8 +174,11 @@ void SeedRenderMorphs(mdl::ModelRecord& model) {
     std::array<bool, 11> seeded{};
     for (unsigned i = 0; i < model.morphCount; ++i) {
         const auto type = model.morphs[i].type;
-        if (type < seeded.size() && !seeded[type] && (type == 0 || type == 1 || type == 4)) {
-            seeded[type] = true;
+        const auto index = static_cast<unsigned>(type);
+        if (index < seeded.size() && !seeded[index] &&
+            (type == mdl::PmxMorphType::group || type == mdl::PmxMorphType::vertex ||
+             type == mdl::PmxMorphType::additionalUv1)) {
+            seeded[index] = true;
             model.morphKeys[i].value = .35f;
         }
     }
@@ -223,7 +269,7 @@ std::vector<std::string> MappingRows(const std::filesystem::path& path) {
         const auto prefix = std::string(object.isModel ? "Pmd" : "Acs");
         const auto base = prefix + ":" + object.objectPath;
         const auto identity = base + "#" + std::to_string(occurrence[base]++);
-        identities[prefix + std::to_string(object.slot)] = identity;
+        identities[object.key] = identity;
         rows.push_back("object:" + identity);
     }
     for (const auto& section : file.effectSections()) {
@@ -248,6 +294,85 @@ std::vector<std::string> MappingRows(const std::filesystem::path& path) {
     }
     std::sort(rows.begin(), rows.end());
     return rows;
+}
+
+std::filesystem::path WriteLightingEffect(Fixture& f) {
+    const auto path = f.directory / "lighting.fx";
+    std::ofstream file(path);
+    file << R"FX(
+float4x4 WVP : WORLDVIEWPROJECTION;
+float4x4 LightView : VIEW < string Object = "Light"; >;
+float4x4 LightProjection : PROJECTION < string Object = "Light"; >;
+float4x4 LightVP : VIEWPROJECTION < string Object = "Light"; >;
+float4x4 LightWVP : WORLDVIEWPROJECTION < string Object = "Light"; >;
+float4 Direction : DIRECTION < string Object = "Light"; >;
+float4 LightPosition : POSITION < string Object = "Light"; >;
+float4 Ambient : AMBIENT < string Object = "Light"; >;
+bool parthf;
+struct Output { float4 position : POSITION; float3 color : TEXCOORD0; };
+Output VS(float4 p : POSITION) {
+    Output o;
+    o.position = mul(p, WVP);
+    float3 projected = mul(mul(p, LightView), LightProjection).xyz;
+    float3 light = mul(p, LightVP).xyz + mul(p, LightWVP).xyz;
+    o.color = abs(Direction.xyz) * 0.35 + LightPosition.xyz * 0.1 + Ambient.rgb * 0.4
+              + (projected + light) * 0.05 + (parthf ? 0.2 : 0.0);
+    return o;
+}
+float4 PS(float3 color : TEXCOORD0) : COLOR { return float4(color, 1); }
+technique Main < string MMDPass="object"; > {
+ pass P { CullMode=None; VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+}
+technique Shadowed < string MMDPass="object_ss"; > {
+ pass P { CullMode=None; VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+}
+)FX";
+    file.close();
+    Check(file.good(), "write lighting effect");
+    return path;
+}
+
+void StartLightingTracks(MMDApp& app) {
+    auto* lights = app.LightKeys();
+    lights[0] = {0, 0, 1, {-.5f, -1, .5f}, {.4f, .7f, .6f}};
+    lights[1] = {5, 0, 2, {-.375f, -.875f, .75f}, {.75f, .25f, .5f}};
+    lights[2] = {8, 1, 3, {-.375f, -.875f, .75f}, {.75f, .25f, .5f}};
+    lights[3] = {12, 2, 0, {-.125f, -.25f, 1}, {.25f, .5f, .875f}};
+    auto* shadows = app.ShadowKeys();
+    shadows[0] = {0, 0, 1, 1, {}, .01125f};
+    shadows[1] = {6, 0, 2, 2, {}, .01875f};
+    shadows[2] = {9, 1, 3, 0, {}, .01875f};
+    shadows[3] = {12, 2, 0, 1, {}, .015625f};
+    app.LightTrackCursor() = app.ShadowTrackCursor() = 0;
+    app.LightTrackActive() = app.ShadowTrackActive() = 1;
+    app.CameraYaw() = .175f;
+    app.CameraPitch() = -.105f;
+    app.CameraRoll() = .046f;
+    app.ViewOffsetX() = app.ViewOffsetY() = 0;
+}
+
+void AdvanceOriginalLighting(OriginalPhysicsModule& image, MMDApp& app) {
+    // The original keeps its D3DLIGHT9 inside the serialized application layout.
+    auto* light = reinterpret_cast<unsigned char*>(&app.state) + offsetof(MMDAppState, pad118);
+    std::memcpy(light, &app.SceneLight(), sizeof(D3DLIGHT9));
+    using Advance = void(__thiscall*)(MMDAppState*, int);
+    image.Function<Advance>(sizeof(void*) == 8 ? 0x69A20 : 0x175A0)(&app.state, 0);
+    std::memcpy(&app.SceneLight(), light, sizeof(D3DLIGHT9));
+    std::memcpy(app.LightDirection(), app.state.reservedLightDirection, 3 * sizeof(float));
+    ApplyOriginalCamera(image, app);
+}
+
+void CheckStandardLight(ID3DXEffect& effect, MMDApp& app) {
+    BOOL perspective = FALSE;
+    Hr(effect.GetBool("parthf", &perspective), "read shadow mode");
+    Check(perspective == (app.SelfShadowMode() != 1), "standard shadow mode");
+    const float* key = app.LightDirection();
+    D3DXVECTOR3 direction(key[0], key[1], key[2]);
+    D3DXVec3Normalize(&direction, &direction);
+    float value[4];
+    Hr(effect.GetFloatArray("LightDir", value, 4), "read standard direction");
+    Check(!std::memcmp(value, &direction, sizeof direction) && value[3] == 1.0f,
+          "standard light uses the world direction");
 }
 
 int RunScene(const std::filesystem::path& executable, const std::filesystem::path& hack,
@@ -283,7 +408,7 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     NativeMmeOracle engine(enginePath, [&](const char* library, const char* symbol) {
         return _stricmp(library, "MMHack.dll") == 0 ? mmh->Export<FARPROC>(symbol)
                                                     : queries.Export(symbol);
-    });
+    }, PickMappingFile);
     BindEngine(*mmh, static_cast<HMODULE>(engine.Module()), f.window);
     auto* wrapped = mmh->Device(&trace);
     NativeHostDevice device(f, queries, wrapped);
@@ -343,8 +468,8 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     app.CameraMode() = app.PlaybackActive() = 1;
     app.CameraFov() = 30;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 2;
-    f.renderer->shaderModelCaps = caps.MaxAnisotropy;
+    app.SelfShadowMode() = 2;
+    f.renderer->maxAnisotropy = caps.MaxAnisotropy;
     app.CameraDistance() = 0;
     const bool pmx = model.physicsMode == 2;
     app.ViewOffsetX() = pmx ? 0.0f : 1.0f;
@@ -368,11 +493,11 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     ModelApplyMorphs(&model);
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&model, 1, app.ModelSlots(), 0);
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     UpdateModelVertexBuffers(&app, &model, &world._11);
     original.Pose();
     original.model->comboSelIndex = original.model->comboSelIndex2 = 1;
-    original.model->toonFlag = 1;
+    original.model->shadowEnabled = 1;
     original.Skin(app, world);
     SameRenderModel(model, *original.model);
     if (pmx) {
@@ -538,6 +663,66 @@ technique Shadowed < string MMDPass="object_ss"; > {
         } else
             Check(::mme::MmeEmmSave(path.string().c_str()), "scene EMM save");
     };
+    auto lightingStages = [&] {
+        if (!modelPath.empty() || !modelEffect.empty() || !crossMapping.empty())
+            return;
+        const auto skin = [&] {
+            if (native)
+                original.Skin(app, world);
+            else
+                UpdateModelVertexBuffers(&app, activePortModel, &world._11);
+        };
+        StartLightingTracks(app);
+        auto& standard = native ? nativeEffect : portEffect;
+        const std::string prefix = native ? "native_light_" : "port_light_";
+        for (int tick : {0, 7, 11, 12, 17, 18, 24}) {
+            // Freeze the model pose while the two scene tracks advance at half frames.
+            app.ModelSlot(0) = nullptr;
+            app.PlaybackCursorSeconds() = tick / 60.0f;
+            if (native)
+                AdvanceOriginalLighting(image, app);
+            else {
+                PlaybackPoseAdvance(&app, 0);
+                SetupFrameWorldTransform(&app);
+            }
+            select();
+            Hr(f.device->GetTransform(D3DTS_WORLD, &world), "animated world");
+            Hr(f.device->GetTransform(D3DTS_VIEW, &view), "animated view");
+            skin();
+            if (tick == 0) {
+                sample("light_standard");
+                mapping(WriteLightingEffect(f));
+            }
+            sample("light_" + std::to_string(tick));
+            if (app.SelfShadowMode() > 0)
+                CheckStandardLight(*standard.effect.p, app);
+        }
+        Check(images.at(prefix + "standard").color != images.at(prefix + "0").color,
+              "lighting effect must change the frame");
+        Check(images.at(prefix + "0").color != images.at(prefix + "7").color,
+              "interpolated light must reach the shader");
+        Check(images.at(prefix + "11").shadow != images.at(prefix + "12").shadow,
+              "mode change must update the depth map");
+        const auto& before = images.at(prefix + "17");
+        const auto& disabled = images.at(prefix + "18");
+        Check(before.shadow == disabled.shadow &&
+                  !std::memcmp(&before.light, &disabled.light, sizeof before.light) &&
+                  disabled.shadow != images.at(prefix + "24").shadow,
+              "disabled shadows skip the depth pass until the next enabled key");
+        mapping({});
+        app.ResetSceneLight();
+        app.PlaybackCursorSeconds() = 0;
+        app.LightTrackActive() = app.ShadowTrackActive() = 0;
+        app.SelfShadowMode() = 2;
+        app.ShadowDistance() = .01125f;
+        app.CameraYaw() = app.CameraPitch() = app.CameraRoll() = 0;
+        app.ViewOffsetX() = eye.x;
+        app.ViewOffsetY() = eye.y;
+        D3DXMatrixIdentity(&world);
+        app.ViewRotationTransform() = world;
+        D3DXMatrixLookAtLH(&view, &eye, &center, &up);
+        skin();
+    };
     auto stages = [&] {
         secondVisible = true;
         for (int i = 0; i < 2; ++i) {
@@ -555,6 +740,8 @@ technique Shadowed < string MMDPass="object_ss"; > {
         mapping(assignedEffect, 1);
         sample("subset_none");
         saveMapping("subset_none");
+        if (modelPath.empty())
+            CheckAssignmentEditor(f.window, native ? &engine : nullptr, output);
         mapping(assignedEffect, 2);
         sample("duplicate_assignments");
         mapping(assignedEffect, 3);
@@ -624,7 +811,7 @@ technique Shadowed < string MMDPass="object_ss"; > {
             SeedRenderMorphs(*original.model);
             original.Pose();
             original.model->comboSelIndex = original.model->comboSelIndex2 = 1;
-            original.model->toonFlag = 1;
+            original.model->shadowEnabled = 1;
             original.Skin(app, world);
             mmh->RegisterModel(*original.model);
         } else {
@@ -636,7 +823,7 @@ technique Shadowed < string MMDPass="object_ss"; > {
             ModelApplyMorphs(&loaded);
             SetPhysicsMode(&loaded, 0, app.ModelSlots(), 0);
             SetPhysicsMode(&loaded, 1, app.ModelSlots(), 0);
-            loaded.toonFlag = 1;
+            loaded.shadowEnabled = 1;
             UpdateModelVertexBuffers(&app, &loaded, &world._11);
             activePortModel = restore.model = &loaded;
             ModelDispose(previous);
@@ -649,6 +836,8 @@ technique Shadowed < string MMDPass="object_ss"; > {
         sample("resized", 384);
         mapping({});
         sample("detached");
+        // End both runs with the same device reset, independent of the last animated draw.
+        lightingStages();
         nativeEffect.ReleaseTargets();
         portEffect.ReleaseTargets();
         Hr(nativeEffect.effect->OnLostDevice(), "native standard FX lost");
@@ -699,11 +888,31 @@ technique Shadowed < string MMDPass="object_ss"; > {
         }
     } portLifetime{app};
     stages();
-    Check(MappingRows(output / "native_assigned.emm") == MappingRows(output / "port_assigned.emm"),
-          "saved EMM assignment fields");
-    Check(MappingRows(output / "native_subset_none.emm") ==
-              MappingRows(output / "port_subset_none.emm"),
-          "saved EMM subset/visibility fields");
+    for (const std::string name : {"assigned.emm", "subset_none.emm"}) {
+        const auto reference = output / ("native_" + name);
+        const auto saved = output / ("port_" + name);
+        Check(MappingRows(reference) == MappingRows(saved), "saved EMM assignment fields");
+        // The built-in scene fixes both display order and paths, so key spelling,
+        // row order and line endings must also agree with the original writer.
+        if (modelPath.empty()) {
+            auto bytes = [](const std::filesystem::path& file) {
+                std::ifstream input(file, std::ios::binary);
+                Check(input.good(), "open saved EMM");
+                return std::string(std::istreambuf_iterator<char>(input), {});
+            };
+            Check(bytes(reference) == bytes(saved), "saved EMM bytes");
+        }
+    }
+    if (modelPath.empty()) {
+        for (const std::string name : {"model.emd", "accessory.emd", "imported.emd", "collapsed.emd", "presets/neighbour.emd"}) {
+            const std::filesystem::path preset(name);
+            const auto root = output / preset.parent_path();
+            std::ifstream original(root / ("native_" + preset.filename().string()), std::ios::binary);
+            std::ifstream embedded(root / ("port_" + preset.filename().string()), std::ios::binary);
+            Check(original && embedded && std::string(std::istreambuf_iterator<char>(original), {}) ==
+                  std::string(std::istreambuf_iterator<char>(embedded), {}), "saved EMD bytes");
+        }
+    }
     std::ofstream report(output / "report.json");
     report
         << "{\"architecture_bits\":" << sizeof(void*) * 8

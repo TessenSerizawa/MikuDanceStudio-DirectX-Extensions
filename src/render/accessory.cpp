@@ -1,14 +1,5 @@
-// ===========================================================================
-// Accessory object, loader and render helpers
-//   0x00460B30  application slot/UI loader
-//   0x004C4A10  fixed-function renderer
-//   0x004C52D0  shadow-map renderer
-//   0x004C55C0  effect renderer
-//   0x004C5F40  .x/.vac object loader
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <d3d9.h>
@@ -19,9 +10,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <new>
+#include <utility>
+#include <wrl/client.h>
 
-#include "fx_slots.hpp"
+#include "device_lifecycle.hpp"
+
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -29,35 +24,16 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/load_times.hpp"
 #include "mikudancestudio/long_path.hpp"
+#include "../model/material_texture.hpp"
+#include "texture_stages.hpp"
+#include "accessory_render.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/accessory_transform.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
-void InvalidateSelectionReadouts(MMDApp* app); // VA 0x0040D070, was declared here as
-                                               // 0x40D070 (real body: ui_view_refresh.cpp)
-
 namespace {
 
-using Matrix = d3dx::D3DXMATRIXF;
-
-// Effect calls go through the shared slot-numbered helpers in
-// fx_slots.hpp; the old byte-offset spells (232/88/128/152/156/252/256/
-// 264/268) were x86-only and silently landed on halved slots on x64.
-
-void Identity(Matrix* value) {
-    std::memset(value, 0, sizeof(*value));
-    value->m[0][0] = value->m[1][1] = value->m[2][2] = value->m[3][3] = 1.0f;
-}
-
-void ReleaseCom(IUnknown* object) {
-    if (object == nullptr)
-        return;
-    object->Release(); // vtable slot 2
-}
-
-// Porting-era trace under MIKUDANCESTUDIO_PMM_TRACE_DIR (CMake option
-// MIKUDANCESTUDIO_DIAG, default OFF); the OFF stub keeps the call sites
-// valid and inlines away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 void TraceAccessoryLoadStage(const char* stage, const void* value) {
     const char* directory = std::getenv("MIKUDANCESTUDIO_PMM_TRACE_DIR");
@@ -76,110 +52,115 @@ inline void TraceAccessoryLoadStage(const char*, const void*) {
 }
 #endif
 
-IDirect3DTexture9* CachedTexture(D3DRenderer* sub, const wchar_t* path) {
-    if (path == nullptr || path[0] == L'\0')
-        return nullptr;
-    for (int i = 0; i < 10000; ++i) {
-        const wchar_t* name = static_cast<const wchar_t*>(sub->resourcePool[i].heapBuffer);
-        if (name == nullptr)
-            return nullptr;
-        if (wcscmp(name, path) == 0)
-            return reinterpret_cast<IDirect3DTexture9*>(sub->resourcePool[i].comObject);
+// MMEffect can query the active object while transforms and passes are being bound.
+class AccessoryDraw {
+public:
+    AccessoryDraw(MMDApp& app, mdl::AccessoryRecord& accessory, AccessoryRenderPass pass)
+        : app_(app), accessory_(accessory) {
+        app.ActiveRenderPass() = pass;
+        app.ActiveRenderObject() = &accessory;
+        accessory.currentMaterial = -1;
     }
-    return nullptr;
+    ~AccessoryDraw() {
+        accessory_.currentMaterial = -1;
+        app_.ActiveRenderObject() = nullptr;
+    }
+
+private:
+    MMDApp& app_;
+    mdl::AccessoryRecord& accessory_;
+};
+
+D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, const MMDApp& app) {
+    const D3DXMATRIX light(app.LightViewProjection());
+    D3DXMATRIX projected;
+    D3DXMatrixMultiply(&projected, &world, &light);
+    effect.SetMatrix("matLightViewProj", &projected);
+    return projected;
 }
 
-void AccessoryPlacement(MMDApp* app, mdl::AccessoryRecord* accessory, Matrix* world) {
-    auto& api = d3dx::Get();
-    Matrix part;
-    const float scale = accessory->scale * 10.0f;
-    api.scaling(world, scale, scale, scale);
-    api.rotZ(&part, accessory->rotation[2]);
-    api.multiply(world, world, &part);
-    api.rotX(&part, accessory->rotation[0]);
-    api.multiply(world, world, &part);
-    api.rotY(&part, accessory->rotation[1]);
-    api.multiply(world, world, &part);
-    api.translation(&part, accessory->position[0], accessory->position[1], accessory->position[2]);
-    api.multiply(world, world, &part);
+void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app,
+                             const mdl::AccessoryRecord& accessory) {
+    auto world = AccessoryWorldMatrix(app, accessory);
+    BindAccessoryLight(effect, world, app);
+    const D3DXMATRIX camera(app.WorldViewProjection());
+    D3DXMATRIX projected;
+    D3DXMatrixMultiply(&projected, &world, &camera);
+    effect.SetMatrix("matWorldViewProj", &projected);
 
-    const int modelSlot = accessory->parentModel;
-    // x64 RVA 0xA19F3: -1 is the unattached sentinel.
-    if (modelSlot == -1)
-        return;
-    auto* model = app->ModelSlot(modelSlot);
-    auto* bones = model->boneTable;
-    const int boneIndex = std::max(accessory->parentBone, 0);
-    auto* bone = &bones[boneIndex];
-    api.translation(&part, bone->position[0], bone->position[1], bone->position[2]);
-    api.multiply(world, world, &part);
-    api.multiply(world, world, reinterpret_cast<Matrix*>(bone->matInit));
+    // Both projections include translation. Lighting uses the linear part only.
+    world._41 = world._42 = world._43 = 0.0f;
+    effect.SetMatrix("matWorld", &world);
+    const float inverseScale = 1.0f / (accessory.scale * 10.0f);
+    D3DXMATRIX rotation, transform;
+    D3DXMatrixScaling(&transform, inverseScale, inverseScale, inverseScale);
+    D3DXMatrixMultiply(&rotation, &transform, &world);
+    effect.GetMatrix("matRotate", &transform);
+    D3DXMatrixMultiply(&rotation, &rotation, &transform);
+    effect.SetMatrix("matWRotate", &rotation);
 }
 
-// Faithful transcription of sub_4C4A10's per-material texture setup
-// (0x4C4D86..0x4C4FFC).  The original runs NO preamble here - the device
-// cascade is restored by the post-draw reset in RenderAccessoryFixedOne.
-// Sphere/sub textures sample via CAMERASPACENORMAL (0x10000) through the
-// half-texel matrix diag(0.5, -0.5, 0) + translation (0.5, 0.5) built once
-// in the prologue; the old reconstruction used CAMERASPACEREFLECTIONVECTOR
-// and no transform.
-void ConfigureFixedTexture(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
+enum AccessoryTexture : std::uint8_t {
+    DiffuseTexture,
+    MultiplySphere,
+    AddSphere,
+    ScreenTexture,
+    DiffuseMultiplySphere,
+    DiffuseAddSphere,
+};
+
+AccessoryTexture ClassifyTexture(const char* name, bool secondary) {
+    if (!secondary && strstr(name, "screen.bmp"))
+        return ScreenTexture;
+    if (strstr(name, ".sph"))
+        return secondary ? DiffuseMultiplySphere : MultiplySphere;
+    if (strstr(name, ".spa"))
+        return secondary ? DiffuseAddSphere : AddSphere;
+    return DiffuseTexture;
+}
+
+struct AccessoryMaterialTextures {
+    AccessoryMaterialTextures(const mdl::AccessoryRecord& record, DWORD index)
+        : type(record.textureTypes ? record.textureTypes[index] : DiffuseTexture),
+          first(record.texturePaths ? record.texturePaths[index].primary : nullptr),
+          second(record.texturePaths ? record.texturePaths[index].sphere : nullptr) {}
+
+    std::uint8_t type;
+    const wchar_t* first;
+    const wchar_t* second;
+};
+
+void ConfigureFixedTexture(mdl::AccessoryRecord* accessory, D3DRenderer* renderer,
                            IDirect3DDevice9* device, DWORD material,
                            IDirect3DTexture9* screenTexture) {
-    auto* paths = accessory->texturePaths;
-    auto* types = accessory->textureTypes;
-    const unsigned char type = types != nullptr ? types[material] : 0;
-    const wchar_t* first = paths != nullptr ? paths[material].primary : L"";
-    const wchar_t* second = paths != nullptr ? paths[material].sphere : L"";
-
-    // Constant matrix loaded in full from rdata 0x7FF7CB54A4F0 in the x64 sub_7FF7CB4FD350 prologue:
-    // diag(0.5, -0.5, 0) plus translation _41=0.5, _42=0.5 (with COUNT2, u'=0.5u+0.5,
-    // v'=-0.5v+0.5); omitting translation shifts by half a unit and wraps negative coordinates. Types 4/5 use
-    // the same matrix for D3DTS_TEXTURE1 (0x...d9d0 / 0x...daa0).
-    D3DMATRIX sphereTexel{};
-    sphereTexel._11 = 0.5f;
-    sphereTexel._22 = -0.5f;
-    sphereTexel._33 = 0.0f;
-    sphereTexel._41 = 0.5f;
-    sphereTexel._42 = 0.5f;
-    sphereTexel._44 = 1.0f;
-
+    const auto [type, first, second] = AccessoryMaterialTextures(*accessory, material);
     switch (type) {
-    case 1: // 0x4C4D94: sphere modulate
-        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-        device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
-        device->SetTexture(0, CachedTexture(sub, first));
+    case MultiplySphere:
+        SetSphereStage(device, 0, D3DTOP_MODULATE);
+        device->SetTransform(D3DTS_TEXTURE0, &kSphereTransform);
+        device->SetTexture(0, renderer->FindTexture(first));
         break;
-    case 2: // 0x4C4E2A: sphere add
-        device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
-        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_ADD);
-        device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(0, CachedTexture(sub, first));
+    case AddSphere:
+        device->SetTransform(D3DTS_TEXTURE0, &kSphereTransform);
+        SetSphereStage(device, 0, D3DTOP_ADD);
+        device->SetTexture(0, renderer->FindTexture(first));
         break;
-    case 3: // 0x4C4EBC: screen texture
+    case ScreenTexture:
         device->SetTexture(0, screenTexture);
         break;
-    case 4: // 0x4C4EE0: sub texture, stage-1 modulate
-    case 5: // 0x4C4F25: sub texture, stage-1 add
-        device->SetTexture(0, CachedTexture(sub, first));
-        device->SetTransform(D3DTS_TEXTURE1, &sphereTexel);
-        device->SetTextureStageState(1, D3DTSS_COLOROP, type == 5 ? D3DTOP_ADD : D3DTOP_MODULATE);
-        device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, CachedTexture(sub, second));
+    case DiffuseMultiplySphere:
+    case DiffuseAddSphere:
+        device->SetTexture(0, renderer->FindTexture(first));
+        device->SetTransform(D3DTS_TEXTURE1, &kSphereTransform);
+        SetSphereStage(device, 1, type == DiffuseAddSphere ? D3DTOP_ADD : D3DTOP_MODULATE);
+        device->SetTexture(1, renderer->FindTexture(second));
         break;
-    default: // 0x4C4FE6: plain texture
-        device->SetTexture(0, CachedTexture(sub, first));
+    default:
+        device->SetTexture(0, renderer->FindTexture(first));
         break;
     }
 }
 
-// 0x4C505F..0x4C50D9: after every DrawSubset the original restores the
-// fixed cascade (stage 0 back to MODULATE/passthrough, stage 1 disabled)
-// so the next material - and later passes - start from a known state.
 void ResetAccessoryTextureStages(IDirect3DDevice9* device) {
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
@@ -194,25 +175,12 @@ IDirect3DTexture9* AccessoryScreenTexture(MMDApp* app) {
                                                                       : app->CaptureTexture();
 }
 
-// The original order lookup dereferences the slot pointer directly; the
-// plain null check keeps the empty slots out of the walk exactly like the
-// reachable original behaviour (same form Wave1-C left in
-// accessory_paste.cpp's ApplyAccessoryTrack).
-mdl::AccessoryRecord* FindAccessoryByOrder(MMDApp* app, int order) {
-    for (int slot = 0; slot < 255; ++slot) {
-        mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
-        if (accessory != nullptr && accessory->order == order)
-            return accessory;
-    }
-    return nullptr;
-}
-
 void SetAccessoryLight(MMDApp* app, IDirect3DDevice9* device, bool accessoryPass) {
     D3DLIGHT9& light = app->SceneLight();
     light.Diffuse.r = accessoryPass ? 10.0f : 0.0f;
     light.Diffuse.g = accessoryPass ? 10.0f : 0.0f;
     light.Diffuse.b = accessoryPass ? 10.0f : 0.0f;
-    const float delta = accessoryPass ? -0.300000011920929f : 0.300000011920929f;
+    const float delta = accessoryPass ? -0.3f : 0.3f;
     light.Ambient.r += delta;
     light.Ambient.g += delta;
     light.Ambient.b += delta;
@@ -223,98 +191,79 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
                              bool projectedGroundShadow) {
     if (accessory == nullptr || accessory->visible == 0)
         return;
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
+    D3DRenderer* renderer = app->Renderer();
+    auto* device = renderer->device;
     if (device == nullptr)
         return;
 
-    Matrix base;
-    Matrix world;
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&base));
-    AccessoryPlacement(app, accessory, &world);
-    d3dx::Get().multiply(&world, &world, &base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
+    D3DXMATRIX base;
+    device->GetTransform(D3DTS_WORLD, &base);
+    auto world = AccessoryWorldMatrix(*app, *accessory);
+    D3DXMatrixMultiply(&world, &world, &base);
+    device->SetTransform(D3DTS_WORLD, &world);
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     device->SetRenderState(D3DRS_DESTBLEND, !projectedGroundShadow && accessory->additiveBlend != 0
                                                 ? D3DBLEND_ONE
                                                 : D3DBLEND_INVSRCALPHA);
-    device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(143), TRUE);
+    device->SetRenderState(D3DRS_NORMALIZENORMALS, TRUE);
 
-    const DWORD count = accessory->materialCount;
-    auto* materials = accessory->materials;
-    accessory->currentMaterial = -1;
     if (projectedGroundShadow) {
         D3DMATERIAL9 shadow{};
         const float gray = app->ProjectedShadowAmbientIntensity();
-        shadow.Diffuse.a = 0.699999988079071f;
-        shadow.Ambient.r = gray;
-        shadow.Ambient.g = gray;
-        shadow.Ambient.b = gray;
-        shadow.Ambient.a = gray;
+        shadow.Diffuse.a = 0.7f;
+        shadow.Ambient = {gray, gray, gray, gray};
         shadow.Specular.a = 1.0f;
         device->SetMaterial(&shadow);
         device->SetTexture(0, nullptr);
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            mme::DrawAccessorySubset(app, accessory, i);
-            ResetAccessoryTextureStages(device);
-        }
-    } else {
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            // 0x4C4D86: texture states first, then the material copy
-            // (alpha scaled by +1184) immediately before the subset draw.
-            ConfigureFixedTexture(accessory, sub, device, i, AccessoryScreenTexture(app));
-            D3DMATERIAL9 material = materials[i];
+    }
+    for (DWORD i = 0; i < accessory->materialCount; ++i) {
+        accessory->currentMaterial = static_cast<int>(i);
+        if (!projectedGroundShadow) {
+            ConfigureFixedTexture(accessory, renderer, device, i, AccessoryScreenTexture(app));
+            D3DMATERIAL9 material = accessory->materials[i];
             material.Diffuse.a *= accessory->opacity;
             device->SetMaterial(&material);
-            mme::DrawAccessorySubset(app, accessory, i);
-            ResetAccessoryTextureStages(device);
         }
+        mme::DrawAccessorySubset(app, accessory, i);
+        ResetAccessoryTextureStages(device);
     }
     accessory->currentMaterial = -1;
-    // 0x4C50FD..0x4C5141: color write off, world restore - and no texture
-    // unbinding (the original leaves the last bindings in place).
-    device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(143), FALSE);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&base));
+    device->SetRenderState(D3DRS_NORMALIZENORMALS, FALSE);
+    device->SetTransform(D3DTS_WORLD, &base);
 }
 
-void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
+void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* renderer,
                            IDirect3DDevice9* device, ID3DXEffect* effect, DWORD material,
                            IDirect3DTexture9* screenTexture) {
-    auto* paths = accessory->texturePaths;
-    auto* types = accessory->textureTypes;
-    const unsigned char type = types != nullptr ? types[material] : 0;
-    const wchar_t* first = paths != nullptr ? paths[material].primary : L"";
-    const wchar_t* second = paths != nullptr ? paths[material].sphere : L"";
+    const auto [type, first, second] = AccessoryMaterialTextures(*accessory, material);
     device->SetTexture(1, nullptr);
     device->SetTexture(2, nullptr);
-    if (type == 3) {
+    if (type == ScreenTexture) {
         device->SetTexture(1, screenTexture);
-        fx::SetTechnique(effect, "DiffuseBSTextureTec");
+        effect->SetTechnique("DiffuseBSTextureTec");
         return;
     }
-    IDirect3DTexture9* firstTexture = CachedTexture(sub, first);
+    IDirect3DTexture9* firstTexture = renderer->FindTexture(first);
     if (firstTexture == nullptr) {
-        fx::SetTechnique(effect, "DiffuseBufferShadowTec");
+        effect->SetTechnique("DiffuseBufferShadowTec");
         return;
     }
     device->SetTexture(1, firstTexture);
-    if (type == 1 || type == 2) {
-        fx::SetTechnique(effect, "DiffuseBSSphiaTec");
-        fx::SetBool(effect, "spadd", type == 2);
+    if (type == MultiplySphere || type == AddSphere) {
+        effect->SetTechnique("DiffuseBSSphiaTec");
+        effect->SetBool("spadd", type == AddSphere);
         return;
     }
-    if (type == 4 || type == 5) {
-        IDirect3DTexture9* secondTexture = CachedTexture(sub, second);
+    if (type == DiffuseMultiplySphere || type == DiffuseAddSphere) {
+        IDirect3DTexture9* secondTexture = renderer->FindTexture(second);
         if (secondTexture != nullptr) {
             device->SetTexture(2, secondTexture);
-            fx::SetTechnique(effect, "DiffuseBSSphiaTexTec");
-            fx::SetBool(effect, "spadd", type == 5);
+            effect->SetTechnique("DiffuseBSSphiaTexTec");
+            effect->SetBool("spadd", type == DiffuseAddSphere);
             return;
         }
     }
-    fx::SetTechnique(effect, "DiffuseBSTextureTec");
+    effect->SetTechnique("DiffuseBSTextureTec");
 }
 
 bool ExtractXTexture(const wchar_t* xFile, int material, char out[256]) {
@@ -359,42 +308,25 @@ void WideToAnsi(const wchar_t* source, char* destination, int count) {
     WideCharToMultiByte(CP_ACP, 0, source, -1, destination, count, nullptr, nullptr);
 }
 
-bool LoadOneTexture(D3DRenderer* sub, mdl::AccessoryRecord* accessory, DWORD material,
-                    const char* name, wchar_t* destination) {
-    wchar_t converted[256] = {};
-    wchar_t* directory = accessory->directory;
+void LoadAccessoryTexture(D3DRenderer* renderer, const mdl::AccessoryRecord& accessory,
+                          DWORD material, const char* name, wchar_t (&path)[512]) {
+    if (LoadMaterialTexture(renderer, accessory.directory, name, path))
+        return;
 
-    ConvertMaterialName(sub, name, converted, 0x100, directory);
-    JoinTexturePath(destination, 0x200, directory, converted);
-    if (LoadTextureShared(sub, destination))
-        return true;
-    char fallback[256] = {};
-    const wchar_t* xFile = accessory->sourcePath;
-    if (!ExtractXTexture(xFile, static_cast<int>(material), fallback))
-        return false;
-    ConvertMaterialName(sub, fallback, converted, 0x100, directory);
-    JoinTexturePath(destination, 0x200, directory, converted);
-    return LoadTextureShared(sub, destination) != 0;
+    char fallback[256]{};
+    if (ExtractXTexture(accessory.sourcePath, static_cast<int>(material), fallback))
+        LoadMaterialTexture(renderer, accessory.directory, fallback, path);
 }
 
-// ---- "Cannot find xfile!!" (x64 sub_7FF7CB4FC560 not-found paths) -------
-// 0x7FF7CB551448: JP caption "Load accessory"; 0x7FF7CB552858: JP text
-// "x file not found" (SJIS, byte-exact).
 constexpr char kCaptionLoadAccessoryJp[] =
     "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x93\xC7\x8D\x9E";
 constexpr char kMsgCannotFindXfileJp[] =
     "x\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x8C\xA9\x82\xC2\x82\xA9"
     "\x82\xE8\x82\xDC\x82\xB9\x82\xF1";
-// 0x7FF7CB551458: JP twin of the caller's "This is not x_file." text
-// (JP "This is not a valid x file").
 constexpr char kMsgNotXFileJp[] = "\x90\xB3\x82\xB5\x82\xA2\x82\x98\x83\x74\x83\x40\x83\x43\x83\x8B"
                                   "\x82\xC5\x82\xCD\x82\xA0\x82\xE8\x82\xDC\x82\xB9\x82\xF1";
 
-// The original object loader pops this box (uType 0) on every not-found
-// path - empty resolved path, missing directory separator, and a failed
-// open of the resolved file - before returning 0 to the caller (which then
-// adds its own "This is not x_file." box, mirroring the double prompt of
-// the original).
+// The file command also reports a format error when the loader returns false.
 void ShowCannotFindXfile(MMDApp* app) {
     const bool english = app->state.englishUI != 0;
     MessageBoxA(static_cast<HWND>(app->Hwnd()),
@@ -407,32 +339,26 @@ void ShowCannotFindXfile(MMDApp* app) {
 
 } // namespace
 
-// VA 0x004C4700 - moved out of the anonymous namespace so the PMM loaders
-// (0x459221 / 0x4541D9) and the shutdown chain (0x462F9C / 0x46324D) bind to
-// this one definition instead of the old no-op stub.
 void DisposeAccessory(mdl::AccessoryRecord* accessory) {
     if (accessory == nullptr)
         return;
     mdl::AccessoryRecord& record = *accessory;
-    ReleaseCom(record.mesh);
-    record.mesh = nullptr;
-    // Preserve the original materials, texture types, texture paths order.
-    ::operator delete(record.materials);
-    record.materials = nullptr;
-    ::operator delete(record.textureTypes);
-    record.textureTypes = nullptr;
-    ::operator delete(record.texturePaths);
-    record.texturePaths = nullptr;
+    ReleaseResource(record.mesh);
+    delete[] std::exchange(record.materials, nullptr);
+    delete[] std::exchange(record.textureTypes, nullptr);
+    delete[] std::exchange(record.texturePaths, nullptr);
+    record.materialCount = 0;
+    record.currentMaterial = -1;
 }
 
 bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wchar_t* path) {
     const load_times::Timer timer(load_times::kAccessories);
-    auto* sub = app->Renderer();
+    auto* renderer = app->Renderer();
     TraceAccessoryLoadStage("entry", accessory);
     PathResolutionWorkspace& paths = app->PathWorkspace();
     const wchar_t* resolved = ResolveUserFilePath(paths, path);
     if (resolved[0] == L'\0') {
-        ShowCannotFindXfile(app); // x64 sub_7FF7CB4FC5CC path
+        ShowCannotFindXfile(app);
         return false;
     }
 
@@ -440,18 +366,16 @@ bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wch
     wcscpy_s(source, resolved);
     wchar_t* tail = wcsrchr(source, L'\\');
     if (tail == nullptr) {
-        ShowCannotFindXfile(app); // x64 sub_7FF7CB4FC768 path
+        ShowCannotFindXfile(app);
         return false;
     }
-    mdl::AccessoryRecord& record = *accessory;
+    mdl::AccessoryRecord record = *accessory;
     WideToAnsi(tail + 1, record.name, sizeof record.name);
     tail[1] = L'\0';
     wcscpy_s(record.directory, source);
     SetCurrentDirectoryW(source);
     wcscpy_s(record.sourcePath, resolved);
 
-    // The original opens the resolved file before the .vac split; a failed
-    // open is the third "Cannot find xfile!!" path (x64 sub_7FF7CB4FC71F).
     FILE* probe = nullptr;
     if (_wfopen_s(&probe, resolved, L"r") != 0 || probe == nullptr) {
         ShowCannotFindXfile(app);
@@ -470,7 +394,7 @@ bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wch
         fgets(line, sizeof(line), vac);
         if (char* lf = strchr(line, '\n'))
             *lf = '\0';
-        if (!ResolveAnsiUserFile(sub, line, meshPath, 0x100, paths)) {
+        if (!ResolveAnsiUserFile(renderer, line, meshPath, 0x100, paths)) {
             fclose(vac);
             return false;
         }
@@ -488,29 +412,24 @@ bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wch
         fclose(vac);
     }
 
-    ID3DXBuffer* materialBuffer = nullptr;
+    Microsoft::WRL::ComPtr<ID3DXBuffer> materialBuffer;
+    Microsoft::WRL::ComPtr<ID3DXMesh> mesh;
     DWORD materialCount = 0;
-    ID3DXMesh* mesh = nullptr;
-    if (FAILED(D3DXLoadMeshFromXW(meshPath, 544, sub->device, nullptr, &materialBuffer, nullptr,
-                                  &materialCount, &mesh)))
+    if (FAILED(D3DXLoadMeshFromXW(meshPath, kManagedMeshOptions, renderer->device, nullptr,
+                                  &materialBuffer, nullptr, &materialCount, &mesh)) ||
+        !mesh)
         return false;
-    TraceAccessoryLoadStage("mesh-loaded", mesh);
-    record.mesh = mesh;
-    record.materialCount = materialCount;
-    record.materials =
-        static_cast<D3DMATERIAL9*>(::operator new(sizeof(D3DMATERIAL9) * materialCount));
-    record.texturePaths = static_cast<mdl::AccessoryTexturePaths*>(
-        ::operator new(sizeof(mdl::AccessoryTexturePaths) * materialCount));
-    record.textureTypes = static_cast<std::uint8_t*>(::operator new(materialCount));
-    std::memset(record.texturePaths, 0, sizeof(mdl::AccessoryTexturePaths) * materialCount);
-    std::memset(record.textureTypes, 0, materialCount);
+    TraceAccessoryLoadStage("mesh-loaded", mesh.Get());
 
-    if (materialBuffer != nullptr) {
-        TraceAccessoryLoadStage("material-buffer", materialBuffer);
+    auto materials = std::make_unique<D3DMATERIAL9[]>(materialCount);
+    auto texturePaths = std::make_unique<mdl::AccessoryTexturePaths[]>(materialCount);
+    auto textureTypes = std::make_unique<std::uint8_t[]>(materialCount);
+    if (materialBuffer) {
+        TraceAccessoryLoadStage("material-buffer", materialBuffer.Get());
         auto* sourceMaterials = static_cast<D3DXMATERIAL*>(materialBuffer->GetBufferPointer());
         for (DWORD i = 0; i < materialCount; ++i) {
             const D3DXMATERIAL& source = sourceMaterials[i];
-            auto* material = &record.materials[i];
+            auto* material = &materials[i];
             *material = source.MatD3D;
             material->Ambient = material->Diffuse;
             material->Diffuse.r *= 0.1f;
@@ -522,38 +441,41 @@ bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wch
             char* texture = source.pTextureFilename;
             if (texture == nullptr || texture[0] == '\0')
                 continue;
-            auto* types = accessory->textureTypes;
+            auto& paths = texturePaths[i];
+            auto& type = textureTypes[i];
             if (char* star = strchr(texture, '*')) {
                 *star = '\0';
-                LoadOneTexture(sub, accessory, i, texture, record.texturePaths[i].primary);
-                const char* sphere = star + 1;
-                types[i] = strstr(sphere, ".sph") != nullptr   ? 4
-                           : strstr(sphere, ".spa") != nullptr ? 5
-                                                               : 0;
-                LoadOneTexture(sub, accessory, i, sphere, record.texturePaths[i].sphere);
+                LoadAccessoryTexture(renderer, record, i, texture, paths.primary);
+                type = ClassifyTexture(star + 1, true);
+                LoadAccessoryTexture(renderer, record, i, star + 1, paths.sphere);
             } else {
-                types[i] = strstr(texture, "screen.bmp") != nullptr ? 3
-                           : strstr(texture, ".sph") != nullptr     ? 1
-                           : strstr(texture, ".spa") != nullptr     ? 2
-                                                                    : 0;
-                if (types[i] != 3)
-                    LoadOneTexture(sub, accessory, i, texture, record.texturePaths[i].primary);
+                type = ClassifyTexture(texture, false);
+                if (type != ScreenTexture)
+                    LoadAccessoryTexture(renderer, record, i, texture, paths.primary);
             }
         }
-        ReleaseCom(materialBuffer);
+        materialBuffer.Reset();
     }
+    TraceAccessoryLoadStage("materials-complete", mesh.Get());
 
-    TraceAccessoryLoadStage("materials-complete", mesh);
-
-    if (mesh->GetFVF() != 274) {
-        const DWORD options = mesh->GetOptions();
-        ID3DXMesh* clone = nullptr;
-        if (SUCCEEDED(mesh->CloneMeshFVF(options, 274, sub->device, &clone))) {
-            mesh->Release();
-            accessory->mesh = clone;
-            D3DXComputeNormals(clone, nullptr);
+    constexpr DWORD format = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
+    if (mesh->GetFVF() != format) {
+        Microsoft::WRL::ComPtr<ID3DXMesh> clone;
+        if (SUCCEEDED(mesh->CloneMeshFVF(mesh->GetOptions(), format, renderer->device, &clone)) &&
+            clone) {
+            mesh = std::move(clone);
+            D3DXComputeNormals(mesh.Get(), nullptr);
         }
     }
+
+    DisposeAccessory(accessory);
+    record.mesh = mesh.Detach();
+    record.materialCount = materialCount;
+    record.materials = materials.release();
+    record.texturePaths = texturePaths.release();
+    record.textureTypes = textureTypes.release();
+    record.currentMaterial = -1;
+    *accessory = record;
     TraceAccessoryLoadStage("complete", accessory->mesh);
     return true;
 }
@@ -564,21 +486,14 @@ void SetEditFloat(HWND hwnd, int id, const char* format, float value) {
     SetDlgItemTextA(hwnd, id, text);
 }
 
-void DeleteAccessory(mdl::AccessoryRecord* accessory,
-                     int releaseObject) { // 0x40A6F0
-    DisposeAccessory(accessory);
-    if ((releaseObject & 1) != 0)
-        ::operator delete(accessory);
-}
-
-void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
+void LoadAccessoryFile(const wchar_t* path) {
     MMDApp* app = g_Block;
     if (app == nullptr || path == nullptr)
         return;
     int slot = 0;
-    while (slot < 255 && app->AccessorySlot(slot) != nullptr)
+    while (slot < mdl::kAccessorySlotCount && app->AccessorySlot(slot) != nullptr)
         ++slot;
-    if (slot >= 255) {
+    if (slot >= mdl::kAccessorySlotCount) {
         app->state.enterKeyState = 1;
         static const char kJpAccLimit[] = "\x92\xc7\x89\xc1\x82\xc5\x82\xab\x82\xe9\x83\x41\x83\x4e"
                                           "\x83\x5a\x83\x54\x83\x8a\x82\xcc\x8d\xc5\x91\xe5\x90\x94"
@@ -587,17 +502,16 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
             "\x83\x41\x83\x4e\x83\x5a\x83\x54\x83\x8a\x93\xc7\x8d\x9e"; // Load accessory
         const bool english = app->EnglishUI() != 0;
         char text[256];
-        sprintf_s(text, english ? "You cannot add accessory over %d" : kJpAccLimit, 255);
+        sprintf_s(text, english ? "You cannot add accessory over %d" : kJpAccLimit,
+                  mdl::kAccessorySlotCount);
         MessageBoxA(static_cast<HWND>(app->Hwnd()), text, english ? "load accessory" : kJpAccTitle,
                     MB_OK);
         return;
     }
 
-    auto* accessory = static_cast<mdl::AccessoryRecord*>(
-        ::operator new(sizeof(mdl::AccessoryRecord), std::nothrow));
-    if (accessory == nullptr)
+    auto* accessory = new (std::nothrow) mdl::AccessoryRecord{};
+    if (!accessory)
         return;
-    std::memset(accessory, 0, sizeof(mdl::AccessoryRecord));
     InitAccessoryRecord(accessory);
     app->AccessorySlot(slot) = accessory;
     if (!LoadAccessoryObject(app, accessory, path)) {
@@ -608,7 +522,7 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
                             : kMsgNotXFileJp,
                     english ? "load accessory" : kCaptionLoadAccessoryJp, MB_OK);
         DisposeAccessory(accessory);
-        ::operator delete(accessory);
+        delete accessory;
         app->AccessorySlot(slot) = nullptr;
         return;
     }
@@ -656,267 +570,160 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
     InvalidateSelectionReadouts(app);
 }
 
-// VA 0x00413CB0 - register the accessory's current state at
-// one frame into its 10000-record key list (visible/shadow/parent fields +
-// pos/rot/scale/opacity), the same walk/overwrite/splice insert as the
-// other registrars.
-void RegisterAccessoryKey(MMDApp* app, int frameArg, int slot) { // 0x413CB0
-    if (app == nullptr || slot < 0 || slot >= 255)
-        return;
-    auto* object = app->AccessorySlot(slot);
-    auto* keys = app->AccessoryKeys(slot);
-    if (object == nullptr || keys == nullptr)
-        return;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameArg);
-    const mdl::AccessoryRecord& accessory = *object;
+namespace {
 
-    const auto fill = [&](int index) {
-        mdl::AccessoryKey& key = keys[index];
-        key.visible = accessory.visible;
-        key.shadowEnabled = accessory.shadowEnabled;
-        key.parentModel = accessory.parentModel;
-        key.parentBone = accessory.parentBone;
-        std::memcpy(key.position, accessory.position, sizeof key.position);
-        std::memcpy(key.rotation, accessory.rotation, sizeof key.rotation);
-        key.scale = accessory.scale;
-        key.opacity = accessory.opacity;
-        key.selected = 1;
-    };
+void RenderAccessoryEffectOne(MMDApp* app, mdl::AccessoryRecord* accessory, ID3DXEffect* effect) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    const D3DLIGHT9& light = app->SceneLight();
+    const float edgeFactor = app->ProjectedShadowAmbientIntensity();
+    device->SetTexture(0, renderer->shadowMapTexture);
+    device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+    BindAccessoryTransforms(*effect, *app, *accessory);
+    device->SetRenderState(D3DRS_DESTBLEND,
+                           accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 
-    int current = 0;
-    if (keys[0].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[current].next);
-            if (next == 0)
-                break;
-            current = next;
-            if (keys[current].frame >= frame)
-                break;
-        }
+    const DWORD count = accessory->materialCount;
+    auto* materials = accessory->materials;
+    accessory->currentMaterial = -1;
+    for (DWORD i = 0; i < count; ++i) {
+        accessory->currentMaterial = static_cast<int>(i);
+        const auto* material = &materials[i];
+        device->SetMaterial(material);
+        float edge[4] = {
+            (material->Ambient.r * light.Ambient.r + material->Emissive.r) * edgeFactor,
+            (material->Ambient.g * light.Ambient.g + material->Emissive.g) * edgeFactor,
+            (material->Ambient.b * light.Ambient.b + material->Emissive.b) * edgeFactor,
+            material->Diffuse.a * accessory->opacity};
+        float specular[4] = {material->Specular.r * light.Specular.r,
+                             material->Specular.g * light.Specular.g,
+                             material->Specular.b * light.Specular.b, material->Power};
+        if (specular[3] == 0.0f)
+            specular[3] = 0.1f;
+        float diffuse[4] = {material->Diffuse.r * light.Diffuse.r,
+                            material->Diffuse.g * light.Diffuse.g,
+                            material->Diffuse.b * light.Diffuse.b, 1.0f};
+        effect->SetFloatArray("EgColor", edge, 4);
+        effect->SetFloatArray("SpcColor", specular, 4);
+        effect->SetFloatArray("DifColor", diffuse, 4);
+        SelectEffectTechnique(accessory, renderer, device, effect, i, AccessoryScreenTexture(app));
+        UINT passes = 0;
+        effect->Begin(&passes, 0);
+        effect->BeginPass(0);
+        mme::DrawAccessorySubset(app, accessory, i);
+        effect->EndPass();
+        effect->End();
     }
-    if (keys[current].frame == frame) {
-        fill(current);
-        return;
-    }
-
-    std::uint32_t freeIndex = 1;
-    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex].frame != 0)
-        ++freeIndex;
-    if (freeIndex >= mdl::kTimelineKeyCapacity) {
-        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
-        return;
-    }
-
-    if (keys[current].frame < frame) {
-        keys[current].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(current);
-    } else {
-        const int previous = static_cast<int>(keys[current].previous);
-        keys[previous].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(previous);
-        keys[current].previous = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].next = static_cast<std::uint32_t>(current);
-    }
-    keys[freeIndex].frame = frame;
-    fill(freeIndex);
-    if (frame > app->LastRegisteredFrame())
-        app->LastRegisteredFrame() = frame;
+    accessory->currentMaterial = -1;
+    device->SetVertexShader(nullptr);
+    device->SetPixelShader(nullptr);
 }
 
-void RenderAccessoriesFixed(MMDApp* app) { // 0x4C4A10
-    RenderAccessoriesFixedRange(app, 0, 255);
-}
+} // namespace
 
-void RenderAccessoriesFixedRange(MMDApp* app, int firstOrder, int lastOrder) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    if (device == nullptr)
+void DrawAccessoryRange(MMDApp* app, int firstOrder, int lastOrder, ID3DXEffect* effect,
+                        AccessoryLayer layer) {
+    auto* device = app->Renderer()->device;
+    if (!device)
         return;
-    app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+
+    if (!effect)
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+    if (layer == AccessoryLayer::Standalone || (!effect && layer == AccessoryLayer::AfterModels))
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     SetAccessoryLight(app, device, true);
+    if (!effect && layer == AccessoryLayer::BeforeModels)
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+
     for (int order = firstOrder; order < lastOrder; ++order) {
-        mdl::AccessoryRecord* accessory = FindAccessoryByOrder(app, order);
-        if (accessory == nullptr || accessory->visible == 0)
+        const int slot = app->AccessorySlotForOrder(order);
+        if (slot < 0)
             continue;
-        app->ActiveRenderObject() = accessory;
-        RenderAccessoryFixedOne(app, accessory, false);
-        app->ActiveRenderObject() = nullptr;
+        auto* accessory = app->AccessorySlot(slot);
+        const bool shaded = effect && accessory->shadowEnabled;
+        AccessoryDraw draw(*app, *accessory,
+                           shaded ? AccessoryRenderPass::Effect
+                                  : AccessoryRenderPass::FixedFunction);
+        if (!accessory->visible)
+            continue;
+        if (shaded)
+            RenderAccessoryEffectOne(app, accessory, effect);
+        else
+            RenderAccessoryFixedOne(app, accessory, false);
     }
     SetAccessoryLight(app, device, false);
 }
 
+void RenderAccessoriesFixed(MMDApp* app) {
+    RenderAccessoriesFixedRange(app, 0, mdl::kAccessorySlotCount);
+}
+
+void RenderAccessoriesFixedRange(MMDApp* app, int firstOrder, int lastOrder) {
+    DrawAccessoryRange(app, firstOrder, lastOrder, nullptr, AccessoryLayer::Standalone);
+}
+
+void RenderAccessoriesEffect(MMDApp* app) {
+    RenderAccessoriesEffectRange(app, 0, mdl::kAccessorySlotCount);
+}
+
+void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
+    if (auto* effect = app->Renderer()->effect)
+        DrawAccessoryRange(app, firstOrder, lastOrder, effect, AccessoryLayer::Standalone);
+}
+
 void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp* app) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
+    D3DRenderer* renderer = app->Renderer();
+    auto* device = renderer->device;
     if (device == nullptr)
         return;
     app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
         if (accessory == nullptr)
             continue;
         if (accessory->shadowEnabled == 0)
             continue;
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, app->ProjectedShadowBlendEnabled());
-        app->ActiveRenderObject() = accessory;
+        AccessoryDraw draw(*app, *accessory, AccessoryRenderPass::ProjectedGroundShadow);
         RenderAccessoryFixedOne(app, accessory, true);
-        app->ActiveRenderObject() = nullptr;
     }
     const D3DMATERIAL9 shadowMaterial = app->ProjectedShadowMaterial();
     device->SetMaterial(&shadowMaterial);
     device->SetTexture(0, app->ProjectedShadowRestoreTexture());
-    // x64 0x7FF7CB4C06FF: after the accessory projection loop and SetMaterial/SetTexture reset
-    // (0x7FF7CB4C06A5..0x7FF7CB4C06DD), before the model-shadow walk (0x7FF7CB4C0710..),
-    // rewrite ALPHABLENDENABLE according to "transparent ground shadow(&T)" (app+0x9FCA2).
-    // The pass preamble does not write RS(27). This byte is projectedShadowBlendEnabled in PMM files
-    // (save site 0x7FF7CB498408).
+    // The model shadow walk inherits this blend state even with no visible accessories.
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, app->ProjectedShadowBlendEnabled());
 }
 
-void RenderAccessoriesShadow(MMDApp* app) { // 0x4C52D0
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
+void RenderAccessoriesShadow(MMDApp* app) {
+    D3DRenderer* renderer = app->Renderer();
+    auto* device = renderer->device;
+    ID3DXEffect* effect = renderer->effect;
     if (device == nullptr || effect == nullptr)
         return;
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
         if (accessory == nullptr || accessory->visible == 0 || accessory->shadowEnabled == 0 ||
             accessory->additiveBlend != 0)
             continue;
-        Matrix world;
-        Matrix light;
-        AccessoryPlacement(app, accessory, &world);
-        d3dx::Get().multiply(&light, &world,
-                             reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
-        fx::SetMatrix(effect, "matLightViewProj", &light);
-        fx::SetMatrix(effect, "matWorldViewProj", &light);
+        AccessoryDraw draw(*app, *accessory, AccessoryRenderPass::ModelEffect);
+        const auto world = AccessoryWorldMatrix(*app, *accessory);
+        const auto light = BindAccessoryLight(*effect, world, *app);
+        effect->SetMatrix("matWorldViewProj", &light);
         D3DMATERIAL9 material{};
         material.Diffuse.a = 1.0f;
         material.Specular.a = 1.0f;
         device->SetMaterial(&material);
         device->SetTexture(0, nullptr);
-        fx::BeginPass(effect);
+        effect->BeginPass(0);
         auto* materials = accessory->materials;
         const DWORD count = accessory->materialCount;
-        // Original shadow-map slot walk sets the accessory identity before
-        // DrawSubset so MMHack/MMEffect can resolve its subset and pass.
-        app->ActiveRenderObject() = accessory;
-        accessory->currentMaterial = -1;
         for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            if (materials[i].Diffuse.a != 0.9800000190734863f)
+            accessory->currentMaterial = static_cast<int>(i);
+            if (materials[i].Diffuse.a != 0.98f)
                 mme::DrawAccessorySubset(app, accessory, i);
         }
-        fx::EndPass(effect);
-        accessory->currentMaterial = -1;
-        app->ActiveRenderObject() = nullptr;
+        effect->EndPass();
     }
-}
-
-void RenderAccessoriesEffect(MMDApp* app) { // 0x4C55C0
-    RenderAccessoriesEffectRange(app, 0, 255);
-}
-
-void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
-    if (device == nullptr || effect == nullptr)
-        return;
-    const D3DLIGHT9& light = app->SceneLight();
-    // 0x4C593B..0x4C594F: the effect accessory renderer does not feed the
-    // raw ambient/emissive sum to EgColor.  Its RGB channels are attenuated
-    // by app+0xA0CF0 (the projected/self-shadow colour factor copied into
-    // the caller's stack immediately before sub_4C55C0).  Omitting this
-    // factor makes additive light meshes and screen/reflection accessories
-    // accumulate far too brightly, which is especially obvious in the
-    // recursive mirror of sample_v2.pmm.
-    const float edgeFactor = app->ProjectedShadowAmbientIntensity();
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    SetAccessoryLight(app, device, true);
-    for (int order = firstOrder; order < lastOrder; ++order) {
-        mdl::AccessoryRecord* accessory = FindAccessoryByOrder(app, order);
-        if (accessory == nullptr || accessory->visible == 0)
-            continue;
-        app->ActiveRenderObject() = accessory;
-        if (accessory->shadowEnabled == 0) {
-            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-            RenderAccessoryFixedOne(app, accessory, false);
-            app->ActiveRenderObject() = nullptr;
-            continue;
-        }
-        app->ActiveRenderPass() = AccessoryRenderPass::Effect;
-        device->SetTexture(0, sub->hdrTexture);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-        Matrix world;
-        Matrix value;
-        AccessoryPlacement(app, accessory, &world);
-        d3dx::Get().multiply(&value, &world,
-                             reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
-        fx::SetMatrix(effect, "matLightViewProj", &value);
-        d3dx::Get().multiply(&value, &world,
-                             reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
-        fx::SetMatrix(effect, "matWorldViewProj", &value);
-        // x64 RVA DE222..DE244 clears translation after preparing both
-        // projections. The lighting matrices contain rotation and scale only.
-        world.m[3][0] = world.m[3][1] = world.m[3][2] = 0.0f;
-        fx::SetMatrix(effect, "matWorld", &world);
-        Matrix inverseScale;
-        const float inv = 1.0f / (accessory->scale * 10.0f);
-        d3dx::Get().scaling(&inverseScale, inv, inv, inv);
-        d3dx::Get().multiply(&value, &inverseScale, &world);
-        // x64 0x7FF7CB4FE29F: "matRotate" goes through slot 39, GetMatrix -
-        // the original reads the parameter (set from ViewRotationTransform
-        // by the effect pass head, model_renderers.cpp 0x7FF7CB4C22FD)
-        // back into the buffer between the two multiplies; it is not a
-        // transpose write (SetMatrixTranspose is the untouched slot 44).
-        fx::GetMatrix(effect, "matRotate", &inverseScale);
-        d3dx::Get().multiply(&value, &value, &inverseScale);
-        fx::SetMatrix(effect, "matWRotate", &value);
-        device->SetRenderState(D3DRS_DESTBLEND,
-                               accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
-
-        const DWORD count = accessory->materialCount;
-        auto* materials = accessory->materials;
-        accessory->currentMaterial = -1;
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            const auto* material = &materials[i];
-            // RVA DE337..DE34F passes the stored material unchanged; opacity belongs
-            // to EgColor.a, including when MME captures the device material.
-            device->SetMaterial(material);
-            float edge[4] = {
-                (material->Ambient.r * light.Ambient.r + material->Emissive.r) * edgeFactor,
-                (material->Ambient.g * light.Ambient.g + material->Emissive.g) * edgeFactor,
-                (material->Ambient.b * light.Ambient.b + material->Emissive.b) * edgeFactor,
-                material->Diffuse.a * accessory->opacity};
-            float specular[4] = {material->Specular.r * light.Specular.r,
-                                 material->Specular.g * light.Specular.g,
-                                 material->Specular.b * light.Specular.b, material->Power};
-            if (specular[3] == 0.0f)
-                specular[3] = 0.1f;
-            // RVA DE474..DE4B8 uses D3DLIGHT9::Diffuse (+4), not Ambient (+36).
-            float diffuse[4] = {material->Diffuse.r * light.Diffuse.r,
-                                material->Diffuse.g * light.Diffuse.g,
-                                material->Diffuse.b * light.Diffuse.b, 1.0f};
-            fx::SetFloatArray(effect, "EgColor", edge, 4);
-            fx::SetFloatArray(effect, "SpcColor", specular, 4);
-            fx::SetFloatArray(effect, "DifColor", diffuse, 4);
-            SelectEffectTechnique(accessory, sub, device, effect, i, AccessoryScreenTexture(app));
-            fx::Begin(effect);
-            fx::BeginPass(effect);
-            mme::DrawAccessorySubset(app, accessory, i);
-            fx::EndPass(effect);
-            fx::End(effect);
-        }
-        accessory->currentMaterial = -1;
-        device->SetVertexShader(nullptr);
-        device->SetPixelShader(nullptr);
-        app->ActiveRenderObject() = nullptr;
-    }
-    SetAccessoryLight(app, device, false);
 }
 
 } // namespace mikudancestudio

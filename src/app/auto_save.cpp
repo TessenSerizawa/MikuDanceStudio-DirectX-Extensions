@@ -267,7 +267,7 @@ void OfferAutoSaveRecovery(MMDApp* app) {
     if (answer != IDYES || copy.size() > 255)
         return;
     wcscpy_s(app->EnvFileName(), 0x100, copy.c_str());
-    LoadSceneFile();
+    LoadSceneFile(*app);
     // Continue as the original project, with unsaved changes: "save" writes there.
     wcscpy_s(app->EnvFileName(), 0x100, project.size() <= 255 ? project.c_str() : L"");
     SetSceneTitle(app);

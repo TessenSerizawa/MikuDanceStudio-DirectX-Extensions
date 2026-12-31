@@ -1,15 +1,12 @@
 #include "scene_fixture.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "../src/app/pump_input.hpp"
+#include "../src/window/window_commands.hpp"
 
 #include <colordlg.h>
 #include <algorithm>
 #include <cstdlib>
 #include <utility>
-
-namespace mikudancestudio {
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
-}
 
 namespace {
 struct DialogReply {
@@ -66,7 +63,7 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
 }
 
 void CheckNumeric(Fixture& f, std::initializer_list<float> expected) {
-    CmdViewMenu(f.app.get(), f.window, MDS_CMD_NUMERIC_INPUT, 0);
+    CmdViewMenu(f.app.get(), f.window, MDS_CMD_NUMERIC_INPUT);
     Check(reply.visits == 1 && reply.initial.size() == expected.size(), "numeric dialog fields");
     size_t field = 0;
     for (float value : expected)
@@ -91,6 +88,32 @@ void EdgeColorPalette(Fixture& f) {
     Check(reply.visits == 1 && state.customColorTable[0] == RGB(0, 37, 59) &&
               state.customColorTable[15] == RGB(17, 37, 59),
           "reopening the color dialog preserves the last color when adding a new first color");
+}
+
+void GroundShadowColor(Fixture& f) {
+    auto& app = *f.app;
+    app.SetProjectedShadowAmbient(1.0f);
+    reply = {IDCANCEL};
+    CommandDispatch(nullptr, MDS_CMD_GROUND_SHADOW_COLOR);
+    const HWND dialog = app.GroundShadowColorDialog();
+    Check(dialog != nullptr, "ground shadow dialog opens");
+
+    const HWND slider = GetDlgItem(dialog, panel::kGroundShadowSlider);
+    Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == 100,
+          "ground shadow dialog reads the renderer's current intensity");
+    SendMessageA(slider, TBM_SETPOS, TRUE, 50);
+    SendMessageA(dialog, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(slider));
+    auto color = app.ProjectedShadowMaterial().Ambient;
+    Check(color.r == .5f && color.g == .5f && color.b == .5f && color.a == .5f,
+          "ground shadow slider updates all four material channels");
+
+    const HWND edit = GetDlgItem(dialog, panel::kGroundShadowEdit);
+    SetWindowTextA(edit, "1.25");
+    SendMessageA(edit, WM_KEYDOWN, VK_RETURN, 0);
+    color = app.ProjectedShadowMaterial().Ambient;
+    Check(color.r == 1.25f && color.g == 1.25f && color.b == 1.25f && color.a == 1.25f,
+          "ground shadow text updates the material");
+    SendMessageA(dialog, WM_COMMAND, IDCANCEL, 0);
 }
 
 void CameraInput(Fixture& f) {
@@ -149,6 +172,37 @@ void BoneInput(Fixture& f) {
           "cancel keeps bone pose and undo cursor");
 }
 
+void PasteBoneFrames(Fixture& f) {
+    auto& app = *f.app;
+    auto& model = *app.SelectedModel();
+    RebuildTimelineTrackPanel(&app);
+    auto& head = model.boneKeys[0];
+    head.rotation[1] = 0.5f;
+    head.rotation[3] = 0.8660254f;
+    head.allocated = 1;
+    CommandDispatch(nullptr, panel::kCopyFramesButton);
+    Check(app.ClipboardCounts().bones == 1 && app.BoneClipboard()[0].frame == 0,
+          "copy one bone key with a relative frame");
+
+    app.state.currentFrame = 12;
+    for (int command : {panel::kPasteButton, panel::kReversePasteButton}) {
+        const int cursor = model.UndoCursor();
+        CommandDispatch(nullptr, command);
+        const auto& undo = model.undoRings[0].slots[model.UndoCursor()];
+        Check(undo.operation == mdl::UndoOperation::BoneKeys && undo.frame == 12 &&
+                  undo.recordCount > 0 && undo.bonePose && undo.keySnapshots,
+              "paste captures both pose and displaced keys");
+        Check(head.next != 0 && model.boneKeys[head.next].frame == 12,
+              "paste inserts a key at the current frame");
+        Near(model.boneKeys[head.next].rotation[1],
+             command == panel::kPasteButton ? 0.5f : -0.5f, "paste rotation around Y");
+        CommandDispatch(nullptr, panel::kUndoButton);
+        Check(model.UndoCursor() == cursor && !head.next && app.BoneClipboard()[0].rotation[1] == 0.5f,
+              "undo restores the original track and preserves the clipboard");
+    }
+    app.ReleaseClipboardBuffers();
+}
+
 void DeleteUnusedFrames(Fixture& f) {
     auto& app = *f.app;
     auto& model = f.LoadModel(1, 2);
@@ -185,6 +239,10 @@ void DeleteMorphPanelFrames(Fixture& f) {
     const auto path = f.directory / L"expressions.pmx";
     WriteComplexModel(path);
     auto& model = f.LoadModelFile(path, 2, 3);
+    Check(model.materialCount > 0 && model.materialMorphCount == model.materialCount &&
+              model.materialMorphPools.base && model.materialMorphPools.additive &&
+              model.materialMorphPools.multiplicative,
+          "PMX allocates three morph pools with one record per material");
     app.SetSelectedModelSlot(2);
     app.CameraMode() = 0;
     RebuildTimelineTrackPanel(&app);
@@ -247,7 +305,8 @@ void ShiftMouthFrames(Fixture& f) {
     app.SetSelectedModelSlot(3);
     app.CameraMode() = 0;
     constexpr int mouth = 0, eye = 3;
-    Check(model.morphs[mouth].type == 1 && model.morphs[eye].type == 3,
+    Check(model.morphs[mouth].type == mdl::PmxMorphType::vertex &&
+              model.morphs[eye].type == mdl::PmxMorphType::uv,
           "PMX vertex and UV morphs for the lip-sync command");
     model.morphs[mouth].panel = mdl::MorphPanel::mouth;
     model.morphs[eye].panel = mdl::MorphPanel::eye;
@@ -382,7 +441,7 @@ void DeleteSelfShadowKeys(Fixture& f) {
     app.CameraMode() = 1;
     app.CurrentFrame() = 0;
     for (std::uint8_t effectFlag : {0, 0xff}) {
-        f.renderer->postProcessEnabled = effectFlag;
+        f.renderer->standardEffectAvailable = effectFlag;
         const std::uint8_t expectedMode = effectFlag != 0;
         const std::uint8_t sceneMode = effectFlag ? 0 : 2;
         app.SelfShadowMode() = sceneMode;
@@ -405,7 +464,7 @@ void DeleteSelfShadowKeys(Fixture& f) {
                   app.SelfShadowMode() == head.mode,
               "deleting frame zero restores the renderer default on the track and in the panel");
         f.Save(L"shadow-delete.pmm");
-        f.renderer->postProcessEnabled = !effectFlag;
+        f.renderer->standardEffectAvailable = !effectFlag;
         f.Reload(L"shadow-delete.pmm");
         const auto& saved = app.ShadowKeys()[0];
         Check(saved.mode == expectedMode && saved.distance == 0.01125f && !saved.next,
@@ -413,12 +472,128 @@ void DeleteSelfShadowKeys(Fixture& f) {
     }
 }
 
-void SkippedModel(Fixture& f) {
+void RegisterTypedSelfShadowDistance(Fixture& f) {
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 0;
+    app.CameraKeys()[0].selected = app.LightKeys()[0].selected = 1;
+    app.GravityKeys()[0].selected = 1;
+    auto& accessory = app.AccessoryKeys(mdl::kAccessorySlotCount - 1)[mdl::kTimelineKeyCapacity - 1];
+    accessory.selected = 1;
+    SetDlgItemTextA(f.window, panel::kSelfShadowRangeEdit, "0.4");
+    CommandDispatch(nullptr, MAKEWPARAM(panel::kRegisterSelfShadowButton, BN_CLICKED));
+    constexpr float expected = 0x1.999566p-4f;
+    Check(app.ShadowDistance() == expected && app.ShadowKeys()[0].distance == expected,
+          "register reads the typed self-shadow distance into the scene and keyframe");
+    Check(app.ShadowKeys()[0].selected && !app.CameraKeys()[0].selected &&
+              !app.LightKeys()[0].selected && !app.GravityKeys()[0].selected && !accessory.selected,
+          "self-shadow registration clears selection across all global and accessory tracks");
+
+    app.SelfShadowMode() = 2;
+    for (int frame : {30, 12}) {
+        app.CurrentFrame() = frame;
+        SetDlgItemTextA(f.window, panel::kSelfShadowRangeEdit, frame == 12 ? "9999.999" : "1250");
+        CommandDispatch(nullptr, MAKEWPARAM(panel::kRegisterSelfShadowButton, BN_CLICKED));
+    }
+    f.Save(L"shadow-register.pmm");
+    f.Reload(L"shadow-register.pmm");
+    const auto* keys = app.ShadowKeys();
+    Check(keys[0].distance == expected && keys[0].next == 2 &&
+              keys[2].frame == 12 && keys[2].previous == 0 && keys[2].next == 1 &&
+              keys[1].frame == 30 && keys[1].previous == 2 && keys[1].next == 0,
+          "PMM preserves slot order and both links for out-of-order self-shadow registration");
+    Check(keys[2].mode == 2 && keys[2].distance == 0x1.a36e2ep-24f && keys[1].distance == 0.0875f,
+          "PMM preserves the exact range from the seven-character self-shadow input");
+}
+
+void ClearsUnloadedBackgroundPaths(Fixture& f) {
+    auto& app = *f.app;
+    wcscpy_s(app.AviBackgroundPath(), 256, L"stale.avi");
+    wcscpy_s(app.PictureBackgroundPath(), 256, L"stale.png");
+    f.Save(L"background-paths.pmm");
+    Check(app.AviBackgroundPath()[0] == L'\0' && app.PictureBackgroundPath()[0] == L'\0',
+          "saving clears the filenames of unloaded backgrounds");
+
+    app.AviBackgroundEnabled() = 1;
+    wcscpy_s(app.AviBackgroundPath(), 256, L"previous.avi");
+    f.Reload(L"background-paths.pmm");
+    Check(app.AviBackgroundEnabled() == 0 && app.AviBackgroundPath()[0] == L'\0',
+          "loading resets the previous AVI background");
+}
+
+void CameraPerspective(Fixture& f) {
+    for (unsigned char disabled : {0, 1}) {
+        f.app->state.cameraPerspective = disabled;
+        f.app->CameraKeys()[0].perspective = disabled;
+        f.Save(L"perspective.pmm");
+        CheckDlgButton(f.window, panel::kPerspectiveCheckbox, disabled);
+        f.Reload(L"perspective.pmm");
+        Check(f.app->state.cameraPerspective == disabled &&
+                  IsDlgButtonChecked(f.window, panel::kPerspectiveCheckbox) == !disabled,
+              "PMM perspective checkbox is checked when the stored flag is zero");
+    }
+}
+
+void DeleteParentModel(Fixture& f) {
+    auto& app = *f.app;
+    auto& parent = *app.ModelSlot(0);
+    auto& child = *app.ModelSlot(7);
+    parent.comboSelIndex2 = 1;
+    child.comboSelIndex2 = 0;
+    auto& binding = child.boneOrderTable[0];
+    binding.linkedModel = 0;
+    binding.linkedBone = 3;
+    binding.windowStart = 5;
+    binding.windowEnd = 30;
+    auto& last = mdl::SelectorStates(child.displayKeys[mdl::kDisplayKeyCapacity - 1])[0];
+    last = {0, 3};
+    auto& camera = app.CameraKeys()[mdl::kTimelineKeyCapacity - 1];
+    camera.parentModel = 0;
+    camera.parentBone = 3;
+    auto& attachment = app.AccessoryKeys(3)[mdl::kTimelineKeyCapacity - 1];
+    attachment.parentModel = 0;
+    attachment.parentBone = 3;
+    attachment.visible = 1;
+    app.SetSelectedModelSlot(0);
+    app.CameraMode() = 0;
+    f.Pick(panel::kMainComboModel, parent.comboSelIndex);
+    reply = {IDCANCEL};
+    CommandDispatch(nullptr, panel::kDeleteModelButton);
+    Check(reply.visits == 1 && app.ModelSlot(0) == &parent && binding.linkedModel == 0 &&
+              camera.parentModel == 0 && attachment.visible,
+          "cancelling deletion leaves model and parents intact");
+
+    reply = {IDOK};
+    CommandDispatch(nullptr, panel::kDeleteModelButton);
+    Check(reply.visits == 1 && !app.ModelSlot(0) && app.ModelSlot(7) == &child &&
+              child.comboSelIndex == 1 && child.comboSelIndex2 == 0,
+          "removal preserves sparse slots and compacts the two ranks independently");
+    Check(binding.linkedModel == -1 && binding.linkedBone == 0 && binding.windowStart == 5 &&
+              binding.windowEnd == 30 && last.modelIndex == -1 && last.boneIndex == 0 &&
+              mdl::SelectorStates(child.displayKeys[3])[0].modelIndex == 7,
+          "removal clears matching live and unlinked parent records only");
+    Check(app.CameraParentModel() == -1 && app.CameraParentBone() == 0 &&
+              camera.parentModel == -1 && camera.parentBone == 0,
+          "removal clears camera and final camera key");
+    Check(app.AccessorySlot(3)->parentModel == -1 && app.AccessorySlot(3)->parentBone == 0 &&
+              attachment.parentModel == -1 && attachment.parentBone == 3 && !attachment.visible,
+          "removal detaches accessory and hides its last key while retaining its bone number");
+    auto& replacement = f.LoadModel(0, 2);
+    Check(&replacement == app.ModelSlot(0) && last.modelIndex == -1 && camera.parentModel == -1 &&
+              attachment.parentModel == -1 && !attachment.visible,
+          "reusing a model slot cannot revive old bindings");
+}
+
+void ModelMigration(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
     auto& first = f.LoadModelFile(path, 0, 1);
     auto& second = f.LoadModel(7, 2);
     strcpy_s(first.boneTable[1].name, "old-hip");
+    std::swap(first.boneTable[2].name, first.boneTable[3].name);
+    std::swap(first.morphs[1].name, first.morphs[2].name);
+    first.selectedBone = 2;
+    first.morphKeys[1].value = .375f;
     Check(first.ikChainCount && first.boneOrderCount, "fixture has IK and parent selectors");
     first.displayKeys[0].next = 2;
     auto& key = first.displayKeys[2];
@@ -431,20 +606,51 @@ void SkippedModel(Fixture& f) {
     second.displayKeys[3].allocated = 1;
     mdl::SelectorStates(second.displayKeys[3])[0] = {7, 1};
     second.frameRegistrationSelection = 4;
+    mdl::SelectorStates(second.displayKeys[0])[0] = {0, 1};
     f.app->CameraMode() = 1;
     f.app->CameraKeys()[0].distance = -27;
+    f.app->CameraKeys()[0].parentModel = 0;
+    f.app->CameraKeys()[0].parentBone = 2;
+    f.app->CameraParentModel() = 0;
+    f.app->CameraParentBone() = 2;
+    const auto mesh = f.directory / L"parented.x";
+    WriteAccessory(mesh);
+    auto& accessory = AddFixtureAccessory(f, 3, mesh, "parented");
+    accessory.parentModel = 0;
+    accessory.parentBone = 2;
+    accessory.visible = 1;
+    f.app->SelectedAccessorySlot() = 3;
+    f.Pick(panel::kAccessoryCombo, 0);
+    RegisterAccessoryKey(f.app.get(), 24, 3);
     f.Save(L"skip.pmm");
 
     const auto backup = f.directory / L"stored.pmx";
     std::filesystem::rename(path, backup);
-    constexpr int skipMissing = 0x2B0, skipMismatch = 0x2B1;
+    constexpr int fit = 687, skipMissing = 688, cancelMissing = 689;
+    constexpr int skipMismatch = 689, cancelMismatch = 690;
     for (int button : {skipMissing, skipMismatch}) {
         if (button == skipMismatch)
             std::filesystem::rename(backup, path);
+        reply = {button == skipMissing ? cancelMissing : cancelMismatch};
+        wcscpy_s(f.app->EnvFileName(), 256, (f.directory / L"skip.pmm").c_str());
+        LoadSceneFile(*f.app);
+        Check(reply.visits == 1 && !f.app->ModelSlot(0) && !f.app->ModelSlot(7) &&
+                  f.app->CameraKeys() && f.app->CameraKeys()[0].parentModel == -1,
+              "cancel migration resets the scene before loading the next model");
+
         reply = {button};
         f.Reload(L"skip.pmm");
         Check(reply.visits == 1 && !f.app->ModelSlot(0) && f.app->ModelSlot(7),
               "skip first model and read second model");
+        Check(f.app->CameraParentModel() == -1 && f.app->CameraParentBone() == 0,
+              "a skipped parent model detaches the active camera");
+        const auto* object = f.app->AccessorySlot(3);
+        const auto* keys = f.app->AccessoryKeys(3);
+        const auto& attached = keys[keys[0].next];
+        Check(object && object->parentModel == -1 && object->parentBone == 0 &&
+                  attached.frame == 24 && attached.parentModel == -1 &&
+                  attached.parentBone == 2 && !attached.visible,
+              "skip detaches the accessory and hides its key without dropping its bone number");
         const auto& survivor = *f.app->ModelSlot(7);
         const auto& sparse = survivor.displayKeys[3];
         const auto& parent = mdl::SelectorStates(sparse)[0];
@@ -453,7 +659,33 @@ void SkippedModel(Fixture& f) {
               "read the surviving model's sparse display key and parent");
         Check(survivor.frameRegistrationSelection == 4, "read registration for surviving slot");
         Near(f.app->CameraKeys()[0].distance, -27, "read camera track after skipped model");
+        Check(f.app->CameraKeys()[0].parentModel == -1 &&
+                  mdl::SelectorStates(survivor.displayKeys[0])[0].modelIndex == -1,
+              "skipping removes camera and external parent references");
     }
+
+    reply = {fit};
+    f.Reload(L"skip.pmm");
+    Check(reply.visits == 1 && f.app->ModelSlot(0) && f.app->ModelSlot(7),
+          "fit the saved animation to the replacement model");
+    const auto& fitted = *f.app->ModelSlot(0);
+    const auto* object = f.app->AccessorySlot(3);
+    const auto* keys = f.app->AccessoryKeys(3);
+    const auto& attached = keys[keys[0].next];
+    Check(object && object->parentModel == 0 && object->parentBone == 3 &&
+              attached.frame == 24 && attached.parentModel == 0 && attached.parentBone == 3 &&
+              attached.visible, "fit remaps live and keyed accessory parents by bone name");
+    Check(f.app->CameraParentModel() == 0 && f.app->CameraParentBone() == 3,
+          "fit remaps the active camera's parent bone");
+    Check(fitted.selectedBone == 3 && f.app->CameraKeys()[0].parentModel == 0 &&
+              f.app->CameraKeys()[0].parentBone == 3,
+          "fit remaps the selected bone and the camera by name");
+    Near(fitted.morphKeys[2].value, .375f, "fit remaps morph keys by name");
+    const auto& missing = mdl::SelectorStates(f.app->ModelSlot(7)->displayKeys[0])[0];
+    Check(missing.modelIndex == 0 && missing.boneIndex == 0,
+          "a removed parent bone falls back to the root");
+    Check(fitted.displayKeys[0].next == 2 && !mdl::IkStates(fitted.displayKeys[2])[0],
+          "fit preserves sparse IK switches");
 }
 
 std::wstring MessageBoxText(const wchar_t* japanese) {
@@ -472,14 +704,21 @@ void FullKeyTracks(HWND window) {
     mdl::AccessoryRecord accessory{};
     std::vector<mdl::AccessoryKey> accessoryKeys(mdl::kTimelineKeyCapacity);
     std::vector<mdl::SelfShadowKey> shadowKeys(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::CameraKey> cameraKeys(mdl::kTimelineKeyCapacity);
     app->AccessorySlot(0) = &accessory;
     app->AccessoryKeys(0) = accessoryKeys.data();
     app->ShadowKeys() = shadowKeys.data();
-    for (unsigned i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        accessoryKeys[i].frame = shadowKeys[i].frame = 2 * i;
-        accessoryKeys[i].previous = shadowKeys[i].previous = i == 0 ? 0 : i - 1;
-        accessoryKeys[i].next = shadowKeys[i].next = i + 1 < mdl::kTimelineKeyCapacity ? i + 1 : 0;
-    }
+    app->CameraKeys() = cameraKeys.data();
+    const auto fill = [](auto& keys) {
+        for (unsigned i = 0; i < keys.size(); ++i) {
+            keys[i].frame = 2 * i;
+            keys[i].previous = i == 0 ? 0 : i - 1;
+            keys[i].next = i + 1 < keys.size() ? i + 1 : 0;
+        }
+    };
+    fill(accessoryKeys);
+    fill(shadowKeys);
+    fill(cameraKeys);
     const auto lastFrame = shadowKeys.back().frame;
     app->LastRegisteredFrame() = lastFrame;
     for (bool english : {false, true}) {
@@ -489,7 +728,19 @@ void FullKeyTracks(HWND window) {
             ? L"You cannot regist over 10000point.\nPlease execute 'delete unused frame'"
             : MessageBoxText(L"登録ポイント数が10000個を越えました\nこれ以上の登録は行えません\n"
                              L"「ﾌﾚｰﾑ編集」の「不要ﾌﾚｰﾑ削除」を実行して下さい");
+        std::wstring cameraMessage = message;
+        cameraMessage.replace(cameraMessage.find(L"10000"), 5, std::to_wstring(mdl::kBoneKeyCapacity));
         for (int frame : {1, static_cast<int>(lastFrame + 1)}) {
+            reply = {IDOK};
+            RegisterCameraState(app.get(), frame);
+            Check(reply.visits == 1 && reply.caption == caption && reply.message == cameraMessage,
+                  "manual camera registration shows the architecture-specific bone limit");
+            reply = {IDOK};
+            mdl::CameraClipboardRecord camera{};
+            camera.frame = frame;
+            Check(!RegisterCameraKey(app.get(), camera) && reply.visits == 1 &&
+                      reply.caption == caption && reply.message == message,
+                  "pasting a camera key shows the actual camera capacity");
             reply = {IDOK};
             RegisterAccessoryKey(app.get(), frame, 0);
             Check(reply.visits == 1 && reply.caption == caption && reply.message == message,
@@ -501,11 +752,14 @@ void FullKeyTracks(HWND window) {
         }
     }
     Check(app->LastRegisteredFrame() == lastFrame && accessoryKeys.back().next == 0 &&
-              shadowKeys.back().next == 0, "failed registrations preserve the timeline end");
+              shadowKeys.back().next == 0 && cameraKeys.back().next == 0,
+          "failed registrations preserve the timeline end");
     reply = {IDOK};
     RegisterAccessoryKey(app.get(), lastFrame, 0);
     RegisterSelfShadowState(app.get(), lastFrame);
-    Check(reply.visits == 0 && accessoryKeys.back().selected && shadowKeys.back().selected,
+    RegisterCameraState(app.get(), lastFrame);
+    Check(reply.visits == 0 && accessoryKeys.back().selected && shadowKeys.back().selected &&
+              cameraKeys.back().selected,
           "an existing key can still be overwritten on a full track");
 }
 
@@ -571,8 +825,10 @@ int wmain(int argc, wchar_t** argv) {
             Check(f.ready, "scene fixture");
             f.app->HInstance() = resources;
             EdgeColorPalette(f);
+            GroundShadowColor(f);
             CameraInput(f);
             BoneInput(f);
+            PasteBoneFrames(f);
             DeleteSelfShadowKeys(f);
             DeleteLightKeys(f);
             DeleteUnusedFrames(f);
@@ -584,7 +840,11 @@ int wmain(int argc, wchar_t** argv) {
         Fixture f(true);
         Check(f.ready, "PMM fixture");
         f.app->HInstance() = resources;
-        SkippedModel(f);
+        RegisterTypedSelfShadowDistance(f);
+        ClearsUnloadedBackgroundPaths(f);
+        CameraPerspective(f);
+        ModelMigration(f);
+        DeleteParentModel(f);
         LegacyChainRecovery(f);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

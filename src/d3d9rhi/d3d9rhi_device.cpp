@@ -1361,8 +1361,9 @@ float Device9::GetNPatchMode() {
 }
 
 HRESULT Device9::SetVertexDeclaration(IDirect3DVertexDeclaration9* declaration) {
-    Target(0).declaration.Reset(static_cast<VertexDeclaration9*>(declaration));
-    Target(0).fvf = 0;
+    auto* const own = static_cast<VertexDeclaration9*>(declaration);
+    Target(0).declaration.Reset(own);
+    Target(0).fvf = own != nullptr ? own->fvf : 0;
     if (StateMask* m = Mask())
         m->declaration = m->fvf = true;
     return D3D_OK;
@@ -1384,6 +1385,7 @@ HRESULT Device9::SetFVF(DWORD fvf) {
     if (found == fvfDeclarations_.end()) {
         Ref<VertexDeclaration9> decl;
         decl.Attach(new VertexDeclaration9(this, FvfToDeclaration(fvf).data()));
+        decl->fvf = fvf;
         found = fvfDeclarations_.emplace(fvf, decl).first;
     }
     Target(0).declaration = found->second;

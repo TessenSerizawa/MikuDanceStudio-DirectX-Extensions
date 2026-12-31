@@ -27,6 +27,41 @@ from unicorn.x86_const import (
 )
 
 
+def load_original_crt(binary):
+    """Resolve the VC90 math imports using the manifest embedded in MMD."""
+    class ActCtx(ctypes.Structure):
+        _fields_ = [
+            ("size", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+            ("source", ctypes.c_wchar_p), ("architecture", ctypes.c_uint16),
+            ("language", ctypes.c_uint16), ("directory", ctypes.c_wchar_p),
+            ("resource", ctypes.c_void_p), ("application", ctypes.c_wchar_p),
+            ("module", ctypes.c_void_p),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateActCtxW.argtypes = [ctypes.POINTER(ActCtx)]
+    kernel.CreateActCtxW.restype = ctypes.c_void_p
+    kernel.ActivateActCtx.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)]
+    kernel.DeactivateActCtx.argtypes = [ctypes.c_uint32, ctypes.c_size_t]
+    kernel.ReleaseActCtx.argtypes = [ctypes.c_void_p]
+    kernel.ReleaseActCtx.restype = None
+    # ACTCTX_FLAG_RESOURCE_NAME_VALID, RT_MANIFEST resource 1.
+    context = ActCtx(ctypes.sizeof(ActCtx), 8, str(binary.resolve()), resource=1)
+    handle = kernel.CreateActCtxW(ctypes.byref(context))
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        cookie = ctypes.c_size_t()
+        if not kernel.ActivateActCtx(handle, ctypes.byref(cookie)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.CDLL("msvcr90.dll")
+        finally:
+            kernel.DeactivateActCtx(0, cookie)
+    finally:
+        kernel.ReleaseActCtx(handle)
+
+
 def compare(binary, directory, cross_load=False, verify_resaves=False, native_resave_directory=None):
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     if digest != "07516fd3bf1e6b1339836b6773a156f61bdd6f848eeb621fdda012375df313a1":
@@ -95,7 +130,7 @@ def compare(binary, directory, cross_load=False, verify_resaves=False, native_re
             integer(base + imp.address - pe.OPTIONAL_HEADER.ImageBase, address)
     chunks = []
     calls = {}
-    crt = ctypes.CDLL("ucrtbase.dll")
+    crt = load_original_crt(binary)
     for name in ("sinf", "acosf"):
         fn = getattr(crt, name)
         fn.argtypes = [ctypes.c_float]
@@ -350,7 +385,7 @@ def compare(binary, directory, cross_load=False, verify_resaves=False, native_re
         undo_comparisons.append({"operation": name, "matches": matches})
         if not matches:
             mismatches.append({"operation": name, "keys_match": actual_keys == expected_undo["keys"]})
-    report = {"sha256": digest,
+    report = {"sha256": digest, "math_runtime": crt._name,
               "original_writer_rva": "0x750A0", "bytes": len(original),
               "original_state_rvas": {"model_seek": "0xcbd90", "camera_seek": "0x59c30",
                                       "accessory_seek": "0x5e150", "undo": "0xcef90", "redo": "0xcfb80"},
@@ -364,7 +399,7 @@ def compare(binary, directory, cross_load=False, verify_resaves=False, native_re
         mismatches.extend(report["cross_load"]["mismatches"])
     report_name = 'comparison-x86-port.json' if native_resave_directory else 'comparison.json'
     (directory / report_name).write_text(json.dumps(report, indent=2))
-    print(f"original bytes={len(original)}, writes={len(chunks)}, mismatches={len(mismatches)}")
+    print(f"original bytes={len(original)}, writes={report['writes']}, mismatches={len(mismatches)}")
     return not mismatches
 
 
@@ -395,7 +430,10 @@ if __name__ == "__main__":
             for directory in directories:
                 target = x86_reference / directory.relative_to(reference)
                 target.mkdir(parents=True, exist_ok=True)
-                for name in ('original.pmm', 'original-reloaded.pmm'):
+                names = ['original.pmm', 'original-reloaded.pmm']
+                if directory == reference:
+                    names.append('legacy-extended-original.pmm')
+                for name in names:
                     shutil.copyfile(directory / name, target / name)
             subprocess.run([str(args.port_test_x86.resolve()), '--cross-check', str(x86_reference)], check=True)
             if json.loads((x86_reference / 'input.json').read_text())['pointer_width'] != 4:

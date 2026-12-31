@@ -7,6 +7,8 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../src/app/pump_input.hpp"
+#include "../src/window/outside_parent.hpp"
+#include "d3d9_device_fixture.hpp"
 
 #include <commctrl.h>
 #include <array>
@@ -15,6 +17,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#if defined(_M_IX86)
+#include <float.h>
+#endif
 #include <memory>
 #include <vector>
 
@@ -133,10 +138,6 @@ struct Fixture {
     }
     ~Fixture() {
         app->ReleaseTimelineSelectionRecords();
-        delete[] app->SelectNavRecords();
-        app->SelectNavRecords() = nullptr;
-        ::operator delete(app->SelectableBoneIndices());
-        app->SelectableBoneIndices() = nullptr;
         for (auto& ring : model->undoRings)
             for (auto& slot : ring.slots) {
                 ::operator delete(slot.bonePose);
@@ -206,10 +207,7 @@ void TestModelDialogActivity() {
     checkCommand(mds::PhysicsModelDlgProc, edit,
                  "Physics model commands restart rendering and preserve frame time");
 
-    mdl::RigidRecord body{};
-    mdl::JointRecord joint{};
-    app.RigidScratchArray() = &body;
-    app.JointScratchArray() = &joint;
+    auto& body = app.PhysicsEditor().bodies.emplace_back();
     app.FrameCopyOrPhysicsDialog() = f.window;
     SetWindowTextA(edit, "2.5");
     app.FrameCopyEditProc() = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(edit, GWLP_WNDPROC));
@@ -220,8 +218,6 @@ void TestModelDialogActivity() {
     mds::PhysicsEditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
     checkState(1, "Confirming a physics edit restarts rendering and preserves frame time");
     Check(body.position[0] == 2.5f, "Enter commits the edited rigid body position");
-    app.RigidScratchArray() = nullptr;
-    app.JointScratchArray() = nullptr;
 }
 
 void TestCurves() {
@@ -292,10 +288,14 @@ void TestCurves() {
     f.app->DraggedInterpolationPoint() = mds::InterpolationControlPoint::First;
     f.app->MouseX() = -50;
     f.app->MouseY() = 999;
+    const auto pen = GetCurrentObject(f.dc, OBJ_PEN);
+    const auto brush = GetCurrentObject(f.dc, OBJ_BRUSH);
     mds::DragInterpolationControlPoint(f.app.get());
+    Check(GetCurrentObject(f.dc, OBJ_PEN) == pen && GetCurrentObject(f.dc, OBJ_BRUSH) == brush,
+          "curve preview restores the drawing objects");
     Check(last.interpolation[0][2] == 0 && last.interpolation[1][2] == 0 &&
-              f.app->state.interpCurveControlCache[2] == 200 &&
-              f.app->state.interpCurveControlCache[3] == 143,
+              f.app->state.curveHandles[1].x == 200 &&
+              f.app->state.curveHandles[1].y == 143,
           "curve drag clamps at zero and reads the opposite point as signed bytes");
     f.app->DraggedInterpolationPoint() = mds::InterpolationControlPoint::Second;
     f.app->MouseX() = 999;
@@ -312,6 +312,31 @@ void TestCurves() {
     Check(!IsWindowEnabled(GetDlgItem(f.window, mds::panel::kCurveLinearButton)) &&
               !IsWindowEnabled(GetDlgItem(f.window, mds::panel::kCurvePasteButton)),
           "empty curve selection disables linear and preset application");
+
+    last.selected = 1;
+    const auto unchanged = last;
+    const auto clipboard = f.app->state.curveClipboard;
+    f.app->SceneModified() = 0;
+    HWND combo = GetDlgItem(f.window, mds::panel::kInterpCurveCombo);
+    SendMessageA(combo, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+    mds::CommandDispatch(combo, MAKEWPARAM(mds::panel::kInterpCurveCombo, CBN_SELCHANGE));
+    f.app->MouseX() = f.app->MouseY() = 45;
+    mds::DragInterpolationControlPoint(f.app.get());
+    for (int id : {mds::panel::kCurveCopyButton, mds::panel::kCurvePasteButton,
+                   mds::panel::kCurveLinearButton}) {
+        const bool enabled = id != mds::panel::kCurvePasteButton || clipboard.HasCurve();
+        Check((IsWindowEnabled(GetDlgItem(f.window, id)) != FALSE) == enabled,
+              "preview command availability without a channel");
+        mds::CommandDispatch(nullptr, MAKEWPARAM(id, BN_CLICKED));
+    }
+    Check(!std::memcmp(&last, &unchanged, sizeof last) &&
+              !std::memcmp(&clipboard, &f.app->state.curveClipboard, sizeof clipboard) &&
+              !f.app->SceneModified(),
+          "a missing channel leaves the selected key and clipboard intact");
+    const auto& handles = f.app->state.curveHandles;
+    Check(f.app->state.curveHandlesVisible && handles[0].x == 0 && handles[0].y == 127 &&
+              handles[1].x == 0 && handles[1].y == 127,
+          "a missing channel preserves the last camera slot preview");
     f.app->CameraKeys() = nullptr;
 }
 
@@ -338,6 +363,19 @@ void TestCommandModelBoundary() {
             f.displayKeys.back().allocated == 0 && f.app->SceneModified() == 1 &&
             f.app->LastRegisteredFrame() == 37 && paints == 1,
         "morph command clears all three full pools, registers the sparse selected model, then paints");
+
+    const int registerButtons[] = {
+        mds::panel::kRegisterMorphButton0, mds::panel::kRegisterMorphButton1,
+        mds::panel::kRegisterMorphButton2, mds::panel::kRegisterMorphButton3};
+    for (int lane = 0; lane < 4; ++lane)
+        f.model->selectedMorphs[lane] = lane + 1;
+    for (int lane = 1; lane < 4; ++lane) {
+        f.app->CurrentFrame() = 37 + lane;
+        mds::CommandDispatch(nullptr, registerButtons[lane]);
+        const auto index = f.morphKeys[lane + 1].next;
+        Check(index != 0 && f.morphKeys[index].frame == 37 + lane,
+              "each register button targets its own morph row");
+    }
 
     HWND scope = Child(f.window, mds::panel::kRegisterScopeCombo, "COMBOBOX", CBS_DROPDOWNLIST);
     for (int i = 0; i < 4; ++i)
@@ -397,7 +435,7 @@ void TestModelSwitchBoundary() {
     f.model->edgeScale = 1.25f;
     f.model->undoDirty = 1;
     oldModel->skeletonCalibration = {3, 4, 5, 6};
-    f.app->state.coordinateSystem = 2;
+    f.app->state.coordinateSystem = mds::ViewportCoordinates::Accessory;
     HWND combo = Child(f.window, mds::panel::kMainComboModel, "COMBOBOX", CBS_DROPDOWNLIST);
     Add(combo, "camera/light/accessory");
     Add(combo, "model in last slot");
@@ -418,7 +456,7 @@ void TestModelSwitchBoundary() {
               f.model->skeletonCalibration.heightOffset == 11.5f &&
               f.model->skeletonCalibration.legIkXOffset == 1 &&
               oldModel->skeletonCalibration.heightOffset == 5 &&
-              f.app->state.coordinateSystem == 0 &&
+              f.app->state.coordinateSystem == mds::ViewportCoordinates::Local &&
               f.app->EditMode() == mds::ViewportEditMode::Bone,
           "model switch maps combo order to sparse slot and resets only the selected calibration");
     Check(TextIs(option, mds::panel::kEdgeThicknessEdit, "1.25") &&
@@ -449,10 +487,10 @@ void TestTimelineUndo() {
     f.morphKeys.back().allocated = 1;
     f.app->state.rowHitBone[200] = 4;
     f.Click(120, 170);
-    Check(f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelBone) == 2 &&
-              f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelDisplay) == 1 &&
-              f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelMorph) == 1 &&
-              f.app->TimelineSelectionChanged() == 1 && paints == 1,
+    Check(f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelBone).size() == 2 &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelDisplay).size() == 1 &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelMorph).size() == 1 &&
+              f.app->DraggingTimelineKeys() == 1 && paints == 1,
           "clicking an already selected bone key captures the bone drag band");
     Check(f.Undo().operation == mdl::UndoOperation::BoneKeys && f.Undo().recordCount == 2,
           "drag snapshots selected key slots once before changing frames");
@@ -466,6 +504,15 @@ void TestTimelineUndo() {
               f.morphKeys.back().frame == 81 && f.model->maxFrame == 81 &&
               f.app->LastRegisteredFrame() == 81 && paints == 2 && f.model->UndoCursor() == 0,
           "mouse drag remaps selected keys and maxima without creating a second undo record");
+    mds::HandleLButtonUp(f.app.get());
+    Check(!f.app->TimelineDragActive() && !f.app->DraggingTimelineKeys() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelBone).empty() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelMorph).empty() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelDisplay).empty(),
+          "mouse release frees the drag records and ends the gesture");
+    mds::HandleMouseMove(146, 170);
+    Check(f.keys[4].frame == 21 && f.model->UndoCursor() == 0,
+          "moving after release leaves the drag and history unchanged");
     for (int i = 0; i < 3; ++i) {
         f.bones[i].trans[0] = 900;
         f.edited[i] = 9;
@@ -478,6 +525,36 @@ void TestTimelineUndo() {
             "undoing timeline drag restores all distinct bones rather than overwriting bone zero");
     Check(f.keys[4].frame == 20 && f.keys[6].frame == 50,
           "timeline drag undo restores both key frames");
+}
+
+void TestTimelineCollision() {
+    Fixture f;
+    // Key indices run against frame order, with an unselected key at frame 8.
+    f.keys[1].next = 6;
+    f.keys[6].previous = 1;
+    f.keys[6].frame = 2;
+    f.keys[6].next = 4;
+    f.keys[4].previous = 6;
+    f.keys[4].frame = 4;
+    f.keys[4].next = 5;
+    f.keys[5].previous = 4;
+    f.keys[5].frame = 8;
+    f.keys[1].allocated = f.keys[6].allocated = f.keys[4].allocated = 1;
+    f.keys[6].rotation[3] = f.keys[4].rotation[3] = f.keys[5].rotation[3] = 1;
+    f.app->state.rowHitBone[4 * 200 + 1] = 4;
+    f.Click(152, 180);
+    mds::HandleMouseMove(164, 180);
+    Check(f.keys[6].frame == 2 && f.keys[4].frame == 4, "partial frame motion truncates");
+    mds::HandleMouseMove(230, 180);
+    Check(f.keys[6].frame == 6 && f.keys[4].frame == 7 && f.keys[5].frame == 8,
+          "rightwards drag moves the later key first");
+    mds::HandleMouseMove(74, 180);
+    Check(f.keys[1].frame == 0 && f.keys[6].frame == 1 && f.keys[4].frame == 2,
+          "leftwards drag moves the earlier key first and keeps the root fixed");
+    mds::HandleMouseMove(152, 180);
+    Check(f.keys[6].frame == 2 && f.keys[4].frame == 4 && f.model->UndoCursor() == 0,
+          "return to anchor restores the initial spacing without another undo");
+    mds::HandleLButtonUp(f.app.get());
 }
 
 void TestMorphRows() {
@@ -545,9 +622,52 @@ void TestMorphRows() {
         enterWeight("0.29", 0.29f, positionAt029);
     }
     f.model->boneListRowRecord[0] = -999;
+    const int beforeEmptyRow = paints;
     f.Click(30, 170);
+    Check(paints == beforeEmptyRow, "empty name row skips the track panel rebuild");
     Check(f.faces[3].selected == 0 && f.model->selectedMorphs[3] == 4,
           "empty row sentinel clears selection without selecting morph 998");
+}
+
+void TestArrowRepeat() {
+    Fixture f;
+    f.model->boneCount = 0;
+    auto& app = *f.app;
+    const mds::KeyboardInputContext input{f.window, true};
+    auto& state = app.state;
+    const auto tick = [&] { mds::ConsumeArrowKeyNavigation(&app, input); };
+    app.WindowLayoutReady() = 1;
+    state.rightKeyState = mds::key::Pressed;
+    tick();
+    Check(app.CurrentFrame() == 1 && state.keyRepeatTimer == 0, "right steps immediately");
+    state.rightKeyState = mds::key::Held;
+    state.deltaTime = 0.4f;
+    tick();
+    Check(app.CurrentFrame() == 1 && state.keyRepeatTimer == 0.4f, "repeat waits past 0.4s");
+    state.deltaTime = 0.01f;
+    tick();
+    tick();
+    Check(app.CurrentFrame() == 3 && !app.WindowLayoutReady(), "right repeats every tick");
+    state.rightKeyState = mds::key::Released;
+    tick();
+    Check(app.WindowLayoutReady(), "right release restores layout");
+    state.rightKeyState = mds::key::Up;
+    state.leftKeyState = mds::key::Pressed;
+    tick();
+    Check(app.CurrentFrame() == 2 && state.keyRepeatTimer == 0, "left restarts the shared timer");
+    state.leftKeyState = mds::key::Held;
+    state.deltaTime = 0.5f;
+    state.ctrlModifierState = mds::key::Held;
+    tick();
+    state.ctrlModifierState = mds::key::Released;
+    mds::ConsumeArrowKeyNavigation(&app, {f.window, false});
+    app.PlaybackActive() = 1;
+    tick();
+    Check(app.CurrentFrame() == 2 && state.keyRepeatTimer == 0,
+          "Ctrl, edit focus and playback suspend arrow repeat");
+    app.PlaybackActive() = 0;
+    tick();
+    Check(app.CurrentFrame() == 1 && app.WindowLayoutReady(), "left repeat keeps layout enabled");
 }
 
 void TestMorphSlidersOnFrameStep() {
@@ -731,6 +851,481 @@ void TestNumericCommitAndReadout() {
     Check(TextIs(f.window, mds::panel::kReadoutRotYEdit, expected) &&
               TextIs(f.window, mds::panel::kReadoutRotZEdit, expected),
           "camera readouts retain each architecture's original rounding stages");
+}
+
+void TestLightDirectionEdits() {
+    Fixture f;
+    constexpr int positionAt029 = sizeof(void*) == 8 ? 29 : 28;
+    struct Input {
+        const char* text;
+        float direction;
+        int position;
+    };
+    const Input inputs[] = {
+        {"0.29", 0.29f, positionAt029},
+        {"-0.29", -0.29f, -positionAt029},
+        {"0.01", 0.01f, sizeof(void*) == 8 ? 1 : 0},
+        {"-0.299", -0.299f, -29},
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        HWND edit = Child(f.window, mds::panel::kLightDirEditX + axis);
+        HWND slider = Child(f.window, mds::panel::kLightDirSliderX + axis, TRACKBAR_CLASSA);
+        SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+        for (const Input& input : inputs) {
+            SetWindowTextA(edit, input.text);
+            mds::EditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+            Check(f.app->LightDirection()[axis] == input.direction,
+                  "Enter stores the typed light direction on the selected axis");
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == input.position,
+                  "the light direction slider truncates at the native precision");
+        }
+    }
+}
+
+void TestGravityNoiseOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[3]{};
+    keys[0].next = 1;
+    keys[1].frame = 2;
+    keys[1].next = 2;
+    keys[1].noiseEnabled = 0x80;
+    keys[2].frame = 4;
+    keys[2].previous = 1;
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    Child(dialog, mds::panel::kGravityNoiseCheckbox, "BUTTON", BS_AUTOCHECKBOX);
+    HWND amount = Child(dialog, mds::panel::kGravityNoiseEdit);
+
+    const unsigned char guard[] = {0x12, 0x34, 0x56};
+    for (bool forward : {true, false}) {
+        for (int step = 1; step <= 5; ++step) {
+            const int frame = forward ? step : 5 - step;
+            const bool enabled = frame >= 2 && frame < 4;
+            std::memcpy(f.app->state.pad368.b, guard, sizeof guard);
+            mds::StepFrame(f.app.get(), forward);
+            Check(f.app->GravityNoiseEnabled() == (enabled ? 0x80 : 0),
+                  "stepping applies the noise flag byte from the most recent gravity key");
+            Check(std::memcmp(f.app->state.pad368.b, guard, sizeof guard) == 0,
+                  "applying a gravity key writes only the noise flag byte");
+            Check(IsDlgButtonChecked(dialog, mds::panel::kGravityNoiseCheckbox) ==
+                      (enabled ? BST_CHECKED : BST_UNCHECKED),
+                  "the gravity noise checkbox follows the effective key");
+            Check((IsWindowEnabled(amount) != FALSE) == enabled,
+                  "the gravity noise amount is editable while noise is on");
+        }
+    }
+}
+
+void TestGravityNoiseAmountOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[2]{};
+    keys[0].next = 1;
+    keys[0].noiseEnabled = keys[1].noiseEnabled = 1;
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    Child(dialog, mds::panel::kGravityNoiseEdit);
+
+    const auto checkStep = [&](int frame, bool forward, int expected) {
+        f.app->CurrentFrame() = forward ? frame - 1 : frame + 1;
+        mds::StepFrame(f.app.get(), forward);
+        Check(f.app->GravityNoise() == expected, "frame stepping applies the native noise amount");
+        BOOL valid = FALSE;
+        const UINT shown = GetDlgItemInt(dialog, mds::panel::kGravityNoiseEdit, &valid, TRUE);
+        Check(valid && static_cast<int>(shown) == expected,
+              "the gravity dialog shows the effective noise amount");
+    };
+    const auto checkAmounts = [&](int ascending, int descending, int midpoint, int wideDelta) {
+        keys[1].frame = 10;
+        keys[0].noise = 0;
+        keys[1].noise = 10;
+        checkStep(7, true, ascending);
+        checkStep(10, true, 10);
+        keys[0].noise = 10;
+        keys[1].noise = 0;
+        checkStep(7, false, descending);
+        checkStep(11, false, 0);
+        keys[1].frame = (1u << 24) + 1;
+        keys[0].noise = 0;
+        keys[1].noise = 2;
+        checkStep(1 << 23, true, midpoint);
+        keys[1].frame = 2;
+        keys[1].noise = (1 << 24) + 3;
+        checkStep(1, true, wideDelta);
+    };
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_24, _MCW_PC);
+    checkAmounts(7, 3, 0, 8388610);
+    _controlfp(_PC_53, _MCW_PC);
+    checkAmounts(6, 4, 0, 8388609);
+    _controlfp(_PC_64, _MCW_PC);
+    checkAmounts(6, 4, 0, 8388609);
+    _controlfp(saved, _MCW_PC);
+#else
+    checkAmounts(7, 3, 1, 8388610);
+#endif
+}
+
+void TestGravityKeyInterpolationOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[] = {
+        {0, 0, 1, 9.8f, {1.0f, -1.0f, 0.2f}},
+        {3, 0, 0, 0.1f, {0.1f, -0.1f, -0.1f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    HWND slider = Child(dialog, mds::panel::kGravityDirXSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+
+    struct Sample {
+        std::uint32_t magnitude, direction[3];
+        int sliderX;
+    };
+    const auto check = [&](const Sample& expected) {
+        for (bool forward : {true, false}) {
+            f.app->CurrentFrame() = forward ? 1 : 3;
+            mds::StepFrame(f.app.get(), forward);
+            Check(std::memcmp(&f.app->GravityMagnitude(), &expected.magnitude, sizeof(float)) == 0,
+                  "stepping to frame 2 gives the native gravity magnitude");
+            Check(std::memcmp(f.app->GravityDirection(), expected.direction,
+                              sizeof expected.direction) == 0,
+                  "stepping to frame 2 gives the native XYZ gravity direction");
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == expected.sliderX,
+                  "the gravity X slider shows the interpolated direction");
+        }
+    };
+    constexpr Sample single = {0x40555556, {0x3ecccccc, 0xbecccccc, 0xb2800000}, 39};
+#if defined(_M_IX86)
+    constexpr Sample extended = {0x40555556, {0x3ecccccd, 0xbecccccd, 0xb23bbbbc}, 40};
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_24, _MCW_PC);
+    check(single);
+    for (unsigned precision : {_PC_53, _PC_64}) {
+        _controlfp(precision, _MCW_PC);
+        check(extended);
+    }
+    _controlfp(saved, _MCW_PC);
+#else
+    check(single);
+#endif
+}
+
+void TestGravityDirectionSliders() {
+    Fixture f;
+    mdl::GravityKey keys[] = {
+        {0, 0, 1, 0, {}},
+        {4, 0, 0, 0, {0.58f, -0.58f, 0.02f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = Child(f.window, 0, "STATIC");
+    for (int id = mds::panel::kGravityAccelEdit; id <= mds::panel::kGravityNoiseEdit; ++id)
+        Child(dialog, id);
+    HWND sliders[3];
+    for (int axis = 0; axis < 3; ++axis)
+        sliders[axis] = Child(dialog, mds::panel::kGravityDirXSlider + axis, TRACKBAR_CLASSA);
+
+    const auto checkPositions = [&](std::array<int, 3> expected) {
+        for (int axis = 0; axis < 3; ++axis)
+            Check(SendMessageA(sliders[axis], TBM_GETPOS, 0, 0) == expected[axis],
+                  "each gravity direction slider shows its native position");
+    };
+    const auto stepTo = [&](int frame, std::array<int, 3> expected) {
+        f.app->CurrentFrame() = frame - 1;
+        for (HWND slider : sliders)
+            SendMessageA(slider, TBM_SETPOS, TRUE, 100);
+        mds::StepFrame(f.app.get(), true);
+        checkPositions(expected);
+    };
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+    constexpr std::array<int, 3> atKey = {57, -57, 1}, halfway = {28, -28, 0};
+#else
+    constexpr std::array<int, 3> atKey = {58, -58, 2}, halfway = {29, -29, 1};
+#endif
+    f.app->GravityX() = keys[1].direction[0];
+    f.app->GravityY() = keys[1].direction[1];
+    f.app->GravityZ() = keys[1].direction[2];
+    mds::GravitySettingDlgProc(dialog, WM_INITDIALOG, 0, 0);
+    f.app->GravitySettingDialog() = dialog;
+    checkPositions(atKey);
+    stepTo(4, atKey);
+    stepTo(2, halfway);
+    stepTo(5, atKey);
+    stepTo(3, {43, -43, 1});
+#if defined(_M_IX86)
+    _controlfp(saved, _MCW_PC);
+#endif
+}
+
+void TestSelfShadowOnFrameStep() {
+    Fixture f;
+    mdl::SelfShadowKey keys[] = {
+        {0, 0, 1, 1, {}, 0.07f},
+        {10, 0, 0, 2, {}, 0.03f},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->ShadowKeys() = keys;
+    HWND slider = Child(f.window, mds::panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+    Child(f.window, mds::panel::kSelfShadowRangeEdit);
+    for (int id : {mds::panel::kEditOffCheckbox, mds::panel::kEditMode1Checkbox,
+                   mds::panel::kEditMode2Checkbox})
+        Child(f.window, id, "BUTTON", BS_RADIOBUTTON);
+
+    const auto step = [&](bool forward, const mdl::SelfShadowKey& expected, int range) {
+        mds::StepFrame(f.app.get(), forward);
+        Check(f.app->SelfShadowMode() == expected.mode &&
+                  f.app->ShadowDistance() == expected.distance,
+              "frame stepping applies the most recent self-shadow mode and distance");
+        for (int mode = 0; mode <= 2; ++mode)
+            Check(IsDlgButtonChecked(f.window, mds::panel::kEditOffCheckbox + mode) ==
+                      (mode == expected.mode ? BST_CHECKED : BST_UNCHECKED),
+                  "the self-shadow buttons show the active mode");
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == range &&
+                  GetDlgItemInt(f.window, mds::panel::kSelfShadowRangeEdit, nullptr, FALSE) ==
+                      static_cast<UINT>(range),
+              "the self-shadow slider and edit show the active range");
+    };
+    f.app->CurrentFrame() = 8;
+    step(true, keys[0], 3000);
+    step(true, keys[1], 7000);
+    step(true, keys[1], 7000);
+    step(false, keys[1], 7000);
+    step(false, keys[0], 3000);
+    f.app->CurrentFrame() = 100;
+    step(false, keys[1], 7000);
+
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+#endif
+    constexpr float halfway = 0.050005f;
+    const auto setDistance = [&](float distance, int position, const char* text) {
+        mds::SetSelfShadowDistanceControls(f.window, distance);
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == position,
+              "self-shadow distance sets the initial slider position");
+        Check(TextIs(f.window, mds::panel::kSelfShadowRangeEdit, text),
+              "self-shadow distance sets the initial edit text");
+    };
+    setDistance(0.01125f, 8875, "8875");
+    setDistance(halfway, 5000, "5000");
+    setDistance(std::nextafter(halfway, 1.0f), 4999, "4999");
+    keys[0].distance = halfway;
+    keys[1].distance = std::nextafter(halfway, 1.0f);
+    f.app->CurrentFrame() = 8;
+    step(true, keys[0], 5000);
+    step(true, keys[1], 4999);
+    keys[1].distance = halfway;
+    step(true, keys[1], 5000);
+    keys[1].distance = std::nextafter(halfway, 0.0f);
+    step(false, keys[1], 5000);
+#if defined(_M_IX86)
+    keys[1].distance = 0.060005f;
+    step(true, keys[1], 3999);
+    _controlfp(_PC_24, _MCW_PC);
+    step(false, keys[1], 4000);
+    _controlfp(saved, _MCW_PC);
+#endif
+}
+
+void TestSelfShadowPlayback() {
+    auto app = std::make_unique<mds::MMDApp>();
+    app->state = {};
+    mdl::SelfShadowKey keys[] = {
+        {0, 0, 1, 1, {}, 0.07f},
+        {30, 0, 0, 2, {}, 0.03f},
+    };
+    app->CameraMode() = 1;
+    app->ShadowKeys() = keys;
+    app->ShadowTrackActive() = 1;
+    const auto play = [&](float seconds, int index, bool active) {
+        app->PlaybackCursorSeconds() = seconds;
+        mds::PlaybackPoseAdvance(app.get(), 0);
+        Check(app->SelfShadowMode() == keys[index].mode &&
+                  app->ShadowDistance() == keys[index].distance &&
+                  (app->ShadowTrackActive() != 0) == active,
+              "playback holds the previous shadow key and retires the track past the last key");
+    };
+    play(0.0f, 0, true);
+    play(0.75f, 0, true);
+    play(1.0f, 1, true);
+    play(1.25f, 1, false);
+    app->ShadowKeys() = nullptr;
+}
+
+void TestSelfShadowDistanceEdit() {
+    Fixture f;
+    HWND edit = Child(f.window, mds::panel::kSelfShadowRangeEdit);
+    HWND slider = Child(f.window, mds::panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+    const auto enter = [&](const char* text, float distance, int position) {
+        SetWindowTextA(edit, text);
+        mds::EditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+        Check(f.app->ShadowDistance() == distance, "Enter stores the native self-shadow distance");
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == position,
+              "Enter truncates the typed self-shadow range for the slider");
+    };
+    enter("0.4", 0x1.999566p-4f, 0);
+    enter("9999.999", 0x1.a36e2ep-24f, 9999);
+
+    SendMessageA(slider, TBM_SETPOS, TRUE, 8875);
+    f.app->SceneModified() = 0;
+    mds::HandleHScroll(slider, TB_THUMBTRACK);
+    Check(f.app->ShadowDistance() == 0.01125f &&
+              TextIs(f.window, mds::panel::kSelfShadowRangeEdit, "8875") && f.app->SceneModified(),
+          "dragging the self-shadow slider updates the distance and edit");
+}
+
+void TestCameraRegistration() {
+    Fixture f;
+    auto& app = *f.app;
+    std::vector<mdl::CameraKey> keys(mdl::kTimelineKeyCapacity);
+    app.CameraKeys() = keys.data();
+    const auto box = Child(f.window, mds::panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
+    const auto defaultCurve = [](const mdl::CameraKey& key) {
+        for (int row = 0; row < 4; ++row) {
+            for (auto value : key.interpolation[row]) {
+                if (value != (row < 2 ? 20 : 107))
+                    return false;
+            }
+        }
+        return true;
+    };
+    app.CurrentFrame() = 48;
+    app.CameraFov() = 38.75f;
+    app.CameraPosition()[1] = 6.5f;
+    app.CameraRotation()[2] = 0.375f;
+    app.CameraParentModel() = 3;
+    app.CameraParentBone() = 4;
+    mds::RegisterCameraState(&app, 20);
+    auto& key = keys[1];
+    Check(key.frame == 20 && app.LastRegisteredFrame() == 20 && key.fov == 38 &&
+              key.eye[1] == 6.5f && key.target[2] == 0.375f && key.parentModel == 3 &&
+              key.parentBone == 4 && defaultCurve(key),
+          "manual camera registration uses the absolute frame and default interpolation");
+
+    key.interpolation[3][5] = 42;
+    app.CameraDistance() = -55.0f;
+    app.LastRegisteredFrame() = 9;
+    mds::RegisterCameraState(&app, 20);
+    Check(key.distance == -55.0f && key.interpolation[3][5] == 42 &&
+              app.LastRegisteredFrame() == 9 && !keys[2].frame,
+          "overwriting a camera key preserves its curve and the timeline extent");
+    SendMessageA(box, BM_SETCHECK, BST_CHECKED, 0);
+    mds::RegisterCameraState(&app, 20);
+    Check(defaultCurve(key), "checked interpolation reset applies on overwrite");
+
+    mdl::CameraClipboardRecord pasted{};
+    pasted.frame = 20u - static_cast<unsigned>(app.CurrentFrame());
+    pasted.interpolation[23] = 89;
+    Check(mds::RegisterCameraKey(&app, pasted) && key.interpolation[3][5] == 89,
+          "camera paste uses the source curve even with interpolation reset checked");
+    app.CameraKeys() = nullptr;
+}
+
+void TestLightKeyInterpolation() {
+    Fixture f;
+    struct LightDevice : SnapshotDeviceFixture {
+        LightDevice() : SnapshotDeviceFixture(nullptr) {}
+        D3DLIGHT9 light{};
+        HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT9* value) override {
+            light = *value;
+            return S_OK;
+        }
+    } device;
+    mdl::LightKey keys[] = {
+        {0, 0, 1, {-1.0f, 1.0f, 0.1f}, {0.75f, 0.5f, 0.875f}},
+        {10, 0, 0, {1.0f, -1.0f, -0.2f}, {0.0f, 0.125f, 0.0f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->LightKeys() = keys;
+    HWND slider = Child(f.window, mds::panel::kLightDirSliderX, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+    const auto stepTo = [&](int frame) {
+        f.app->CurrentFrame() = frame + 1;
+        mds::StepFrame(f.app.get(), false);
+    };
+    const auto playAt = [&](float seconds) {
+        device.light = {};
+        f.app->PlaybackCursorSeconds() = seconds;
+        f.app->LightTrackCursor() = 0;
+        f.app->LightTrackActive() = 1;
+        f.renderer->device = &device;
+        mds::PlaybackPoseAdvance(f.app.get(), 0);
+        f.renderer->device = nullptr;
+    };
+
+    struct Sample {
+        int frame, sliderX;
+        std::uint32_t direction[3], color[3];
+    };
+    const Sample samples[] = {
+#if defined(_M_X64)
+        {3, -39, {0xbecccccc, 0x3ecccccc, 0x3c23d708}, {0x3f066666, 0x3ec66666, 0x3f1ccccc}},
+        {7, 39, {0x3ecccccc, 0xbecccccc, 0xbde147af}, {0x3e666668, 0x3e733334, 0x3e866666}},
+#else
+        {3, -39, {0xbecccccc, 0x3ecccccc, 0x3c23d704}, {0x3f066666, 0x3ec66666, 0x3f1ccccd}},
+        {7, 39, {0x3ecccccc, 0xbecccccc, 0xbde147af}, {0x3e666667, 0x3e733334, 0x3e866667}},
+#endif
+    };
+    for (const Sample& sample : samples) {
+        stepTo(sample.frame);
+        Check(std::memcmp(f.app->LightDirection(), sample.direction, sizeof sample.direction) == 0,
+              "all three light directions use the native interpolation precision");
+        Check(std::memcmp(f.app->LightColor(), sample.color, sizeof sample.color) == 0,
+              "all three light colors use the native interpolation precision");
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == sample.sliderX,
+              "frame stepping shows the interpolated light direction on the slider");
+        playAt(sample.frame / 30.0f);
+        Check(std::memcmp(&device.light.Direction, sample.direction, sizeof sample.direction) == 0,
+              "playback sends the native XYZ interpolation to the device");
+        Check(std::memcmp(&device.light.Ambient.r, sample.color, sizeof sample.color) == 0,
+              "playback sends the native RGB interpolation to the device");
+    }
+    for (int frame : {0, 10, 11}) {
+        stepTo(frame);
+        const auto& key = keys[frame == 0 ? 0 : 1];
+        Check(std::memcmp(f.app->LightDirection(), key.direction, sizeof key.direction) == 0 &&
+                  std::memcmp(f.app->LightColor(), key.color, sizeof key.color) == 0,
+              "on a light key or past the last key the six stored components are copied exactly");
+        playAt(frame / 30.0f);
+        Check(std::memcmp(&device.light.Direction, key.direction, sizeof key.direction) == 0 &&
+                  std::memcmp(&device.light.Ambient.r, key.color, sizeof key.color) == 0,
+              "playback copies the exact and terminal light keys to the device");
+    }
+    keys[1].frame = (1u << 24) + 1;
+    stepTo(1 << 23);
+    constexpr float midpointX = sizeof(void*) == 8 ? 0.0f : -0x1p-24f;
+    Check(f.app->LightDirection()[0] == midpointX,
+          "large frame intervals use the native precision for division");
+
+    keys[0].direction[0] = 0.0f;
+    playAt(0.5f);
+    constexpr float longIntervalX = sizeof(void*) == 8 ? 0x1.ep-21f : 0x1.dffffep-21f;
+    Check(device.light.Direction.x == longIntervalX, "playback uses the full light key interval");
+    keys[1].frame = 30;
+    keys[0].color[0] = 0.1f;
+    keys[1].color[0] = 0.3f;
+    playAt(0.5f);
+    Check(device.light.Direction.z == -0x1.99999cp-5f,
+          "playback rounds the Z delta before interpolating the midpoint");
+    Check(device.light.Ambient.r == 0x1.99999cp-3f,
+          "playback rounds the red delta before interpolating the midpoint");
+    keys[1].frame = 10;
+    playAt(0.07775f);
+    Check(device.light.Direction.x == 0x1.ddcc64p-3f,
+          "playback rounds the cursor at the half-thousandth frame boundary");
 }
 
 void TestViewPresetButtons() {
@@ -922,7 +1517,7 @@ void TestCameraToolPress() {
             app.CameraMode() = c.cameraMode;
             app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
             app.WindowLayoutReady() = app.state.viewDirty = 0;
-            app.state.separateWindowMouseSeen = app.state.a06B5 = 0;
+            app.state.separateWindowMouseSeen = app.state.ignoreMouseMovesOverViewControls = 0;
             app.state.mouseJumped = 1;
             app.MouseX() = buttonX;
             app.MouseY() = buttonY;
@@ -940,7 +1535,7 @@ void TestCameraToolPress() {
                       app.PreviousMouseY() == center.y + (c.beginDrag ? 0 : 22),
                   "only a camera tool that begins dragging centers the mouse");
             Check(app.state.separateWindowMouseSeen == (c.beginDrag ? 1 : 0) &&
-                      app.state.a06B5 == (c.beginDrag ? 1 : 0) && app.state.mouseJumped == (c.beginDrag ? 0 : 1),
+                      app.state.ignoreMouseMovesOverViewControls == (c.beginDrag ? 1 : 0) && app.state.mouseJumped == (c.beginDrag ? 0 : 1),
                   "starting a camera drag sets the cursor warp and mouse move flags");
             Check(app.state.viewDirty == (c.refresh ? 1 : 0) && app.WindowLayoutReady() == (c.refresh ? 1 : 0),
                   "pressing a camera tool on the followed model refreshes the selection");
@@ -1275,7 +1870,7 @@ void TestParentedCameraPan() {
     mds::ConsumeFrameInput(&app);
     Check(cursorWindow == f.window && requestedCursor.x == 405 && requestedCursor.y == 110 &&
               app.PreviousMouseX() == 405 && app.PreviousMouseY() == 110 &&
-              app.state.ignoreMouseMovesBelowViewport && app.state.a06B6 &&
+              app.state.ignoreMouseMovesBelowViewport && app.state.ignoreMouseMovesOutsideViewportWidth &&
               app.CameraPositionX() == 3 && app.CameraPositionY() == 4,
           "crossing both viewport edges recenters before computing the parented pan delta");
 }
@@ -1288,6 +1883,295 @@ int ExchangeCursorDisplayCount(int target) {
     while (count < target)
         count = ShowCursor(TRUE);
     return previous;
+}
+
+void TestBoneToolAvailability() {
+    Fixture f;
+    auto& app = *f.app;
+    using Rows = mds::BoneAxisRows;
+    using Edit = mds::ViewportEditMode;
+    using Type = mdl::BoneType;
+    using Tool = mds::ViewportToolAction;
+    const HWND rotate = Child(f.window, mds::panel::kBoneRotateRadio, "BUTTON", BS_CHECKBOX);
+    const HWND move = Child(f.window, mds::panel::kBoneMoveRadio, "BUTTON", BS_CHECKBOX);
+    app.ViewportRect() = {100, 50, 800, 600};
+    f.renderer->viewScale = 1;
+    app.ViewportInputActive() = 1;
+    f.selected[2] = 1;
+    const auto expect = [&](Rows rows, bool rotation, bool movement) {
+        mds::UpdateBoneTools(&app);
+        Check(app.state.boneAxisRows == rows && !!IsWindowEnabled(rotate) == rotation &&
+                  !!IsWindowEnabled(move) == movement,
+              "selection updates both bone tool controls");
+        app.MouseX() = 690;
+        app.MouseY() = 535;
+        mds::ConsumeFrameInput(&app);
+        Check(app.ViewportToolOperation() == (rotation ? Tool::AxisRotateX : Tool::None),
+              "upper row uses rotation availability");
+        app.MouseY() = 575;
+        mds::ConsumeFrameInput(&app);
+        Check(app.ViewportToolOperation() == (movement ? Tool::AxisMoveX : Tool::None),
+              "lower row uses movement availability");
+    };
+    for (const auto type :
+         {Type::RotateMove, Type::UnderIk, Type::RotateGrant, Type::Effector, Type::FixedAxis}) {
+        f.bones[2].type = type;
+        app.EditMode() = Edit::Move;
+        SendMessageA(move, BM_SETCHECK, BST_CHECKED, 0);
+        expect(Rows::Rotation, true, false);
+        Check(app.EditMode() == Edit::Rotate && SendMessageA(move, BM_GETCHECK, 0, 0) == 0 &&
+                  SendMessageA(rotate, BM_GETCHECK, 0, 0) == BST_CHECKED,
+              "rotation-only bone changes move mode and checkmarks together");
+        f.selected[0] = 1;
+        expect(Rows::Disabled, false, false);
+        f.selected[0] = 0;
+    }
+    for (const auto type : {Type::Move, Type::Ik}) {
+        f.bones[2].type = type;
+        f.selected = {0, 0, 1};
+        expect(Rows::Both, true, true);
+        f.selected = {1, 0, 1};
+        expect(Rows::Disabled, false, false);
+        f.bones[1].type = Type::Ik;
+        f.selected[1] = 1;
+        expect(Rows::Both, true, true);
+    }
+    app.PlaybackActive() = 1;
+    expect(Rows::Disabled, false, false);
+    app.PlaybackActive() = 0;
+    app.FrameCopyOrPhysicsDialog() = f.window;
+    mds::UpdateBoneTools(&app);
+    Check(app.state.boneAxisRows == Rows::Both && !IsWindowEnabled(rotate) &&
+              !IsWindowEnabled(move),
+          "physics axes do not change the model panel controls");
+    app.FrameCopyOrPhysicsDialog() = nullptr;
+    f.model->selectedBone = -1;
+    expect(Rows::Disabled, false, false);
+    app.CameraMode() = 1;
+    app.state.boneAxisRows = Rows::Rotation;
+    mds::UpdateBoneTools(&app);
+    Check(app.state.boneAxisRows == Rows::Rotation, "camera input leaves bone controls alone");
+}
+
+void TestCameraAndAccessoryDrag() {
+    Fixture f;
+    auto& app = *f.app;
+    using Space = mds::ViewportCoordinates;
+    using Drag = mds::ViewportDragMode;
+    mdl::AccessoryRecord accessory{};
+    app.AccessorySlot(3) = &accessory;
+    app.state.selectedAccessorySlot = 3;
+    app.CameraMode() = 1;
+    app.ViewportRect() = {100, 50, 800, 600};
+    app.EditMode() = mds::ViewportEditMode::None;
+    app.ViewportInputActive() = 1;
+    f.renderer->viewScale = 1;
+    for (int id = mds::panel::kAccPosXEdit; id <= mds::panel::kAccRotZEdit; ++id)
+        Child(f.window, id);
+
+    const auto event = [&](int x, int y, int button, int modifier = 0) {
+        app.MouseX() = x;
+        app.MouseY() = y;
+        app.LeftMouseButtonState() = button;
+        app.ShiftModifierState() = modifier == VK_SHIFT ? 3 : 0;
+        app.CtrlModifierState() = modifier == VK_CONTROL ? 3 : 0;
+        mds::ConsumeFrameInput(&app);
+        mds::UpdateViewportDrag(&app);
+        app.PreviousMouseX() = app.MouseX();
+        app.PreviousMouseY() = app.MouseY();
+    };
+    const int previous = ExchangeCursorDisplayCount(0);
+    for (auto space : {Space::World, Space::Accessory}) {
+        const bool attached = space == Space::Accessory;
+        app.state.coordinateSystem = space;
+        for (int axis = 0; axis < 3; ++axis) {
+            constexpr int centers[] = {690, 730, 770};
+            for (bool rotate : {false, true}) {
+                const int x = centers[axis], y = rotate ? 535 : 575;
+                const auto first = rotate ? Drag::AngleAdjustX : Drag::CameraAdjustX;
+                float& camera = rotate ? app.CameraRotation()[axis] : app.CameraPosition()[axis];
+                float& object = rotate ? accessory.rotation[axis] : accessory.position[axis];
+                camera = object = 0;
+                app.SelectGlobalTimelineTrack(mds::GlobalTimelineTrack::Light);
+                accessory.rowSelected = 0;
+                event(x, y, 1);
+                Check(int(app.InteractionDragMode()) == int(first) + axis &&
+                          (accessory.rowSelected != 0) == attached &&
+                          (app.GlobalTrackSelected(mds::GlobalTimelineTrack::Camera) != 0) ==
+                              !attached,
+                      "axis press selects the active camera or accessory track");
+                const float sign = attached && !rotate ? -1.0f : 1.0f;
+                const float& value = attached ? object : camera;
+                event(450, 335, 3);
+                Check(std::fabs(value - sign * (rotate ? 0.2f : 0.5f)) < 1e-6f, "axis drag");
+                event(450, 332, 3, VK_SHIFT);
+                Check(std::fabs(value - sign * (rotate ? -0.4f : -1.0f)) < 1e-6f, "coarse drag");
+                event(450, 342, 3, VK_CONTROL);
+                event(450, 347, 2);
+                Check(std::fabs(value - sign * (rotate ? -0.38f : -0.95f)) < 1e-6f &&
+                          (attached ? camera : object) == 0 &&
+                          app.InteractionDragMode() == Drag::None && requestedCursor.x == x &&
+                          requestedCursor.y == y,
+                      "fine drag and release affect only the active target");
+                if (attached) {
+                    const int id = rotate ? mds::panel::kAccRotXEdit : mds::panel::kAccPosXEdit;
+                    Check(TextIs(f.window, id + axis, rotate ? "-21.7724" : "0.9500"),
+                          "accessory readout uses degrees and four decimals");
+                }
+            }
+        }
+    }
+    ExchangeCursorDisplayCount(previous);
+    app.AccessorySlot(3) = nullptr;
+
+    // A free camera's local axes follow the view. With a parent the same
+    // gesture edits the stored offset along the parent's axes.
+    app.CameraPitch() = 0.5f;
+    app.CameraYaw() = 1.0f;
+    app.CameraRoll() = -0.8f;
+    D3DXMATRIX view, pitch, roll;
+    D3DXMatrixRotationY(&view, app.CameraYaw());
+    D3DXMatrixRotationX(&pitch, app.CameraPitch());
+    D3DXMatrixRotationZ(&roll, app.CameraRoll());
+    D3DXMatrixMultiply(&view, &view, &pitch);
+    D3DXMatrixMultiply(&view, &view, &roll);
+    app.PreviousMouseY() = 300;
+    app.MouseY() = 320;
+    for (int parent : {-1, 7}) {
+        app.CameraParentModel() = parent;
+        for (auto space : {Space::Local, Space::World}) {
+            app.state.coordinateSystem = space;
+            for (int axis = 0; axis < 3; ++axis) {
+                app.CameraPositionX() = 2;
+                app.CameraPositionY() = -5;
+                app.CameraPositionZ() = 3;
+                mds::ModeCameraAdjust(&app, axis);
+                D3DXVECTOR3 step(app.CameraPositionX() - 2, app.CameraPositionY() + 5,
+                                 app.CameraPositionZ() - 3);
+                if (parent < 0 && space == Space::Local)
+                    D3DXVec3TransformNormal(&step, &step, &view);
+                float unit[3]{};
+                unit[axis] = 1;
+                Check(PositionNear(unit, step.x, step.y, step.z),
+                      "rotated camera translation in local, world and parent coordinates");
+            }
+        }
+    }
+}
+
+void TestViewportBoneDrag() {
+    Fixture f;
+    auto& app = *f.app;
+    using Drag = mds::ViewportDragMode;
+    using Edit = mds::ViewportEditMode;
+    app.ViewportRect() = {100, 50, 800, 600};
+    app.EditMode() = Edit::Bone;
+    app.state.coordinateSystem = mds::ViewportCoordinates::World;
+    f.renderer->viewScale = 1;
+    for (auto& b : f.bones) {
+        b.type = mdl::BoneType::Move;
+        b.flags = mdl::kBoneFlagVisible;
+        b.matWorld[0] = b.matWorld[5] = b.matWorld[10] = b.matWorld[15] = 1;
+    }
+    auto event = [&](int x, int y, int button) {
+        app.MouseX() = x;
+        app.MouseY() = y;
+        app.LeftMouseButtonState() = button;
+        mds::ConsumeFrameInput(&app);
+        mds::UpdateViewportDrag(&app);
+        mds::UpdateBoneTools(&app);
+        app.PreviousMouseX() = app.MouseX();
+        app.PreviousMouseY() = app.MouseY();
+    };
+
+    f.bones[1].screenX = 800;
+    f.bones[1].screenY = 140;
+    app.ViewportInputActive() = 2;
+    event(800, 140, 1);
+    Check(f.model->selectedBone == 2, "inactive view rejects clicks");
+    app.ViewportInputActive() = 1;
+    event(800, 140, 1);
+    Check(f.model->selectedBone == 1 && f.selected[1], "right edge remains pickable");
+    event(800, 140, 2);
+    app.EditMode() = Edit::BoneBox;
+    f.bones[2].screenX = 740;
+    f.bones[2].screenY = 135;
+    f.bones[2].type = mdl::BoneType::Ik;
+    event(810, 150, 1);
+    event(730, 130, 3);
+    Check(f.selected[1] && f.selected[2] && app.BoneBoxSelectionActive(),
+          "reverse box updates both roots before release");
+    event(730, 130, 2);
+    Check(f.model->selectedBone == 1 && !app.BoneBoxSelectionActive(),
+          "box release preserves the selected pivot");
+
+    const int previous = ExchangeCursorDisplayCount(0);
+    event(690, 575, 1);
+    Check(app.InteractionDragMode() == Drag::AxisMoveX && f.Undo().recordCount == 2 &&
+              app.MouseX() == 450 && app.MouseY() == 325,
+          "axis press captures two poses before centering");
+    const int undo = f.model->UndoCursor();
+    app.ViewportInputActive() = 0;
+    event(450, 580, 3);
+    Check(f.bones[1].trans[0] == 11 && f.bones[2].trans[0] == 12,
+          "inactive view consumes no pose delta");
+    app.ViewportInputActive() = 1;
+    cursorWindow = nullptr;
+    event(451, 610, 3);
+    Check(f.bones[1].trans[0] == 9.5f && f.bones[2].trans[0] == 10.5f && cursorWindow == f.window &&
+              requestedCursor.x == 450 && requestedCursor.y == 325 &&
+              app.state.ignoreMouseMovesBelowViewport,
+          "last vertical delta precedes recentering in the same frame");
+    event(450, 315, 3);
+    Check(f.bones[1].trans[0] == 10 && f.bones[2].trans[0] == 11,
+          "movement resumes from the center without a jump");
+    cursorWindow = nullptr;
+    event(450, 315, 2);
+    ExchangeCursorDisplayCount(previous);
+    Check(app.InteractionDragMode() == Drag::None && cursorWindow == f.window &&
+              requestedCursor.x == 690 && requestedCursor.y == 575 && f.model->UndoCursor() == undo,
+          "axis release returns to the button with one undo record");
+    std::int32_t frame = 0;
+    mds::UndoModelEdit(f.model.get(), frame);
+    Check(f.bones[1].trans[0] == 11 && f.bones[2].trans[0] == 12 && f.edited[1] == 3 &&
+              f.edited[2] == 4,
+          "undo restores the original root poses and edit flags");
+    mds::RedoModelEdit(f.model.get(), frame);
+    Check(f.bones[1].trans[0] == 10 && f.bones[2].trans[0] == 11 && f.edited[1] && f.edited[2],
+          "redo restores the final root poses");
+}
+
+void TestPhysicsAxisDrags() {
+    Fixture f;
+    auto& app = *f.app;
+    using Drag = mds::ViewportDragMode;
+    auto& body = app.PhysicsEditor().bodies.emplace_back();
+    auto& joint = app.PhysicsEditor().joints.emplace_back();
+    app.FrameCopyOrPhysicsDialog() = f.window;
+    for (int id : {709, 713, 717, 746, 754})
+        Child(f.window, id);
+    app.PreviousMouseY() = 10;
+    const auto drag = [&](Drag mode) {
+        app.InteractionDragMode() = mode;
+        mds::BoneEditModes(&app);
+    };
+    drag(Drag::AxisMoveY);
+    drag(Drag::AxisRotateZ);
+    Check(body.position[1] == .5f && TextIs(f.window, 713, "0.50") &&
+              NumberNear(f.window, 717, 5.73f),
+          "body drags update position and degree readouts");
+    app.ShiftModifierState() = 3;
+    app.MouseY() = 20;
+    drag(Drag::AxisMoveX);
+    Check(body.size[0] == .1f && TextIs(f.window, 709, "0.10"), "shift drag clamps the body size");
+    app.state.physicsEditorJointPage = 1;
+    drag(Drag::AxisMoveZ);
+    drag(Drag::AxisRotateX);
+    Check(joint.position[2] == -.5f && TextIs(f.window, 746, "-0.5000") &&
+              NumberNear(f.window, 754, -5.73f),
+          "joint positions keep four decimals even with Shift");
+    Check(f.bones[2].trans[0] == 12 && f.edited[2] == 4, "physics drags preserve bone poses");
+    app.FrameCopyOrPhysicsDialog() = nullptr;
 }
 
 void TestBoneHandleRelease() {
@@ -1602,15 +2486,14 @@ void TestAuxiliaryReset() {
         f.app->BoneRotationEditDegreesZ() = -98.76543f;
         float radians[3];
         std::memcpy(radians, expected[axis], sizeof radians);
-        auto& api = mds::d3dx::Get();
         mds::d3dx::D3DXMATRIXF z{}, x{}, y{}, matrix{};
-        api.rotZ(&z, radians[2]);
-        api.rotX(&x, radians[0]);
-        api.rotY(&y, radians[1]);
-        api.multiply(&matrix, &z, &x);
-        api.multiply(&matrix, &matrix, &y);
+        mds::d3dx::Api::rotZ(&z, radians[2]);
+        mds::d3dx::Api::rotX(&x, radians[0]);
+        mds::d3dx::Api::rotY(&y, radians[1]);
+        mds::d3dx::Api::multiply(&matrix, &z, &x);
+        mds::d3dx::Api::multiply(&matrix, &matrix, &y);
         float quaternion[4];
-        api.quatFromMatrix(quaternion, &matrix);
+        mds::d3dx::Api::quatFromMatrix(quaternion, &matrix);
         mds::DispatchSeparateWindowCommand(f.app.get(), mds::panel::kResetRotationXButton + axis);
         Check(std::memcmp(f.bones[2].rotQuat, quaternion, sizeof quaternion) == 0,
               "rotation reset retains both original pi coefficients, signs and Z-X-Y order");
@@ -1730,29 +2613,41 @@ void TestBindingDialog() {
     for (int id = 688; id <= 693; ++id)
         Child(dialog, id);
     Child(dialog, mds::panel::kOrderUpButton, "BUTTON");
+    mds::OutsideParentDialog editor(*f.app);
     for (int english : {0, 1}) {
         f.app->state.englishUI = english;
-        mds::InitSelectNavDialog(f.app.get(), dialog);
+        editor.Initialize(dialog);
         Check(
-            f.app->DialogOrders().modelIndices[0] == mds::kModelSlotCount - 1 &&
-                f.app->DialogOrders().modelIndices[1] == 7 &&
+            SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETITEMDATA, 2, 0) ==
+                    mds::kModelSlotCount - 1 &&
+                SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETITEMDATA, 3, 0) == 7 &&
                 SendDlgItemMessageA(dialog, mds::panel::kBoneNameCombo, CB_GETCURSEL, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETCURSEL, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kGroupNameCombo, CB_GETCOUNT, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kGroupNameCombo, CB_GETCURSEL, 0, 0) == 1,
             "binding dialog maps display order, last model slot and filtered bone indices");
     }
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    Check(editor.CurrentBinding()->boneIndex == -1 && TextIs(dialog, 688, "------") &&
+              !IsWindowEnabled(GetDlgItem(dialog, mds::panel::kOrderUpButton)),
+          "root disables registration and bounds previous navigation");
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    Check(editor.CurrentBinding()->boneIndex == 2, "next stops at the last movable bone");
     Pick(dialog, mds::panel::kGroupNameCombo, 0);
-    mds::CommitTargetBonePick(f.app.get(), dialog);
-    Check(f.app->SelectNavRecords()[2].linkedBone == 0,
+    editor.Command(mds::panel::kGroupNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedBone == 0 && bindings[2].linkedBone == 2,
           "target combo commits the mapped bone index");
     Pick(dialog, mds::panel::kGroupNameCombo, 1);
-    mds::CommitTargetBonePick(f.app.get(), dialog);
+    editor.Command(mds::panel::kGroupNameCombo, CBN_SELCHANGE);
     // The expected cross-model preview offset is computed independently below.
     Check(NumberNear(dialog, 688, -26) && NumberNear(dialog, 689, 2) && NumberNear(dialog, 690, -9),
           "binding preview preserves matrix order and uses target matInit");
     f.app->CurrentFrame() = 20;
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, -24, -2, 18) &&
               std::fabs(std::fabs(f.bones[2].rotQuat[2]) - 1) < 0.000001f &&
               std::fabs(f.bones[2].rotQuat[3]) < 0.000001f,
@@ -1760,28 +2655,28 @@ void TestBindingDialog() {
     Check(
         f.selected[0] == 0 && f.selected[1] == 0 && f.selected[2] == 1 && f.edited[2] == 0 &&
             f.edited[0] == 2 && f.model->maxFrame == 20 && f.app->LastRegisteredFrame() == 20 &&
-            f.app->AccessoryApplyGate() == 1 && paints == 1,
+            editor.Registered() && paints == 1,
         "binding apply selects and registers only its bone before refreshing and setting the apply gate");
     Pick(dialog, mds::panel::kMorphNameCombo, 0);
     f.bones[2].parent = 0;
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    Check(f.app->SelectNavRecords()[2].linkedModel == -1 && NumberNear(dialog, 688, 3) &&
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedModel == -1 && NumberNear(dialog, 688, 3) &&
               NumberNear(dialog, 689, 25) && NumberNear(dialog, 690, -19),
           "root preview uses the parent bone index and inverse parent matrix");
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 3, 25, -19),
           "root apply retains parent-relative matrix order");
     Pick(dialog, mds::panel::kMorphNameCombo, 1);
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    Check(f.app->SelectNavRecords()[2].linkedModel == -2 && NumberNear(dialog, 688, 7) &&
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedModel == -2 && NumberNear(dialog, 688, 7) &&
               NumberNear(dialog, 689, 19) && NumberNear(dialog, 690, 30),
           "ground preview keeps its sentinel and uses the bone matrix directly");
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 7, 19, 30), "ground apply keeps the bone matrix directly");
     f.bones[2].parent = -1;
     Pick(dialog, mds::panel::kMorphNameCombo, 0);
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 7, 19, 30) &&
               std::memcmp(f.bones[2].matInit, current, sizeof current) == 0,
           "parentless root uses the bone matrix without mutating the source matrix");
@@ -1791,7 +2686,7 @@ void TestBindingDialog() {
         0.75f, 0.6614378094673157f, 0, 0, -0.6614378094673157f, 0.75f, 0, 0, 0, 0, 1, 0, 0, 0, 0,
         1};
     std::memcpy(f.bones[2].matInit, roundingMatrix, sizeof roundingMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
 #if defined(_M_X64)
     const char* expectedAngle = "-41.409626";
 #else
@@ -1802,18 +2697,22 @@ void TestBindingDialog() {
     const float epsilonMatrix[16] = {1, 0,          0, 0, 0, 1, 0.000001f, 0,
                                      0, -0.000001f, 1, 0, 0, 0, 0,         1};
     std::memcpy(f.bones[2].matInit, epsilonMatrix, sizeof epsilonMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
     Check(TextIs(dialog, 691, "0.000057"),
           "binding angle equal to the float epsilon is retained on both architectures");
     const float gimbalMatrix[16] = {1, 1.3e-15f, 1.3e-7f, 0, -1.3e-7f, 1e-8f, 1, 0,
                                     0, -1,       1e-8f,   0, 0,        0,     0, 1};
     std::memcpy(f.bones[2].matInit, gimbalMatrix, sizeof gimbalMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
     Check(TextIs(dialog, 693, "-180.000015"),
           "binding gimbal correction adds the original float pi before converting to degrees");
+    editor.Initialize(dialog);
+    Check(!editor.Registered() && editor.CurrentBinding()->linkedBone == 2 &&
+              editor.CurrentBinding()->linkedModel == mds::kModelSlotCount - 1,
+          "reopening discards unregistered parent edits");
     f.model->boneOrderTable = nullptr;
 }
-}
+} // namespace
 
 namespace {
 struct ConstructionRecord {
@@ -1846,10 +2745,22 @@ int main() {
     TestModeButtonLanguage();
     TestModelSwitchBoundary();
     TestTimelineUndo();
+    TestTimelineCollision();
     TestMorphRows();
+    TestArrowRepeat();
     TestMorphSlidersOnFrameStep();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
+    TestLightDirectionEdits();
+    TestGravityNoiseOnFrameStep();
+    TestGravityNoiseAmountOnFrameStep();
+    TestGravityKeyInterpolationOnFrameStep();
+    TestGravityDirectionSliders();
+    TestSelfShadowOnFrameStep();
+    TestSelfShadowPlayback();
+    TestSelfShadowDistanceEdit();
+    TestCameraRegistration();
+    TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();
     TestViewportDragFollow();
@@ -1858,6 +2769,10 @@ int main() {
     TestViewportBackgroundPan();
     TestFreeCameraPan();
     TestParentedCameraPan();
+    TestBoneToolAvailability();
+    TestViewportBoneDrag();
+    TestCameraAndAccessoryDrag();
+    TestPhysicsAxisDrags();
     TestBoneHandleRelease();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();

@@ -1,57 +1,3 @@
-// ===========================================================================
-// Pump viewport interaction: arrow keys, RMB drag, MMB pan, numpad presets
-// ===========================================================================
-// The main pump (x86 0x46B090 / x64 sub_7FF7CB4474F0) consumes the arrow
-// keys, the right/middle mouse drags and the numpad view presets inline,
-// using the 0/1/2/3 edge cells that PollFrameInput polls
-// (frame_modes.cpp kKeySlots / model_query_helpers.cpp PollKeyboardStates; values:
-// 0 idle, 1 pressed, 2 released, 3 held).  This file ports the four
-// segments as self-contained free functions so the frame driver can call
-// them in pump VA order next to ConsumeLetterHotkeys (key_ladder.cpp):
-//
-//   ConsumeArrowKeyNavigation   x86 0x47283F..0x472A49
-//                               x64 0x7FF7CB44F7A6..0x44F9C1
-//   ConsumeRightButtonDrag      x86 0x470BF5..0x470DD5 (hold + release)
-//                               x64 0x7FF7CB44D6DF..0x44D93D
-//   ConsumeMiddleButtonPan      x86 0x470DD5..0x47133D (hold + release)
-//                               x64 0x7FF7CB44D93D..0x44DE6E
-//   ConsumeNumpadViewPresets    x86 0x473127..0x473848 (gate + 7 blocks)
-//                               x64 0x7FF7CB4501B5..0x45098A
-//
-// Key state cells (x86 = MMDAppState offsets; the x64 original's poll
-// table sub_7FF7CB446AD0 writes the same cells at x86+4):
-//   up +0x14 / down +0x18 / left +0x1C / right +0x20
-//   shift +0x24 / ctrl +0xC0 / RBUTTON +0x88 / MBUTTON +0x8C
-//   NUMPAD0..9 +0x90..+0xB8        (x64: +4 each)
-//
-// Segment gates, recomputed inside each function like the original:
-//   arrows:  (GetFocus() == main window || ViewportInputActive) &&
-//            !playing && !editFocus                    (x86 0x47283F)
-//   RMB/MMB: ViewportInputActive && cell == 3 (held) / == 2 (released)
-//   numpad:  ViewportInputActive && !playing && !editFocus
-//            (x86 0x473127; note: no GetFocus alternative here)
-//   editFocus: the same panel-edit probe as key_ladder.cpp (x86 var_14D0),
-//            duplicated below to keep this TU self-contained.
-//
-// Static constants (read from the x64 image; the x86 0x52xxxx slots are
-// runtime-initialized zeros in the file image, see frame_modes.cpp):
-//   arrow hold threshold   0.4    x64 .rdata 0x7FF7CB552D0C (x86 0x52E908)
-//   RMB pan/zoom scale     0.1    x64 0x7FF7CB552B38 (x86 0x52BEA8)
-//   RMB rotate scale       0.01   x64 0x7FF7CB552C28 (x86 0x52E9C8)
-//   MMB pan scale          0.5 / 0.005 / 0.05  (x86 0x52B8F0/0x52E9C0/
-//                                          0x52D738; shift/ctrl/plain)
-//   MMB key-pixel scale    2e-4 / 2e-6 / 2e-5  x64 0x7FF7CB552D18/D14/D10
-//   key-pan depth floor    0.3 / 10.0 / 1.0    x64 0x7FF7CB552C54/2980/2984
-//   numpad angle presets   PI/2 = 0x3FC90FF9, PI = 0x40490FD8 (as stored)
-//   numpad distance        -45.0 (0xC2340000); NUMPAD1 model path -30.0
-//                           (0xC1F00000)
-//   numpad target Y        10.0 (0x41200000) unless the camera reference
-//                           mode is SelectedBone (== 2, x86 0x340)
-//
-// Not ported here: the ESC/frame-step block before the numpad gate and the
-// 'R' block after it (both letter-ladder territory, key_ladder.cpp), and
-// the letter blocks themselves.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -66,89 +12,27 @@
 #include "mikudancestudio/view_preset_angles.hpp"
 
 #include "pump_input.hpp"
+#include "../render/camera.hpp"
+#include "../window/window_commands.hpp"
 
 namespace mikudancestudio {
 
-// Sibling-TU bodies, declared locally the key_ladder.cpp way (kept out of
-// ported_funcs.hpp).
-void StepFrame(MMDApp* app, bool forward);   // VA 0x00430F20 (frame +1) / 0x004312E0
-                                             // (frame -1)/0x4312E0
-                                             // (ui_frame_step.cpp)
-void SelectPreviousDisplayBone(MMDApp* app); // VA 0x00438D60 (model_query_helpers.cpp)
-void SelectNextDisplayBone(MMDApp* app);     // VA 0x00438F50 (model_query_helpers.cpp)
-void SelectPrevEditTarget(MMDApp* app);      // VA 0x004391D0 (model_query_helpers.cpp)
-void SelectNextEditTarget(MMDApp* app);      // VA 0x00439520 (model_query_helpers.cpp)
-void JumpNextKeyframe(MMDApp* app);          // VA 0x00441070 (app_utilities.cpp)
-void JumpPrevKeyframe(MMDApp* app);          // VA 0x004414C0 (app_utilities.cpp)
+void SelectPrevEditTarget(MMDApp* app);
+void SelectNextEditTarget(MMDApp* app);
 
 namespace {
-
-constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
-constexpr float kNumpadCloseUpDistance = -30.0f;
-constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
 
 bool CameraFollowsParent(const MMDApp& app) {
     return app.state.cameraParentModel >= 0 && (app.state.followCameraEnabled & 1) != 0;
 }
 
-// Camera/accessory-mode branch shared by every preset key (x64 sites
-// 0x4501F4 / 0x45034F / 0x4504B8 / 0x450631 / 0x45079A / 0x4508F2 /
-// 0x4509A4): the rotation preset + fixed distance, then the target-panel
-// refresh.
-void ApplyNumpadCameraPreset(MMDApp* app, float pitch, float yaw) {
-    app->CameraPitch() = pitch;                       // 0x310 / x64 0x348
-    app->CameraYaw() = yaw;                           // 0x314 / x64 0x34C
-    app->CameraRoll() = 0.0f;                         // 0x318 / x64 0x350
-    app->CameraDistance() = kNumpadDistance;          // 0xA08DC / 0xA1900
-    SelectTimelineTrack(GlobalTimelineTrack::Camera); // 0x440AC0
-}
-
-struct NumpadViewPreset {
-    int key;
-    float pitch;
-    float yaw;
-};
-
-void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
-    const int parent = app->CameraParentModel();
-    const bool followingParent = CameraFollowsParent(*app);
-    if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
-        return;
-
-    if (preset.key == 0) {
-        app->CameraAttachmentTransformSuppressed() = 0;
-        app->ViewOffsetX() = 0.0f;
-        app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        PostModelReload(app);
-        return;
-    }
-
-    if (followingParent)
-        app->CameraAttachmentTransformSuppressed() = 1;
-    app->ViewOffsetX() = 0.0f;
-    app->CameraDistance() = preset.key == 1 ? kNumpadCloseUpDistance : kNumpadDistance;
-    const bool useReferenceHeight =
-        preset.pitch == 0.0f && app->CameraReferenceMode() != CameraAttachmentReference::SelectedBone;
-    app->ViewOffsetY() = useReferenceHeight ? kNumpadTargetY : 0.0f;
-    app->CameraPitch() = preset.pitch;
-    app->CameraYaw() = preset.yaw;
-    app->CameraRoll() = 0.0f;
-    D3DMATRIX& basis = app->CameraAttachmentBasis();
-    basis = {};
-    basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
-}
-
-} // namespace
-
-void PanFreeCamera(MMDApp* app, int dx, int dy, float scale) {
-    auto& api = d3dx::Get();
+void PanFreeCamera(MMDApp* app, int dx, int dy, ViewportDragScalar scale) {
     d3dx::D3DXMATRIXF pitch{}, yaw{}, roll{}, rotation{};
-    api.rotY(&yaw, app->CameraYaw());
-    api.rotX(&pitch, app->CameraPitch());
-    api.multiply(&rotation, &pitch, &yaw);
-    api.rotZ(&roll, -app->CameraRoll());
-    api.multiply(&rotation, &roll, &rotation);
+    d3dx::Api::rotY(&yaw, app->CameraYaw());
+    d3dx::Api::rotX(&pitch, app->CameraPitch());
+    d3dx::Api::multiply(&rotation, &pitch, &yaw);
+    d3dx::Api::rotZ(&roll, -app->CameraRoll());
+    d3dx::Api::multiply(&rotation, &roll, &rotation);
 
     const ViewportDragScalar horizontal = -dx;
     const ViewportDragScalar vertical = dy;
@@ -171,8 +55,46 @@ void PanParentedCamera(MMDApp* app, int dx, int dy) {
     app->CameraPositionY() = static_cast<float>(app->CameraPositionY() + dy * pixelScale * depthFactor * fov);
 }
 
+} // namespace
+
+ViewportDragScalar PositionDragStep(const MMDApp& app) {
+    if (app.ShiftModifierActive())
+        return 0.5f;
+    return app.CtrlModifierActive() ? 0.005f : 0.05f;
+}
+
+void PanViewport(MMDApp* app, PanSource source) {
+    const int dx = app->MouseX() - app->PreviousMouseX();
+    const int dy = app->MouseY() - app->PreviousMouseY();
+    if (!app->CameraMode()) {
+        const auto scale = PositionDragStep(*app);
+        app->ViewOffsetY() = static_cast<float>(app->ViewOffsetY() + dy * scale);
+        app->ViewOffsetX() = static_cast<float>(app->ViewOffsetX() - dx * scale);
+        if (source == PanSource::MiddleButton && IsEditingCameraFollowTarget(*app))
+            SetCameraFollowHintHighlighted(app, true);
+    } else if (app->CameraParentModel() >= 0) {
+        PanParentedCamera(app, dx, dy);
+    } else {
+        const auto step = PositionDragStep(*app);
+        PanFreeCamera(app, dx, dy, source == PanSource::Toolbar ? 2 * step : step);
+    }
+    PostViewRefresh(app);
+}
+
 bool ViewportInputEnabled(const MMDApp& app) {
     return (app.state.viewportInputActive & 1) != 0;
+}
+
+bool KeyboardInputContext::AllowsMainWindowCommands(const MMDApp& app) const {
+    return focus == app.state.hwnd && focusNotInPanelEdit;
+}
+
+bool KeyboardInputContext::HasFocus(const MMDApp& app) const {
+    return focus == app.state.hwnd || ViewportInputEnabled(app);
+}
+
+bool KeyboardInputContext::AllowsShortcuts(const MMDApp& app) const {
+    return focusNotInPanelEdit && HasFocus(app);
 }
 
 bool IsEditingCameraFollowTarget(const MMDApp& app) {
@@ -187,175 +109,139 @@ void SetCameraFollowHintHighlighted(MMDApp* app, bool highlighted) {
     app->WindowLayoutReady() = 1;
 }
 
-// ---------------------------------------------------------------------------
-// Arrow-key navigation + hold auto-repeat (G1)
-//   x86 0x47283F..0x472A49 / x64 0x7FF7CB44F7A6..0x44F9C1
-// ---------------------------------------------------------------------------
-// One shared hold timer (x86 0x9E650 = state.keyRepeatTimer) accumulates the frame
-// delta (0xA06BC = state.deltaTime) for whichever arrow is held; a press
-// re-arms it to zero and a fire does NOT re-arm it, so after the 0.4 s
-// threshold the action repeats every frame until release.  RIGHT's repeat
-// also drops the view lock (0xA442C) before re-stepping; the release edge
-// restores it.
-// ---------------------------------------------------------------------------
 void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input) {
-    auto& state = app->state;
-    const HWND main = static_cast<HWND>(app->Hwnd());
-    const bool focusOK = input.focus == main || app->ViewportInputActive() != 0; // 0x9EDD1
-    const bool focusInEdit = !input.focusNotInPanelEdit;                         // !ecx
-    const bool playing = app->PlaybackActive() != 0;                             // 0x330
-    if (!(focusOK && !playing && !focusInEdit))                                  // 0x472860
+    if (!input.AllowsShortcuts(*app) || app->PlaybackActive())
         return;
-
-    const bool ctrl = state.ctrlModifierState == 3;  // 0xC0/0xC4
-    const bool cameraPanel = app->CameraMode() != 0; // 0x2F8/0x328
-    float& repeat = state.keyRepeatTimer;            // 0x9E650
-    constexpr float kRepeatThreshold = 0.4f;         // x64 0x7FF7CB552D0C / 0x52E908
-    const auto repeatDue = [&]() {
-        repeat += state.deltaTime; // 0xA06BC
-        return repeat > kRepeatThreshold;
+    auto& state = app->state;
+    // All directions share the initial delay. After it expires the action
+    // repeats on every frame until a new direction is pressed.
+    const auto repeatDue = [&](int button) {
+        if (button != key::Held)
+            return false;
+        state.keyRepeatTimer += state.deltaTime;
+        return state.keyRepeatTimer > 0.4f;
     };
-
-    // ---- RIGHT (x86 0x472868): next frame / Ctrl = next keyframe --------
-    if (state.rightKeyState == 1) { // 0x20/0x24
-        if (ctrl) {
-            JumpNextKeyframe(app); // 0x441070
-        } else {
-            StepFrame(app, true); // 0x430F20
-            repeat = 0.0f;
+    const auto step = [&](int button, bool forward) {
+        if (app->CtrlModifierActive()) {
+            if (button == key::Pressed) {
+                if (forward)
+                    JumpNextKeyframe(app);
+                else
+                    JumpPrevKeyframe(app);
+            }
+        } else if (button == key::Pressed) {
+            StepFrame(app, forward);
+            state.keyRepeatTimer = 0;
+        } else if (repeatDue(button)) {
+            if (forward)
+                app->WindowLayoutReady() = 0;
+            StepFrame(app, forward);
         }
-    }
-    if (state.rightKeyState == 3 && !ctrl) { // 0x472884
-        if (repeatDue()) {
-            state.windowLayoutReady = 0; // 0xA442C
-            StepFrame(app, true);        // timer deliberately not re-armed
-        }
-    }
-    if (state.rightKeyState == 2) // 0x4728CF
-        state.windowLayoutReady = 1;
+    };
+    step(state.rightKeyState, true);
+    if (state.rightKeyState == key::Released)
+        app->WindowLayoutReady() = 1;
+    step(state.leftKeyState, false);
 
-    // ---- LEFT (x86 0x4728DC): previous frame / Ctrl = previous keyframe -
-    if (state.leftKeyState == 1) { // 0x1C/0x20
-        if (ctrl) {
-            JumpPrevKeyframe(app); // 0x4414C0
-        } else {
-            StepFrame(app, false); // 0x4312E0
-            repeat = 0.0f;
-        }
-    }
-    if (state.leftKeyState == 3 && !ctrl) { // 0x472917
-        if (repeatDue())
-            StepFrame(app, false); // no flag writes, no re-arm
-    }
-
-    // ---- UP (x86 0x47295B): previous edit target / display bone ---------
-    if (state.upKeyState == 1) { // 0x14/0x18
-        if (cameraPanel)
-            SelectPrevEditTarget(app); // 0x4391D0
+    const auto cycle = [&](int button, auto camera, auto bone) {
+        if (button != key::Pressed && !repeatDue(button))
+            return;
+        if (app->CameraMode())
+            camera(app);
         else
-            SelectPreviousDisplayBone(app); // 0x438D60
-        repeat = 0.0f;
-    }
-    if (state.upKeyState == 3) { // 0x472982
-        if (repeatDue()) {
-            if (cameraPanel)
-                SelectPrevEditTarget(app);
-            else
-                SelectPreviousDisplayBone(app);
-        }
-    }
-
-    // ---- DOWN (x86 0x4729D3): next edit target / display bone -----------
-    if (state.downKeyState == 1) { // 0x18/0x1C
-        if (cameraPanel)
-            SelectNextEditTarget(app); // 0x439520
-        else
-            SelectNextDisplayBone(app); // 0x438F50
-        repeat = 0.0f;
-    }
-    if (state.downKeyState == 3) { // 0x4729FA
-        if (repeatDue()) {
-            if (cameraPanel)
-                SelectNextEditTarget(app);
-            else
-                SelectNextDisplayBone(app);
-        }
-    }
+            bone(app);
+        if (button == key::Pressed)
+            state.keyRepeatTimer = 0;
+    };
+    cycle(state.upKeyState, SelectPrevEditTarget, SelectPreviousDisplayBone);
+    cycle(state.downKeyState, SelectNextEditTarget, SelectNextDisplayBone);
 }
 
-// ---------------------------------------------------------------------------
-// Right-button viewport drag (G10)
-//   hold    x86 0x470BF5..0x470D5E / x64 0x7FF7CB44D6DF..0x44D8B5
-//   release x86 0x470D62..0x470DD5 / x64 0x7FF7CB44D8B5..0x44D93D
-// ---------------------------------------------------------------------------
-// Model mode + bone-edit path consumes the hold entirely (no view refresh);
-// otherwise Shift pans the view offsets, Ctrl dollies the camera distance,
-// plain drag orbits (yaw -= dx*k, pitch -= dy*k).  Camera/accessory mode
-// additionally refreshes the target panel unless the transform selector
-// (0x9ED9C) sits on the accessory slot.
-// ---------------------------------------------------------------------------
+static void DragCamera(MMDApp* app) {
+    const int dx = app->MouseX() - app->PreviousMouseX();
+    const int dy = app->MouseY() - app->PreviousMouseY();
+    constexpr ViewportDragScalar pan = 0.1f;
+    constexpr ViewportDragScalar orbit = 0.01f;
+    if (!app->CameraMode() && app->ShiftModifierActive()) {
+        app->ViewOffsetY() = static_cast<float>(app->ViewOffsetY() + dy * pan);
+        app->ViewOffsetX() = static_cast<float>(app->ViewOffsetX() - dx * pan);
+    } else if (app->CtrlModifierActive()) {
+        app->CameraDistance() = static_cast<float>(app->CameraDistance() - dy * pan);
+    } else {
+        app->CameraYaw() = static_cast<float>(app->CameraYaw() - dx * orbit);
+        app->CameraPitch() = static_cast<float>(app->CameraPitch() - dy * orbit);
+    }
+    if (app->CameraMode() && app->state.coordinateSystem != ViewportCoordinates::Accessory)
+        SelectTimelineTrack(GlobalTimelineTrack::Camera);
+    PostViewRefresh(app);
+}
+
 void ConsumeRightButtonDrag(MMDApp* app) {
     if (app->RightMouseButtonHeld() && ViewportInputEnabled(*app)) {
-        if (IsEditingCameraFollowTarget(*app)) {
+        if (IsEditingCameraFollowTarget(*app))
             SetCameraFollowHintHighlighted(app, true);
-        } else {
-            const int dx = app->MouseX() - app->PreviousMouseX();
-            const int dy = app->MouseY() - app->PreviousMouseY();
-            constexpr float kPanScale = 0.1f;
-            constexpr float kRotateScale = 0.01f;
-
-            if (app->CameraMode() == 0 && app->ShiftModifierActive()) {
-                app->ViewOffsetY() += static_cast<float>(dy) * kPanScale;
-                app->ViewOffsetX() -= static_cast<float>(dx) * kPanScale;
-            } else if (app->CtrlModifierActive()) {
-                app->CameraDistance() -= static_cast<float>(dy) * kPanScale;
-            } else {
-                app->CameraYaw() -= static_cast<float>(dx) * kRotateScale;
-                app->CameraPitch() -= static_cast<float>(dy) * kRotateScale;
-            }
-            if (app->CameraMode() != 0 && app->state.coordinateSystem != 2)
-                SelectTimelineTrack(GlobalTimelineTrack::Camera);
-            PostViewRefresh(app);
-        }
+        else
+            DragCamera(app);
     }
-
     if (app->RightMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
         IsEditingCameraFollowTarget(*app))
         SetCameraFollowHintHighlighted(app, false);
 }
 
-// ---------------------------------------------------------------------------
-// Middle-button camera pan (G11)
-//   hold    x86 0x470DD5..0x4712CA / x64 0x7FF7CB44D93D..0x7FF7CB44DE6E
-//   release x86 0x4712CA..0x47133D / x64 0x7FF7CB44DE6E..0x7FF7CB44DEF6
-// ---------------------------------------------------------------------------
-// Model mode pans the view offsets (and runs the bone-edit refresh path
-// under the shared gate); camera/accessory mode pans the camera target -
-// through the rotation matrix when the camera is free, or scaled by pixel
-// size / depth / FOV when the camera key is parented to a model.  Always
-// ends in PostViewRefresh (0x40D130).
-// ---------------------------------------------------------------------------
 void ConsumeMiddleButtonPan(MMDApp* app) {
-    if (app->MiddleMouseButtonHeld() && ViewportInputEnabled(*app)) {
-        const int dx = app->MouseX() - app->PreviousMouseX();
-        const int dy = app->MouseY() - app->PreviousMouseY();
-        const float scale = app->ShiftModifierActive() ? 0.5f : app->CtrlModifierActive() ? 0.005f : 0.05f;
-        if (app->CameraMode() == 0) {
-            app->ViewOffsetY() += static_cast<float>(dy) * scale;
-            app->ViewOffsetX() -= static_cast<float>(dx) * scale;
-            if (IsEditingCameraFollowTarget(*app))
-                SetCameraFollowHintHighlighted(app, true);
-        } else if (app->CameraParentModel() >= 0) {
-            PanParentedCamera(app, dx, dy);
-        } else {
-            PanFreeCamera(app, dx, dy, scale);
-        }
-        PostViewRefresh(app);
-    }
-
+    if (app->MiddleMouseButtonHeld() && ViewportInputEnabled(*app))
+        PanViewport(app, PanSource::MiddleButton);
+    // Updating the readouts can synchronously deliver a button release.
     if (app->MiddleMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
         IsEditingCameraFollowTarget(*app))
         SetCameraFollowHintHighlighted(app, false);
+}
+
+void ApplyViewPreset(MMDApp& app, ViewPreset preset) {
+    if (IsEditingCameraFollowTarget(app))
+        return;
+
+    float pitch = 0.0f, yaw = 0.0f;
+    switch (preset) {
+    case ViewPreset::Front:
+        break;
+    case ViewPreset::Back:
+        yaw = kViewHalfTurn;
+        break;
+    case ViewPreset::Left:
+        yaw = kViewQuarterTurn;
+        break;
+    case ViewPreset::Right:
+        yaw = -kViewQuarterTurn;
+        break;
+    case ViewPreset::Top:
+        pitch = -kViewQuarterTurn;
+        break;
+    case ViewPreset::Bottom:
+    case ViewPreset::CloseUp:
+        pitch = kViewQuarterTurn;
+        break;
+    }
+
+    if (!app.CameraMode()) {
+        app.ViewOffsetX() = 0.0f;
+        if (preset == ViewPreset::Bottom) {
+            app.CameraAttachmentTransformSuppressed() = 0;
+            app.ViewOffsetY() = 0.0f;
+            ReloadModels(&app);
+            PostModelReload(&app);
+            return;
+        }
+        if (CameraFollowsParent(app))
+            app.CameraAttachmentTransformSuppressed() = 1;
+        const bool center = app.CameraReferenceMode() == CameraAttachmentReference::SelectedBone;
+        app.ViewOffsetY() = pitch == 0.0f && !center ? 10.0f : 0.0f;
+        ResetCameraBasis(app);
+    }
+    app.CameraDistance() = !app.CameraMode() && preset == ViewPreset::CloseUp ? -30.0f : -45.0f;
+    app.CameraPitch() = pitch;
+    app.CameraYaw() = yaw;
+    app.CameraRoll() = 0.0f;
 }
 
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
@@ -363,22 +249,20 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
         return;
 
     // Multiple keys can be pressed in one frame. Process the reload before the close-up.
-    static constexpr NumpadViewPreset presets[] = {
-        {2, 0.0f, 0.0f},
-        {4, 0.0f, kViewQuarterTurn},
-        {6, 0.0f, -kViewQuarterTurn},
-        {8, 0.0f, kViewHalfTurn},
-        {5, -kViewQuarterTurn, 0.0f},
-        {0, kViewQuarterTurn, 0.0f},
-        {1, kViewQuarterTurn, 0.0f},
+    static constexpr struct {
+        int number;
+        ViewPreset preset;
+    } shortcuts[] = {
+        {2, ViewPreset::Front}, {4, ViewPreset::Left}, {6, ViewPreset::Right},
+        {8, ViewPreset::Back},  {5, ViewPreset::Top},  {0, ViewPreset::Bottom},
+        {1, ViewPreset::CloseUp},
     };
-    for (const auto& preset : presets) {
-        if (app->state.numpadKeyState[preset.key] != 1)
+    for (const auto& shortcut : shortcuts) {
+        if (app->state.numpadKeyState[shortcut.number] != key::Pressed)
             continue;
-        if (app->CameraMode() != 0)
-            ApplyNumpadCameraPreset(app, preset.pitch, preset.yaw);
-        else
-            ApplyNumpadModelPreset(app, preset);
+        ApplyViewPreset(*app, shortcut.preset);
+        if (app->CameraMode())
+            SelectTimelineTrack(GlobalTimelineTrack::Camera);
         PostViewRefresh(app);
     }
 }

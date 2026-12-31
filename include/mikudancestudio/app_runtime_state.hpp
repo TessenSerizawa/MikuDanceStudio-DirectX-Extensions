@@ -9,16 +9,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/clipboard_layout.hpp"
 #include "mikudancestudio/dialog_order_arrays.hpp"
 #include "mikudancestudio/path_workspace.hpp"
+#include "mikudancestudio/subrecord_layout.hpp"
 #include "mikudancestudio/openni_api.hpp"
 
 namespace mikudancestudio {
 
-struct TimelineSelectionRecord;
 namespace mdl {
 struct BoneOrderEntry;
 }
@@ -29,14 +30,25 @@ struct NumericInputValues {
     float distance = 0.0f;
 };
 
+struct PhysicsEditorState {
+    static constexpr int capacity = sizeof(void*) == 8 ? 100000 : 10000;
+    std::vector<mdl::RigidRecord> bodies;
+    std::vector<mdl::JointRecord> joints;
+    mdl::RigidRecord copiedBody{};
+    mdl::JointRecord copiedJoint{};
+
+    void ReleaseRecords() {
+        std::vector<mdl::RigidRecord>().swap(bodies);
+        std::vector<mdl::JointRecord>().swap(joints);
+    }
+};
+
 struct DialogRuntimeState {
     HWND englishNames = nullptr;
     HWND gravity = nullptr;
-    HWND groundShadowColor = nullptr;
     HWND edgeThickness = nullptr;
     // The original shares this handle between frame-copy and physics editing.
     HWND frameCopyOrPhysics = nullptr;
-    WNDPROC groundShadowColorEdit = nullptr;
     WNDPROC edgeThicknessEdit = nullptr;
     WNDPROC englishNameEdit = nullptr;
     WNDPROC frameCopyEdit = nullptr;
@@ -49,13 +61,8 @@ struct DialogRuntimeState {
     std::int32_t blinkStartFrame = 0;
     std::int32_t blinkEndFrame = 0;
     std::int32_t frameRangeStartFrame = 0;
-    std::int32_t* selectableBoneIndices = nullptr;
-    std::uint8_t accessoryApplyGate = 0;
-    void* rigidScratchArray = nullptr;
-    void* jointScratchArray = nullptr;
-    mdl::BoneOrderEntry* selectNavRecords = nullptr;
+    PhysicsEditorState physics;
     DialogOrderArrays orders;
-    // Retain the original shared scratch: ground-shadow RGBA starts at byte 112.
     alignas(float) unsigned char cameraFrameScratch[172]{};
     alignas(void*) unsigned char boneFrameScratch[140]{};
 };
@@ -76,10 +83,14 @@ struct ClipboardRuntimeState {
     mdl::AccessoryClipboardKey* accessories = nullptr;
 };
 
-struct TimelineSelectionBandState {
-    std::int32_t count = 0;
-    TimelineSelectionRecord* records = nullptr;
+// Fixed tracks use keyIndex. Accessory keys also need their owning track.
+struct TimelineSelectionRecord {
+    std::int32_t keyIndex;
+    std::int32_t accessoryKeyIndex;
+    std::int32_t accessorySlot;
+    std::int32_t originalFrame;
 };
+static_assert(sizeof(TimelineSelectionRecord) == 16);
 
 struct SelectionRuntimeState {
     std::int32_t boxAnchorX = 0;
@@ -89,12 +100,15 @@ struct SelectionRuntimeState {
     std::int32_t rangeLastColumn = 0;
     std::int32_t rangeLastRow = 0;
     std::uint8_t rangeApplyEnabled = 0;
-    TimelineSelectionBandState timeline[8]{};
+    std::vector<TimelineSelectionRecord> timeline[8];
     // 200 tree/header flags; joint rows also use indices 200..203.
     unsigned char panelRowFlags[204]{};
 };
 
+enum class DeviceResetState { Ready, Resetting, Pending };
+
 struct RenderRuntimeState {
+    DeviceResetState resetState = DeviceResetState::Ready;
     float lightDirection[3]{};
     D3DLIGHT9 sceneLight{};
     D3DMATRIX lightViewProjection{};
@@ -105,6 +119,8 @@ struct RenderRuntimeState {
 };
 
 struct PlatformRuntimeState {
+    bool comInitialized = false;
+    bool aviInitialized = false;
     void* instance = nullptr;
     OpenNiApi openNi;
     WINDOWPLACEMENT savedPlacement{};

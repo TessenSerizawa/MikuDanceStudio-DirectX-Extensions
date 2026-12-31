@@ -1,6 +1,42 @@
-#include "scene_fixture.hpp"
+#include "mikudancestudio/motion_files.hpp"
+#include "animated_scene_fixture.hpp"
+#include <btBulletDynamicsCommon.h>
+#include <array>
+#ifdef MDS_COMPARE_PROJECTS
+#include "original_physics_module.hpp"
+#endif
 
 namespace {
+#ifdef MDS_COMPARE_PROJECTS
+std::unique_ptr<OriginalPhysicsModule> original;
+std::filesystem::path comparisonRoot;
+#endif
+
+void SaveProject(Fixture& f, const wchar_t* name, const char* group = nullptr) {
+#ifdef MDS_COMPARE_PROJECTS
+    if (original) {
+        // Both writers see the same scene. The original only borrows the model and track arrays.
+        auto state = std::make_unique<MMDAppState>(f.app->state);
+        std::memcpy(state->reservedLightColor, f.app->LightColor(), sizeof state->reservedLightColor);
+        std::memcpy(state->reservedLightDirection, f.app->LightDirection(), sizeof state->reservedLightDirection);
+        const auto directory = comparisonRoot / (group ? group : complexScene ? "mixed" : "pmd");
+        std::filesystem::create_directories(directory / "original");
+        std::filesystem::create_directories(directory / "port");
+        const auto native = directory / "original" / name;
+        wcscpy_s(state->envFileName, native.c_str());
+        using Save = void(__thiscall*)(MMDAppState*);
+        original->Function<Save>(sizeof(void*) == 8 ? 0x750A0 : 0x1B080)(state.get());
+        Check(std::filesystem::file_size(native) > 1000, "original PMM save");
+        f.Save(name);
+        std::filesystem::copy_file(f.directory / name, directory / "port" / name);
+        // The following reload and pose assertions now exercise the original writer's output.
+        std::filesystem::copy_file(native, f.directory / name, std::filesystem::copy_options::overwrite_existing);
+        return;
+    }
+#endif
+    f.Save(name);
+}
+
 struct FrameState {
     std::vector<float> values;
     std::vector<int> flags;
@@ -180,6 +216,7 @@ void DumpReference(Fixture& f) {
     };
     std::ofstream metadata(referenceDirectory / "input.json");
     metadata << "{\"app\":" << reinterpret_cast<std::uintptr_t>(&app.state)
+             << ",\"project_path_address\":" << reinterpret_cast<std::uintptr_t>(app.EnvFileName())
              << ",\"complex\":" << (complexScene ? "true" : "false")
              << ",\"pointer_width\":" << sizeof(void*)
              << ",\"model\":" << reinterpret_cast<std::uintptr_t>(&m)
@@ -278,118 +315,242 @@ void DumpReference(Fixture& f) {
     metadata << '}';
 }
 
-mdl::AccessoryRecord& AddFixtureAccessory(Fixture& f, int slot, const std::filesystem::path& path,
-                                          const char* name) {
-    auto* accessory = new mdl::AccessoryRecord{};
-    f.app->AccessorySlot(slot) = accessory;
-    InitAccessoryRecord(accessory);
-    Check(LoadAccessoryObject(f.app.get(), accessory, path.c_str()), "load fixture accessory");
-    strcpy_s(accessory->name, name);
-    const auto order = SendDlgItemMessageA(f.window, panel::kAccessoryCombo, CB_ADDSTRING, 0,
-                                           reinterpret_cast<LPARAM>(name));
-    Check(order >= 0, "add accessory to combo");
-    accessory->order = static_cast<unsigned char>(order);
-    return *accessory;
+void RoundTripGlobalEdits(Fixture& f, const wchar_t* name) {
+    auto& app = *f.app;
+    const auto snapshot = [](const auto* keys) {
+        return std::array{keys[0], keys[1], keys[2]};
+    };
+    const auto cameras = snapshot(app.CameraKeys());
+    const auto lights = snapshot(app.LightKeys());
+    const auto shadows = snapshot(app.ShadowKeys());
+    const auto gravity = snapshot(app.GravityKeys());
+    const auto frame = app.CurrentFrame();
+    SaveProject(f, name, "global");
+    f.Reload(name);
+    Check(app.CameraMode() && app.CurrentFrame() == frame && !app.SceneModified(),
+          "reopen edited camera timeline at saved frame");
+    const auto compare = [](const auto& before, const auto* keys, const char* track) {
+        for (std::size_t i = 0; i < before.size(); ++i) {
+            Check(keys[i].frame == before[i].frame, track);
+            if (!i || before[i].frame)
+                Check(!std::memcmp(&keys[i], &before[i], sizeof keys[i]), track);
+        }
+    };
+    compare(cameras, app.CameraKeys(), "camera records after reload");
+    compare(lights, app.LightKeys(), "light records after reload");
+    compare(shadows, app.ShadowKeys(), "self-shadow records after reload");
+    compare(gravity, app.GravityKeys(), "gravity records after reload");
+    if (!referenceDirectory.empty()) {
+        const auto resaved = std::filesystem::path(name).stem().wstring() + L"-reloaded.pmm";
+        f.Save(resaved.c_str());
+    }
+}
+
+void ExerciseGlobalClipboard() {
+    Fixture f(true);
+    Check(f.ready, "global clipboard fixture");
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 50;
+    const auto path = f.directory / L"triangle.x";
+    WriteAccessory(path);
+    constexpr int slot = mdl::kAccessorySlotCount - 1;
+    auto& accessory = AddFixtureAccessory(f, slot, path, "upper");
+    accessory.position[0] = 6.25f;
+    accessory.visible = 1;
+    accessory.shadowEnabled = 1;
+    app.CameraDistance() = -33.0f;
+    app.CameraPositionY() = 12.5f;
+    app.CameraFov() = 47;
+    app.CameraPerspective() = 1;
+    app.LightColor()[0] = 0.375f;
+    app.LightDirection()[1] = -0.75f;
+    app.SelfShadowMode() = 2;
+    app.ShadowDistance() = 0.03125f;
+    app.GravityX() = 0.25f;
+    app.GravityNoise() = 17;
+    app.GravityNoiseEnabled() = 1;
+    RegisterCameraState(&app, 10);
+    RegisterLightState(&app, 6);
+    RegisterSelfShadowState(&app, 12);
+    RegisterGravityKeyCurrent(&app, 8);
+    RegisterAccessoryKey(&app, 14, slot);
+    app.CameraKeys()[1].interpolation[3][5] = 75;
+    CommandDispatch(nullptr, panel::kCopyFramesButton);
+    const auto& counts = app.ClipboardCounts();
+    Check(counts.cameras == 1 && counts.lights == 1 && counts.shadows == 1 &&
+              counts.gravity == 1 && counts.accessories == 1,
+          "copy one selected key per global and accessory track");
+    Check(app.LightClipboard()[0].frame == 0 && app.GravityClipboard()[0].frame == 2 &&
+              app.CameraClipboard()[0].frame == 4 && app.ShadowClipboard()[0].frame == 6 &&
+              app.AccessoryClipboard()[0].frameOffset == 8,
+          "all copied tracks use the earliest selected frame as their origin");
+
+    auto& pasted = app.AccessoryKeys(slot)[2];
+    pasted.reserved[0] = 0x57;
+    pasted.reservedSelection[1] = 0xab;
+    app.PhysicsResetPending() = 0;
+    CommandDispatch(nullptr, panel::kPasteButton);
+    Check(!app.PhysicsResetPending() && app.LastRegisteredFrame() == 58,
+          "global paste extends the timeline without requesting a physics reset");
+    const auto checkPaste = [](const auto* keys, unsigned frame) {
+        Check(!keys[1].selected && keys[1].next == 2 && keys[2].selected &&
+                  keys[2].frame == frame && keys[2].previous == 1 && !keys[2].next,
+              "paste selects only the new key and links it after the source");
+    };
+    checkPaste(app.LightKeys(), 50);
+    checkPaste(app.GravityKeys(), 52);
+    checkPaste(app.CameraKeys(), 54);
+    checkPaste(app.ShadowKeys(), 56);
+    checkPaste(app.AccessoryKeys(slot), 58);
+    Check(app.LightKeys()[2].direction[1] == -0.75f && app.GravityKeys()[2].noise == 17 &&
+              app.GravityKeys()[2].noiseEnabled && app.GravityKeys()[2].direction[0] == 0.25f &&
+              app.CameraKeys()[2].distance == -33.0f && app.CameraKeys()[2].interpolation[3][5] == 75 &&
+              app.ShadowKeys()[2].mode == 2 && app.ShadowKeys()[2].distance == 0.03125f,
+          "pasted global keys preserve their source values");
+    Check(pasted.position[0] == 6.25f && pasted.visible && pasted.shadowEnabled &&
+              pasted.reserved[0] == 0x57 && pasted.reservedSelection[1] == 0xab,
+          "pasting an accessory changes only the named fields");
+
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(!pasted.frame && !app.GravityKeys()[2].frame && !app.GravityKeys()[1].next &&
+              app.GravityKeys()[2].noise == 10 && !app.GravityKeys()[2].noiseEnabled,
+          "deleting the pasted keys releases their slots and resets gravity defaults");
+    CommandDispatch(nullptr, panel::kPasteButton);
+    checkPaste(app.GravityKeys(), 52);
+    checkPaste(app.AccessoryKeys(slot), 58);
+    app.ReleaseClipboardBuffers();
+
+    // In camera mode the loader keeps the saved view and physics settings,
+    // but refreshes the light and self-shadow from the current frame.
+    app.CurrentFrame() = 58;
+    RefreshGlobalTracks(&app);
+    app.CameraDistance() = -90.0f;
+    app.LightColor()[0] = 0.75f;
+    app.ShadowDistance() = 0.02f;
+    app.state.selfShadowEnabled = 0;
+    app.GravityX() = -0.5f;
+    app.GravityNoise() = 31;
+    app.GravityNoiseEnabled() = 0;
+    RoundTripGlobalEdits(f, L"pasted.pmm");
+    Check(app.CameraDistance() == -90.0f && app.CameraPositionY() == 12.5f &&
+              app.CameraFov() == 47 && app.CameraPerspective(), "restore unregistered camera edit");
+    Check(app.LightColor()[0] == 0.375f && app.LightDirection()[1] == -0.75f,
+          "reload light from track");
+    Check(!app.state.selfShadowEnabled && app.SelfShadowMode() == 2 &&
+              app.ShadowDistance() == 0.03125f, "shadow enable is independent of the key mode");
+    Check(app.GravityX() == -0.5f && app.GravityNoise() == 31 && !app.GravityNoiseEnabled(),
+          "restore live gravity independently of registered gravity");
+    RefreshGlobalTracks(&app);
+    Check(app.CameraDistance() == -33.0f && app.GravityX() == 0.25f &&
+              app.GravityNoise() == 17 && app.GravityNoiseEnabled(),
+          "subsequent seek restores camera and gravity from their keys");
+
+    app.CameraKeys()[0].selected = app.ShadowKeys()[0].selected = 1;
+    app.LightKeys()[0].selected = 1;
+    app.AccessoryKeys(slot)[0].selected = app.GravityKeys()[0].selected = 1;
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(app.CameraKeys()[0].next == 1 && app.AccessoryKeys(slot)[0].next == 1 &&
+              !app.LightKeys()[0].next && !app.ShadowKeys()[0].next && !app.GravityKeys()[0].next,
+          "deleting frame zero keeps the camera and accessory links only");
+    Check(app.CameraKeys()[0].eye[1] == 10.0f && app.CameraKeys()[0].distance == -45.0f &&
+              app.GravityKeys()[0].acceleration == 9.8f && app.GravityKeys()[0].direction[1] == -1,
+          "camera and gravity restore their frame-zero defaults");
+    RoundTripGlobalEdits(f, L"deleted.pmm");
+    Check(app.LightKeys()[1].frame == 6 && app.GravityKeys()[1].frame == 8 &&
+              app.ShadowKeys()[1].frame == 12, "PMM retains occupied slots detached from the head");
+    RefreshGlobalTracks(&app);
+    Check(app.CameraDistance() == -33.0f && app.LightColor()[0] == 0.602f &&
+              app.ShadowDistance() == 0.01125f && app.GravityNoise() == 10,
+          "seeking follows the saved links, ignoring detached slots");
+}
+
+void CheckLinkedTracks(MMDApp& app) {
+    auto* model = app.ModelSlot(0);
+    Check(model && app.ModelSlot(7) && model->boneOrderCount && model->ikChainCount,
+          "linked model slots and selectors");
+    const auto& parent = model->boneOrderTable[0];
+    const auto& key = model->displayKeys[3];
+    const auto& link = mdl::SelectorStates(key)[0];
+    Check(parent.windowStart == 12 && parent.windowEnd == 48 && parent.linkedModel == 7 &&
+              parent.linkedBone == 1, "external parent interval and current binding");
+    Check(model->displayKeys[0].next == 3 && key.frame == 12 && key.next == 4 &&
+              key.visible && !mdl::IkStates(key)[0] &&
+              link.modelIndex == 7 && link.boneIndex == 1,
+          "display key, IK switch and linked bone");
+    constexpr auto slot = mdl::kTimelineKeyCapacity - 1;
+    Check(app.GravityKeys()[0].next == slot && app.GravityKeys()[slot].noise == 19 &&
+              app.GravityKeys()[slot].noiseEnabled && app.GravityKeys()[slot].frame == 36 &&
+              app.ShadowKeys()[0].next == slot && app.ShadowKeys()[slot].distance == .015625f &&
+              app.LightKeys()[0].next == slot && app.LightKeys()[slot].color[0] == .75f,
+          "sparse gravity, shadow and light keys in the final storage slot");
+}
+
+void ExerciseSceneMotion(Fixture& f) {
+    auto& app = *f.app;
+    app.CurrentFrame() = 24;
+    RefreshGlobalTracks(&app);
+    const auto gravity = app.GravityMagnitude();
+    const auto parent = app.AccessorySlot(3)->parentModel;
+    const auto bone = app.AccessorySlot(3)->parentBone;
+    app.GravityKeys()[0].selected = 1;
+    app.CameraKeys()[24].selected = 1;
+    app.LightColor()[0] = .625f;
+    RegisterLightState(&app, 24);
+    app.SelfShadowMode() = 2;
+    app.ShadowDistance() = .013f;
+    RegisterSelfShadowState(&app, 24);
+    const auto motion = f.directory / L"bound.vmd";
+    SaveVmdFile(app, motion.c_str());
+
+    app.CameraKeys()[24].fov = 53;
+    app.LightKeys()[app.LightKeys()[0].next].color[0] = .125f;
+    app.ShadowKeys()[app.ShadowKeys()[0].next].mode = 0;
+    app.GravityMagnitude() = 2;
+    LoadVmdMotion(app, motion.c_str());
+    const auto check = [&] {
+        const auto& camera = app.CameraKeys()[24];
+        Check(app.CurrentFrame() == 24 && camera.parentModel == -1 && !camera.parentBone &&
+                  app.CameraParentModel() == -1 && camera.fov == 42 && app.CameraFov() == 42 &&
+                  app.CameraPerspective() && app.LightColor()[0] == .625f &&
+                  app.SelfShadowMode() == 2 && app.ShadowDistance() == .013f,
+              "VMD overrides the bound camera, light and shadow at the current frame");
+        Check(app.GravityMagnitude() == gravity && app.AccessorySlot(3)->parentModel == parent &&
+                  app.AccessorySlot(3)->parentBone == bone,
+              "scene motion preserves gravity and the accessory parent");
+    };
+    check();
+    SaveProject(f, L"motion-merged.pmm");
+    f.Reload(L"motion-merged.pmm");
+    check();
+    RefreshGlobalTracks(&app);
+    check();
 }
 
 void Exercise(Fixture& f) {
     auto& app = *f.app;
-    auto& model = f.LoadModel(0, 1);
-    auto& second = f.LoadModel(7, 2);
-    app.SetSelectedModelSlot(0);
-    app.CameraMode() = 0;
-    f.Pick(panel::kMainComboModel, 1);
-    app.state.mainModelComboSelection = 1;
-    RebuildTimelineTrackPanel(&app);
-    model.selectedBone = 1;
-    model.boneSelection[1] = 1;
-    model.boneTable[1].trans[0] = 3.25f;
-    model.boneTable[1].rotQuat[2] = .6f;
-    model.boneTable[1].rotQuat[3] = .8f;
-    model.boneTable[1].physicsDisabled = 1;
-    if (complexScene) {
-        Check(model.boneCount == 7 && model.ikChainCount == 1 && model.morphCount == 3,
-              "complex PMX fixture topology");
-        for (int i : {4, 5, 6})
-            model.boneSelection[i] = 1;
-        model.boneTable[4].trans[0] = .75f;
-        model.boneTable[4].trans[1] = .5f;
-        model.boneTable[4].trans[2] = 1;
-        model.boneTable[5].trans[0] = .5f;
-        model.boneTable[5].rotQuat[1] = .3f;
-        model.boneTable[5].rotQuat[3] = std::sqrt(.91f);
-    }
-    app.CurrentFrame() = 24;
-    RegisterSelectedBoneKeys(&model, 24, 0);
-    const auto key = model.boneKeys[1].next;
-    Check(key >= model.boneCount && model.boneKeys[key].frame == 24, "registered sparse bone key");
-    model.boneKeys[key].interpolation[0] = 33;
-    model.boneKeys[key].physicsDisabled = 1;
-    std::int32_t frame = 24;
-    UndoModelEdit(&model, frame);
-    Check(model.boneKeys[1].next == 0, "undo removes registered bone key");
-    RedoModelEdit(&model, frame);
-    Check(model.boneKeys[1].next == key, "redo restores registered bone key");
-    Near(model.boneKeys[key].position[0], 3.25f, "redo bone translation");
-    // Change the curve after redo so this also tests serialization of edited curves.
-    model.boneKeys[key].interpolation[0] = 33;
-    model.morphs[1].value = .75f;
-    RegisterMorphKeyCurrent(&model, 1, 24);
-    if (complexScene) {
-        model.morphs[2].value = .5f;
-        RegisterMorphKeyCurrent(&model, 2, 24);
-    }
-    model.comboSelIndex2 = 2;
-    second.comboSelIndex2 = 1;
-    model.edgeScale = 1.37f;
-    second.edgeScale = .63f;
-    model.frameRegistrationSelection = 4;
-    app.PlaybackPhysicsMode() = complexScene ? 0 : 2;
-    app.state.gravityMagnitude = 7.5f;
-    app.state.gravityX = .25f;
-    app.state.gravityY = -1;
-    app.state.gravityZ = .5f;
-    app.state.gravityNoise = 17;
-    app.state.gravityNoiseEnabled = 1;
-    app.state.floorVisible = 0;
-    app.CameraKeys()[0].next = 24;
-    auto& camera = app.CameraKeys()[24];
-    camera.frame = 24;
-    camera.distance = -31.5f;
-    camera.eye[0] = 2;
-    camera.eye[1] = 7;
-    camera.target[0] = .2f;
-    const int parentSlot = complexScene ? 0 : 7;
-    const int parentBone = complexScene ? 6 : 1;
-    camera.parentModel = parentSlot;
-    camera.parentBone = parentBone;
-    camera.fov = 42;
-    camera.perspective = 1;
-    for (int r = 0; r < 4; ++r)
-        for (int c = 0; c < 6; ++c)
-            camera.interpolation[r][c] = 10 + r * 20 + c;
-    const auto expectedCamera = camera;
-    const auto accessoryPath = f.directory / L"triangle.x";
-    WriteAccessory(accessoryPath);
-    auto& accessory = AddFixtureAccessory(f, 3, accessoryPath, "triangle");
-    accessory.parentModel = parentSlot;
-    accessory.parentBone = parentBone;
-    accessory.position[0] = 4;
-    accessory.scale = 1.25f;
-    accessory.opacity = .75f;
-    accessory.visible = 1;
-    accessory.shadowEnabled = 1;
-    app.SelectedAccessorySlot() = 3;
-    f.Pick(panel::kAccessoryCombo, 0);
-    RegisterAccessoryKey(&app, 24, 3);
+    SeedAnimatedScene(f);
+    const auto key = app.ModelSlot(0)->boneKeys[1].next;
+    const auto expectedCamera = app.CameraKeys()[24];
+    const int parentSlot = expectedCamera.parentModel;
+    const int parentBone = expectedCamera.parentBone;
     const auto expectedFrames = EvaluateFrames(f);
     wcscpy_s(app.EnvFileName(), 256, (f.directory / L"edited.pmm").c_str());
     DumpReference(f);
-    f.Save(L"edited.pmm");
+    SaveProject(f, L"edited.pmm");
     if (!referenceDirectory.empty())
         std::filesystem::copy_file(f.directory / L"edited.pmm", referenceDirectory / "port.pmm",
                                    std::filesystem::copy_options::overwrite_existing);
+    auto* const floor = app.Physics()->groundBody;
+    floor->setDeactivationTime(2.5f);
     f.Reload(L"edited.pmm");
+    Check(app.Physics()->groundBody->getCollisionFlags() == -1 &&
+              app.Physics()->groundBody->getDeactivationTime() == 2.5f,
+          "PMM disables floor contact without changing the Bullet sleep timer");
+    if (complexScene) {
+        CheckLinkedTracks(app);
+        Check(app.ModelSlot(0)->displayKeys[3].allocated, "display key selection survives reload");
+    }
     auto* loaded = app.ModelSlot(0);
     Check(loaded && app.ModelSlot(7), "reload preserves sparse model slots");
     Check(app.SelectedModelSlot() == 0 && app.MainModelComboSelection() == 1,
@@ -434,15 +595,16 @@ void Exercise(Fixture& f) {
     SeekModelFrame(*loaded, 24, app.PlaybackPhysicsMode());
     Near(loaded->boneTable[1].trans[0], 3.25f, "fixed-frame reloaded bone pose");
     Near(loaded->morphs[1].value, .75f, "fixed-frame reloaded morph pose");
-    f.Save(L"reloaded.pmm");
+    SaveProject(f, L"reloaded.pmm");
     f.Pick(panel::kMainComboModel, 0);
     ApplyModelComboSelection(&app);
-    f.Save(L"camera-mode.pmm");
+    SaveProject(f, L"camera-mode.pmm");
     f.Reload(L"camera-mode.pmm");
     Check(app.CameraMode() && app.MainModelComboSelection() == 2,
           "camera mode retains the combo index read from the last model record");
     Check(app.CameraParentModel() == parentSlot && app.CameraParentBone() == parentBone,
           "camera mode restores the saved parent model and bone");
+    ExerciseSceneMotion(f);
 
     f.Reload(L"reloaded.pmm");
     CompareFrames(expectedFrames, EvaluateFrames(f));
@@ -459,8 +621,9 @@ void ExerciseHighAccessorySlot(Fixture& f) {
     for (int slot : {3, highSlot}) {
         app.SelectedAccessorySlot() = static_cast<unsigned char>(slot);
         f.Pick(panel::kAccessoryCombo, app.AccessorySlot(slot)->order);
-        f.Save(L"high-slot.pmm");
-        f.Reload(L"high-slot.pmm");
+        const auto* project = slot == highSlot ? L"high-selected.pmm" : L"high-slot.pmm";
+        SaveProject(f, project);
+        f.Reload(project);
         Check(app.AccessorySlot(3) && app.AccessorySlot(highSlot) &&
                   std::strcmp(app.AccessorySlot(highSlot)->name, "upper") == 0,
               "reload both sparse accessory records");
@@ -484,13 +647,13 @@ void ExerciseMotionAndPose(Fixture& f) {
         source.boneKeys[i].allocated = 1;
     for (unsigned i = 0; i < source.morphCount; ++i)
         source.morphKeys[i].allocated = 1;
-    SaveVmdFile((f.directory / L"motion.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"motion.vmd").c_str());
     auto& target = f.LoadModel(8, 3);
     app.SetSelectedModelSlot(8);
     f.Pick(panel::kMainComboModel, 3);
     app.state.mainModelComboSelection = 3;
     RebuildTimelineTrackPanel(&app);
-    LoadVmdMotion(&app, (f.directory / L"motion.vmd").c_str());
+    LoadVmdMotion(app, (f.directory / L"motion.vmd").c_str());
     SeekModelFrame(target, 24, 0);
     Near(target.boneTable[1].trans[0], 3.25f, "VMD fixed-frame translation");
     Near(target.boneTable[1].rotQuat[2], .6f, "VMD fixed-frame quaternion");
@@ -498,34 +661,64 @@ void ExerciseMotionAndPose(Fixture& f) {
     Check(target.boneKeys[target.boneKeys[1].next].interpolation[0] == 33,
           "VMD interpolation survives import");
     target.boneSelection[1] = 1;
-    SaveVpdFile((f.directory / L"pose.vpd").c_str());
+    SaveVpdFile(app, (f.directory / L"pose.vpd").c_str());
     target.boneTable[1].trans[0] = -7;
-    LoadVpdFile((f.directory / L"pose.vpd").c_str());
+    LoadVpdFile(app, (f.directory / L"pose.vpd").c_str());
     Near(target.boneTable[1].trans[0], 3.25f, "VPD pose import");
     std::int32_t frame = 0;
     UndoModelEdit(&target, frame);
     Near(target.boneTable[1].trans[0], -7, "VPD undo restores displaced pose");
     RedoModelEdit(&target, frame);
     Near(target.boneTable[1].trans[0], 3.25f, "VPD redo restores imported pose");
-    SaveVpdFile((f.directory / L"pose-again.vpd").c_str());
+    SaveVpdFile(app, (f.directory / L"pose-again.vpd").c_str());
     Check(ReadFile(f.directory / L"pose.vpd") == ReadFile(f.directory / L"pose-again.vpd"),
           "VPD text survives save/load/save");
-    SaveVmdFile((f.directory / L"motion-again.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"motion-again.vmd").c_str());
     CompareVmd(f.directory / L"motion.vmd", f.directory / L"motion-again.vmd");
     app.CameraMode() = 1;
     app.CurrentFrame() = 0;
     app.CameraKeys()[0].selected = app.CameraKeys()[24].selected = 1;
-    SaveVmdFile((f.directory / L"camera.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"camera.vmd").c_str());
     const auto expected = app.CameraKeys()[24];
     std::memset(app.CameraKeys(), 0, sizeof(mdl::CameraKey) * mdl::kTimelineKeyCapacity);
-    LoadVmdMotion(&app, (f.directory / L"camera.vmd").c_str());
+    LoadVmdMotion(app, (f.directory / L"camera.vmd").c_str());
     const auto& camera = app.CameraKeys()[app.CameraKeys()[0].next];
     Check(camera.frame == 24 && camera.fov == 42, "VMD camera frame and FOV");
     Near(camera.distance, expected.distance, "VMD camera distance");
     Check(std::memcmp(camera.interpolation, expected.interpolation, 24) == 0,
           "VMD camera interpolation");
-    SaveVmdFile((f.directory / L"camera-again.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"camera-again.vmd").c_str());
     CompareVmd(f.directory / L"camera.vmd", f.directory / L"camera-again.vmd");
+}
+
+void CheckCrossLoadedScene(Fixture& f, const std::vector<FrameState>& expected) {
+    CompareFrames(expected, EvaluateFrames(f));
+    auto& app = *f.app;
+    auto* model = app.ModelSlot(0);
+    Check(model && app.ModelSlot(7), "cross-load sparse model slots");
+    if (complexScene)
+        CheckLinkedTracks(app);
+    Check(model->comboSelIndex == 1 && model->comboSelIndex2 == 2 &&
+              app.ModelSlot(7)->comboSelIndex2 == 1,
+          "cross-load independent model orders");
+    const auto key = model->boneKeys[1].next;
+    Check(key && model->boneKeys[key].previous == 1 && model->boneKeys[key].next == 0 &&
+              model->boneKeys[key].frame == 24,
+          "cross-load complete bone key chain");
+    Check(model->boneKeys[key].interpolation[0] == 33 &&
+              model->boneKeys[key].physicsDisabled == 1,
+          "cross-load curve and per-bone physics flag");
+    const int parentSlot = complexScene ? 0 : 7;
+    const int parentBone = complexScene ? 6 : 1;
+    Check(app.CameraKeys()[24].parentModel == parentSlot &&
+              app.CameraKeys()[24].parentBone == parentBone &&
+              app.AccessorySlot(3)->parentModel == parentSlot &&
+              app.AccessorySlot(3)->parentBone == parentBone,
+          "cross-load camera and accessory parents");
+    Check(app.PlaybackPhysicsMode() == (complexScene ? 0 : 2) && app.state.floorVisible == 0 &&
+              app.state.gravityNoise == 17 && app.state.gravityNoiseEnabled == 1,
+          "cross-load physics configuration");
+    Near(app.state.gravityMagnitude, 7.5f, "cross-load gravity");
 }
 
 void ExerciseCrossLoading(Fixture& f) {
@@ -534,33 +727,9 @@ void ExerciseCrossLoading(Fixture& f) {
         const auto source = referenceDirectory / name;
         Check(std::filesystem::is_regular_file(source), "original oracle PMM exists");
         f.Reload(source.c_str());
-        CompareFrames(expected, EvaluateFrames(f));
-        auto& app = *f.app;
-        auto* model = app.ModelSlot(0);
-        Check(model && app.ModelSlot(7), "cross-load sparse model slots");
-        Check(model->comboSelIndex == 1 && model->comboSelIndex2 == 2 &&
-                  app.ModelSlot(7)->comboSelIndex2 == 1,
-              "cross-load independent model orders");
-        const auto key = model->boneKeys[1].next;
-        Check(key && model->boneKeys[key].previous == 1 && model->boneKeys[key].next == 0 &&
-                  model->boneKeys[key].frame == 24,
-              "cross-load complete bone key chain");
-        Check(model->boneKeys[key].interpolation[0] == 33 &&
-                  model->boneKeys[key].physicsDisabled == 1,
-              "cross-load curve and per-bone physics flag");
-        const int parentSlot = complexScene ? 0 : 7;
-        const int parentBone = complexScene ? 6 : 1;
-        Check(app.CameraKeys()[24].parentModel == parentSlot &&
-                  app.CameraKeys()[24].parentBone == parentBone &&
-                  app.AccessorySlot(3)->parentModel == parentSlot &&
-                  app.AccessorySlot(3)->parentBone == parentBone,
-              "cross-load camera and accessory parents");
-        Check(app.PlaybackPhysicsMode() == (complexScene ? 0 : 2) && app.state.floorVisible == 0 &&
-                  app.state.gravityNoise == 17 && app.state.gravityNoiseEnabled == 1,
-              "cross-load physics configuration");
-        Near(app.state.gravityMagnitude, 7.5f, "cross-load gravity");
+        CheckCrossLoadedScene(f, expected);
         const auto output = std::filesystem::path(name).stem().wstring() + L"-port-resaved.pmm";
-        f.Save(output.c_str());
+        SaveProject(f, output.c_str());
     }
     std::puts("original-to-port cross-loading passed");
 }
@@ -684,10 +853,59 @@ void ExerciseUiCommands(Fixture& f) {
         snapshots << ']';
     RemoveWindowSubclass(f.window, SceneCommandProc, 1);
     const auto expected = EvaluateFrames(f);
-    f.Save(L"ui-edited.pmm");
+    SaveProject(f, L"ui-edited.pmm");
     f.Reload(L"ui-edited.pmm");
     CompareFrames(expected, EvaluateFrames(f));
     std::puts("UI command edit/undo/redo/save/reload passed");
+}
+
+void ExerciseProjectCycles(Fixture& f) {
+    auto& app = *f.app;
+    const auto reset = [&] {
+        ResetAppState(&app);
+        Check(!app.ModelSlot(0) && !app.ModelSlot(7) && !app.AccessorySlot(3) &&
+                  !app.CameraKeys()[0].next && !app.GravityKeys()[0].next &&
+                  !app.ShadowKeys()[0].next && !app.LightKeys()[0].next &&
+                  !app.CameraClipboard() && !app.ClipboardCounts().cameras && app.CurrentFrame() == 0,
+              "new project releases scene objects, clipboard and sparse tracks");
+        f.device->AddRef();
+        return f.device->Release();
+    };
+    const auto baseline = reset();
+    const wchar_t* source = L"ui-edited.pmm";
+    float weight = .375f;
+    for (const auto* target : {L"cycle-1.pmm", L"cycle-2.pmm"}) {
+        f.Reload(source);
+        CheckLinkedTracks(app);
+        auto& model = *app.ModelSlot(0);
+        Check(!model.UndoCursor() && !model.displayKeys[3].allocated,
+              "loaded model starts with empty undo history and retains the UI deselection");
+        model.morphs[1].value = weight;
+        RegisterMorphKeyCurrent(&model, 1, 48);
+        SaveProject(f, target);
+        f.Reload(target);
+        CheckLinkedTracks(app);
+        const auto& restored = *app.ModelSlot(0);
+        const auto key = restored.morphKeys[restored.morphKeys[1].next].next;
+        Check(key && restored.morphKeys[key].frame == 48 && restored.morphKeys[key].value == weight,
+              "morph edit survives a full save and reopen");
+        app.CameraMode() = 1;
+        app.CameraKeys()[24].selected = 1;
+        CommandDispatch(nullptr, panel::kCopyFramesButton);
+        Check(app.CameraClipboard() && app.ClipboardCounts().cameras, "copy before new project");
+        Check(reset() == baseline, "D3D9 device references return to the empty project baseline");
+        source = target;
+        weight += .25f;
+    }
+}
+
+void CheckLegacyModel(MMDApp& app) {
+    auto* model = app.ModelSlot(0);
+    Check(model && !app.ModelSlot(7) && !app.ModelSlot(8), "v1 releases old model slots");
+    Check(model->boneKeys[1].next == 2 && model->boneKeys[2].frame == 24,
+          "v1 bone chain and pool index");
+    Near(model->boneKeys[2].position[0], 2.5f, "v1 bone translation");
+    Near(model->morphKeys[2].value, .625f, "v1 morph value");
 }
 
 void ExerciseLegacy(Fixture& f) {
@@ -695,20 +913,63 @@ void ExerciseLegacy(Fixture& f) {
     WriteModel(modelPath);
     WriteLegacyScene(f.directory / L"legacy.pmm", modelPath);
     f.Reload(L"legacy.pmm");
-    auto& app = *f.app;
-    auto* model = app.ModelSlot(0);
-    Check(model && !app.ModelSlot(7) && !app.ModelSlot(8), "v1 releases old model slots");
-    Check(model->boneKeys[1].next == 2 && model->boneKeys[2].frame == 24,
-          "v1 bone chain and pool index");
-    Near(model->boneKeys[2].position[0], 2.5f, "v1 bone translation");
-    Near(model->morphKeys[2].value, .625f, "v1 morph value");
-    f.Save(L"upgraded.pmm");
+    CheckLegacyModel(*f.app);
+    SaveProject(f, L"upgraded.pmm");
     f.Reload(L"upgraded.pmm");
-    model = app.ModelSlot(0);
+    auto* model = f.app->ModelSlot(0);
     Check(model && model->boneKeys[1].next == 2, "v1 to v2 preserves bone chain");
     SeekModelFrame(*model, 24, 0);
     Near(model->boneTable[1].trans[0], 2.5f, "v1 to v2 fixed-frame pose");
     Near(model->morphs[1].value, .625f, "v1 to v2 fixed-frame morph");
+}
+
+void ExerciseLegacyExtensions(Fixture& f) {
+    const LegacyAccessory accessory{f.directory / L"triangle.x", 0, 1};
+    WriteLegacyScene(f.directory / L"legacy-extended.pmm", f.directory / L"legacy.pmd",
+                     BrokenLegacyChain::None, &accessory, LegacyTail::Extended);
+    const auto check = [&] {
+        auto& app = *f.app;
+        const auto* model = app.ModelSlot(0);
+        Check(model && model->additiveBlend && app.AccessorySlot(3) &&
+                  app.AccessorySlot(3)->additiveBlend && model->edgeScale == 1.375f,
+              "legacy blend and individual edge settings");
+        Check(app.state.gravityNoise == 17 && app.state.gravityNoiseEnabled &&
+                  app.ShadowKeys()[0].mode == 2 && app.ShadowKeys()[0].selected &&
+                  app.state.blackBackgroundEnabled,
+              "legacy physics, self-shadow track and background");
+        const auto* cameras = app.CameraKeys();
+        Check(cameras[0].parentModel == -1 && cameras[0].next == 5 && cameras[5].frame == 24 &&
+                  cameras[5].parentModel == 0 && cameras[5].parentBone == 1 &&
+                  app.CameraParentModel() == 0 && app.CameraParentBone() == 1,
+              "unattached camera root permits sparse and live parent references");
+        Check(app.Physics()->groundBody->getCollisionFlags() == 1 &&
+                  app.Physics()->groundBody->getDeactivationTime() == 2.5f,
+              "legacy floor contact is restored independently of the sleep timer");
+        Check(app.state.cameraAttachmentBasis[13] == 3.25f && app.state.followCameraEnabled &&
+                  app.CameraAttachmentTransformSuppressed() && app.state.floorVisible &&
+                  model->comboSelIndex2 == 1,
+              "camera basis, floor and model order survive the legacy upgrade");
+    };
+    f.app->Physics()->groundBody->setCollisionFlags(-1);
+    f.app->Physics()->groundBody->setDeactivationTime(2.5f);
+    f.Reload(L"legacy-extended.pmm");
+    check();
+    SaveProject(f, L"upgraded-extended.pmm");
+    f.Reload(L"upgraded-extended.pmm");
+    check();
+    if (crossCheck) {
+        f.Reload((referenceDirectory / L"legacy-extended-original.pmm").c_str());
+        check();
+        SaveProject(f, L"legacy-extended-port-resaved.pmm");
+    }
+
+    // The low byte of the sparse key count is 1. It must never become a matrix flag.
+    WriteLegacyScene(f.directory / L"legacy-invalid-parent.pmm", f.directory / L"legacy.pmd",
+                     BrokenLegacyChain::None, &accessory, LegacyTail::InvalidCameraParent);
+    f.Reload(L"legacy-invalid-parent.pmm");
+    Check(f.app->CameraKeys()[0].parentModel == -2 && f.app->CameraParentModel() == -1 &&
+              f.app->CameraAttachmentBasis()._11 == 1.0f && !f.app->state.followCameraEnabled,
+          "out-of-range legacy camera parent stops all later extensions");
 }
 
 void ExerciseLegacyAccessoryParents(Fixture& f) {
@@ -746,28 +1007,82 @@ void ExerciseLegacyAccessoryParents(Fixture& f) {
         WriteLegacyScene(f.directory / scene, modelPath, BrokenLegacyChain::None, &accessory);
         f.Reload(scene);
         checkPanel(parentSlot);
-        f.Save(L"upgraded-accessory.pmm");
-        f.Reload(L"upgraded-accessory.pmm");
+        const auto* upgraded = parentSlot == -1 ? L"upgraded-ground.pmm" : L"upgraded-attached.pmm";
+        SaveProject(f, upgraded);
+        f.Reload(upgraded);
         checkPanel(parentSlot);
     }
 }
+
+#ifdef MDS_COMPARE_PROJECTS
+void ExchangeModelProjects(const std::filesystem::path& directory, bool exporting) {
+    complexScene = true;
+    if (exporting) {
+        referenceDirectory = directory;
+        comparisonRoot = directory;
+    }
+    Fixture f(true);
+    Check(f.ready, "initialize model project exchange");
+    SeedAnimatedScene(f);
+    const auto expected = EvaluateFrames(f);
+    if (exporting) {
+        SaveProject(f, L"models.pmm");
+        WriteLegacyScene(directory / L"legacy.pmm", f.directory / L"second.pmd");
+        return;
+    }
+
+    for (const auto* writer : {L"original", L"port"}) {
+        const auto project = directory / L"mixed" / writer / L"models.pmm";
+        f.Reload(project.c_str());
+        CheckCrossLoadedScene(f, expected);
+        const auto* pmx = f.app->ModelSlot(0);
+        const auto* pmd = f.app->ModelSlot(7);
+        Check(pmx->pmxVertices && pmd->rawVertices && pmx->ikChainCount == 1 &&
+                  std::filesystem::equivalent(pmx->path, directory / L"assets/complex.pmx") &&
+                  std::filesystem::equivalent(pmd->path, directory / L"assets/second.pmd"),
+              "load models from the other architecture's project directory");
+        f.Save(L"resaved.pmm");
+        f.Reload(L"resaved.pmm");
+        CheckCrossLoadedScene(f, expected);
+    }
+    f.Reload((directory / L"legacy.pmm").c_str());
+    CheckLegacyModel(*f.app);
+}
+#endif
 } // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     if (argc == 3 &&
-        (std::strcmp(argv[1], "--reference") == 0 || std::strcmp(argv[1], "--cross-check") == 0)) {
+        (std::wcscmp(argv[1], L"--reference") == 0 || std::wcscmp(argv[1], L"--cross-check") == 0)) {
         referenceDirectory = std::filesystem::absolute(argv[2]);
-        crossCheck = std::strcmp(argv[1], "--cross-check") == 0;
+        crossCheck = std::wcscmp(argv[1], L"--cross-check") == 0;
     }
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
     try {
+#ifdef MDS_COMPARE_PROJECTS
+        if (argc == 5 && std::wcscmp(argv[1], L"--original") == 0) {
+            const bool exporting = std::wcscmp(argv[3], L"--export-projects") == 0;
+            Check(exporting || std::wcscmp(argv[3], L"--peer-projects") == 0,
+                  "unknown model project exchange mode");
+            if (exporting)
+                original = std::make_unique<OriginalPhysicsModule>(argv[2]);
+            ExchangeModelProjects(std::filesystem::absolute(argv[4]), exporting);
+            Check(dialogs == 0, "no unexpected project exchange dialogs");
+            return 0;
+        }
+        if (argc == 4 && std::wcscmp(argv[1], L"--original") == 0) {
+            comparisonRoot = std::filesystem::absolute(argv[3]);
+            original = std::make_unique<OriginalPhysicsModule>(argv[2]);
+        }
+#endif
         const auto rootReference = referenceDirectory;
         for (bool complex : {false, true}) {
             complexScene = complex;
             if (!rootReference.empty())
                 referenceDirectory = complex ? rootReference / "complex" : rootReference;
-            Fixture fixture;
+            // Reference dumps contain scene records. The original loader uses its own device stubs.
+            Fixture fixture(true);
             if (!fixture.ready) {
                 std::puts("SKIP: D3D9 devices unavailable");
                 return 77;
@@ -779,11 +1094,19 @@ int main(int argc, char** argv) {
                 ExerciseMotionAndPose(fixture);
                 ExerciseLegacy(fixture);
                 ExerciseLegacyAccessoryParents(fixture);
+                ExerciseLegacyExtensions(fixture);
             }
             ExerciseUiCommands(fixture);
-            if (!complex && referenceDirectory.empty())
-                ExerciseHighAccessorySlot(fixture);
+            if (referenceDirectory.empty()) {
+                if (complex)
+                    ExerciseProjectCycles(fixture);
+                else
+                    ExerciseHighAccessorySlot(fixture);
+            }
         }
+        if (!rootReference.empty())
+            referenceDirectory = rootReference / "global";
+        ExerciseGlobalClipboard();
         Check(dialogs == 0, "no unexpected dialogs");
         std::puts("scene roundtrip passed");
         return 0;

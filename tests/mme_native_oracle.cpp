@@ -14,6 +14,9 @@
 
 namespace {
 NativeMmeOracle* active = nullptr;
+MmeOracleObserver* observer = nullptr;
+IDirect3DDevice9* observedDevice = nullptr;
+
 // The original x86 DLL uses stdcall and pointer-width object IDs. The embedded
 // port exposes cdecl callbacks with 64-bit IDs on both architectures.
 #if defined(_M_X64)
@@ -138,10 +141,12 @@ template <class R, class... Args> auto Callback(const char* name, R (*)(Args...)
     return reinterpret_cast<R(WINAPI*)(Args...)>(result);
 }
 template <class R, class... Args, class... Values>
-R Invoke(const char* name, R (*port)(Args...), Values... values) {
+R Invoke(const char* name, R (*port)(Args...), IDirect3DDevice9* device, Values... values) {
+    if (observedDevice)
+        device = observedDevice;
     if (!active)
-        return port(values...);
-    return Callback(name, port)(values...);
+        return port(device, values...);
+    return Callback(name, port)(device, values...);
 }
 }
 
@@ -160,7 +165,8 @@ struct NativeMmeOracle::Impl {
             FreeLibrary(*it);
     }
 };
-NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver)
+NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver,
+                                 FileDialog dialog)
     : impl(std::make_unique<Impl>()) {
 #if defined(_M_X64)
     const std::array<unsigned char, 32> expected = {0x74, 0xb3, 0xf5, 0x88, 0x2a, 0x3b, 0xad, 0x28,
@@ -209,6 +215,9 @@ NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolve
                     : reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name;
             auto address = host ? (resolver ? resolver(name, symbol) : Query(name, symbol))
                                 : GetProcAddress(library, symbol);
+            if (dialog && _stricmp(name, "comdlg32.dll") == 0 && !IS_INTRESOURCE(symbol) &&
+                (!std::strcmp(symbol, "GetOpenFileNameA") || !std::strcmp(symbol, "GetSaveFileNameA")))
+                address = reinterpret_cast<FARPROC>(dialog);
             Require(address != nullptr, "resolve native MME import");
             DWORD protection;
             Require(VirtualProtect(slots, sizeof(*slots), PAGE_READWRITE, &protection) != 0,
@@ -226,8 +235,22 @@ NativeMmeOracle::~NativeMmeOracle() = default;
 void* NativeMmeOracle::Module() const {
     return impl->image;
 }
-void SetMmeOracle(NativeMmeOracle* oracle) {
+void SetMmeOracle(NativeMmeOracle* oracle, MmeOracleObserver* trace) {
     active = oracle;
+    observer = trace;
+    observedDevice = nullptr;
+}
+HWND NativeMmeOracle::CreateAssignmentDialog(HWND owner) const {
+    // Create the native dialog without showing it or moving keyboard focus.
+    constexpr auto procedure = sizeof(void*) == 8 ? 0x44080 : 0x3F170;
+    auto* base = reinterpret_cast<unsigned char*>(impl->image);
+    HWND dialog = CreateDialogParamA(impl->image, MAKEINTRESOURCEA(108), owner,
+        reinterpret_cast<DLGPROC>(base + procedure), 0);
+    // Mirror the modeless window registration normally performed by the menu.
+    // Checkbox and import handlers refresh the list through this handle.
+    constexpr auto mappingWindow = sizeof(void*) == 8 ? 0xD9A48 : 0xBB84C;
+    *reinterpret_cast<HWND*>(base + mappingWindow) = dialog;
+    return dialog;
 }
 void NativeMmeOracle::LoadMapping(const std::filesystem::path& path, HWND window) {
 #if defined(_M_X64)
@@ -256,25 +279,36 @@ void NativeMmeOracle::SaveMapping(const std::filesystem::path& path) {
 
 extern "C" {
 int OracleInitialize(IDirect3DDevice9* d) {
+    if (observer)
+        observedDevice = observer->attach(d);
     return Invoke("Initialize", &Initialize, d);
 }
 void OracleCleanup(IDirect3DDevice9* d) {
     Invoke("Cleanup", &Cleanup, d);
+    observedDevice = nullptr;
 }
 void OracleOnBeginScene(IDirect3DDevice9* d) {
+    if (observer)
+        observer->beginFrame();
     Invoke("OnBeginScene", &OnBeginScene, d);
 }
 void OracleOnEndScene(IDirect3DDevice9* d) {
     Invoke("OnEndScene", &OnEndScene, d);
+    if (observer)
+        observer->endFrame();
 }
 void OracleOnLostDevice(IDirect3DDevice9* d) {
     Invoke("OnLostDevice", &OnLostDevice, d);
+    if (observer)
+        observer->deviceLost();
 }
 void OracleOnResetDevice(IDirect3DDevice9* d) {
     Invoke("OnResetDevice", &OnResetDevice, d);
 }
 void OracleOnCreateModel(IDirect3DDevice9* d, unsigned long long id, const char* file, int kind,
                          unsigned long count, void* reserved, IUnknown* object) {
+    if (observedDevice)
+        d = observedDevice;
     if (!active) {
         OnCreateModel(d, id, file, kind, count, reserved, object);
         return;
@@ -287,6 +321,8 @@ void OracleOnCreateModel(IDirect3DDevice9* d, unsigned long long id, const char*
     create(d, static_cast<unsigned>(id), file, kind, count, reserved, object);
 }
 void OracleOnDeleteModel(IDirect3DDevice9* d, unsigned long long id) {
+    if (observedDevice)
+        d = observedDevice;
     if (!active) {
         OnDeleteModel(d, id);
         return;

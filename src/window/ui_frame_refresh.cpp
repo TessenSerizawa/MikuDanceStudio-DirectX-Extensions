@@ -1,15 +1,3 @@
-// ===========================================================================
-// Timeline-driven Light / Self Shadow panel refresh.
-//   0x00411070  RefreshLightPanel: evaluate the light key
-//               list and synchronize controls 455..466
-//   0x00411B90  RefreshSelfShadowPanel: evaluate the shadow
-//               key list and synchronize controls 560..564
-//   0x004134E0  SyncAccessoryEditPanel: reload the accessory
-//               edit controls 474..486 from the selected accessory
-//   0x00411DF0  RegisterSelfShadowState: insert/overwrite the
-//               self-shadow key at a frame with the current mode + interval
-//               (the SelfShadow sibling of RegisterCameraState/RegisterLightState)
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -22,11 +10,18 @@
 #include <cstring>
 #include <cmath>
 
-#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/accessory_transform.hpp"
+#include "parent_bones.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
+#include "../app/scene_tracks.hpp"
+#include "slider_position.hpp"
+#include "../model/global_key_track.hpp"
+#include "panel_number.hpp"
+#include "panel_input.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -59,47 +54,7 @@ inline void WriteLightTrace(MMDApp*, const char*) {
 }
 #endif
 
-void ReplaceEditText(HWND main, int id, const char* text) {
-    HWND edit = GetDlgItem(main, id);
-    const LRESULT length = GetWindowTextLengthA(edit);
-    SendMessageA(edit, EM_SETSEL, 0, length);
-    SendMessageA(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text));
-}
-
-const mdl::ModelRecord* AccessoryParentModel(const MMDApp& app, const mdl::AccessoryRecord& accessory) {
-    const int slot = accessory.parentModel;
-    return slot >= 0 && slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
-}
-
-void AppendAccessoryParentBones(HWND combo, const mdl::ModelRecord& model) {
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const auto& bone = model.boneTable[i];
-        if (bone.type < mdl::BoneType::InertTip || bone.type == mdl::BoneType::FixedAxis)
-            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(bone.name));
-    }
-}
-
-void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
-    const double magnitude = std::floor(std::fabs(static_cast<double>(value)) * 10.0 + 0.5) / 10.0;
-    const double rounded = std::signbit(value) ? -magnitude : magnitude;
-    sprintf_s(text, size, "%+3.1f", rounded);
-}
-
-std::uint32_t FindKeyAtOrAfter(const std::uint32_t* keys, std::uint32_t strideDwords,
-                               std::uint32_t frame) {
-    std::uint32_t index = 0;
-    if (keys[0] < frame) {
-        for (;;) {
-            const std::uint32_t next = keys[index * strideDwords + 2];
-            if (next == 0)
-                break;
-            index = next;
-            if (keys[index * strideDwords] >= frame)
-                break;
-        }
-    }
-    return index;
-}
+using panel::ReplaceEditText;
 
 } // namespace
 
@@ -108,104 +63,94 @@ void TraceSceneLightState(MMDApp* app, const char* stage) {
         WriteLightTrace(app, stage);
 }
 
-// VA 0x00411070
+void ShowCameraFov(MMDApp& app) {
+    const int fov = static_cast<int>(app.CameraFov());
+    SendDlgItemMessageA(app.MainWindow(), panel::kFovSlider, TBM_SETPOS, TRUE, fov);
+    char text[20];
+    sprintf_s(text, "%3d", fov);
+    ReplaceEditText(app.MainWindow(), panel::kFovEdit, text);
+}
+
+void RefreshCameraPanel(MMDApp& app) {
+    ShowCameraFov(app);
+    const HWND main = app.MainWindow();
+    const int slot = app.CameraParentModel();
+    const auto* model = slot >= 0 && slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+    SendDlgItemMessageA(main, panel::kMainComboNormal, CB_SETCURSEL,
+                        model ? model->comboSelIndex : 0, 0);
+    const int bone = app.CameraParentBone();
+    if (model && model->boneTable && bone >= 0 && static_cast<unsigned>(bone) < model->boneCount)
+        SelectParentBoneByName(GetDlgItem(main, panel::kBoneRegisterCombo),
+                               model->boneTable[bone], true);
+    CheckDlgButton(main, panel::kPerspectiveCheckbox,
+                   app.CameraPerspective() ? BST_UNCHECKED : BST_CHECKED);
+}
+
 void RefreshLightPanel(MMDApp* app) {
-    if (app == nullptr)
+    if (!app || !app->LightKeys())
         return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->LightKeys());
-    if (keys == nullptr)
-        return;
-
-    const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t index = FindKeyAtOrAfter(keys, 10, frame);
-    const std::uint32_t* rightRecord = keys + index * 10;
-    float* right = reinterpret_cast<float*>(keys + index * 10);
-
-    float direction[3];
-    float color[3];
-    // When the walk reaches the end of the chain, the original copies the
-    // terminal key verbatim.  Interpolating it against its own prev index
-    // produces a zero denominator (and poisoned the light register payload
-    // with NaNs in the previous approximation).
-    if (rightRecord[0] <= frame) {
-        direction[0] = right[3];
-        direction[1] = right[4];
-        direction[2] = right[5];
-        color[0] = right[6];
-        color[1] = right[7];
-        color[2] = right[8];
-    } else {
-        const std::uint32_t previous = keys[index * 10 + 1];
-        const std::uint32_t* leftRecord = keys + previous * 10;
-        float* left = reinterpret_cast<float*>(keys + previous * 10);
-        const double amount = static_cast<double>(frame - leftRecord[0]) /
-                              static_cast<double>(rightRecord[0] - leftRecord[0]);
-        for (int lane = 0; lane < 3; ++lane) {
-            direction[lane] =
-                static_cast<float>((right[3 + lane] - left[3 + lane]) * amount + left[3 + lane]);
-            color[lane] =
-                static_cast<float>((right[6 + lane] - left[6 + lane]) * amount + left[6 + lane]);
-        }
-    }
-
-    std::memcpy(app->LightDirection(), direction, sizeof(direction));
-    std::memcpy(app->LightColor(), color, sizeof(color));
-    app->ApplyTimelineLightState();
-
-    // Original 0x411201..0x41121F: IDirect3DDevice9::SetLight(0,
-    // reinterpret_cast<D3DLIGHT9*>(app+0x9E180)).
-    D3DRenderer* wrapper = app->Renderer();
-    if (wrapper != nullptr) {
-        IDirect3DDevice9* device = wrapper->device;
-        if (device != nullptr)
-            device->SetLight(0, &app->SceneLight());
-    }
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->LightKeys();
+    timeline::ApplyLight(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
     TraceSceneLightState(app, "timeline-light-refresh");
 
-    const HWND main = app->state.hwnd;
-    char text[0x34];
-    for (int lane = 0; lane < 3; ++lane) {
-        SendMessageA(GetDlgItem(main, panel::kLightColorSliderR + lane), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(static_cast<int>(color[lane] * 256.0f)));
-        SendMessageA(GetDlgItem(main, panel::kLightDirSliderX + lane), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(static_cast<int>(direction[lane] * 100.0f)));
+    const HWND main = app->MainWindow();
+    const float* color = app->LightColor();
+    const float* direction = app->LightDirection();
+    for (int i = 0; i < 3; ++i)
+        SendDlgItemMessageA(main, panel::kLightColorSliderR + i, TBM_SETPOS, TRUE,
+                            static_cast<int>(color[i] * 256.0f));
+    for (int i = 0; i < 3; ++i)
+        SendDlgItemMessageA(main, panel::kLightDirSliderX + i, TBM_SETPOS, TRUE,
+                            SliderPositionInHundredths(direction[i]));
 
-        sprintf_s(text, sizeof(text), "%3d", static_cast<int>(color[lane] * 256.0f));
-        ReplaceEditText(main, panel::kLightColorEditR + lane, text);
-        FormatLegacyOneDecimal(text, sizeof(text), direction[lane]);
-        ReplaceEditText(main, panel::kLightDirEditX + lane, text);
+    char text[32];
+    for (int i = 0; i < 3; ++i) {
+        sprintf_s(text, "%3d", static_cast<int>(color[i] * 256.0f));
+        ReplaceEditText(main, panel::kLightColorEditR + i, text);
+    }
+    for (int i = 0; i < 3; ++i) {
+        sprintf_s(text, "%+3.1f", PanelDecimal(direction[i]));
+        ReplaceEditText(main, panel::kLightDirEditX + i, text);
     }
 }
 
-// VA 0x00411B90
-void RefreshSelfShadowPanel(MMDApp* app) {
-    if (app == nullptr)
-        return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->ShadowKeys());
-    if (keys == nullptr)
-        return;
-
-    const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t index = FindKeyAtOrAfter(keys, 6, frame);
-    const std::uint32_t* record = keys + index * 6;
-    if (record[0] != frame)
-        record = keys + record[1] * 6;
-
-    app->SelfShadowMode() =
-        static_cast<std::int8_t>(reinterpret_cast<const std::uint8_t*>(record)[12]);
-    app->state.selfShadowDistance = *reinterpret_cast<const float*>(record + 4);
-
-    const double rawRange = 10000.0 - static_cast<double>(app->state.selfShadowDistance) * 100000.0;
+void SetSelfShadowDistanceControls(HWND window, float distance) {
+#if defined(_M_X64)
+    const float rawRange = 10000.0f - distance * 100000.0f;
+#else
+    const double rawRange = 10000.0 - distance * 100000.0;
+#endif
     int range = static_cast<int>(rawRange);
-    if (rawRange - static_cast<double>(range) >= 0.5)
+    const float displayRange = static_cast<float>(rawRange);
+    if (displayRange - static_cast<decltype(rawRange)>(range) >= 0.5f)
         ++range;
 
-    const HWND main = app->state.hwnd;
-    SendMessageA(GetDlgItem(main, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE, range);
+    SendMessageA(GetDlgItem(window, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE, range);
     char text[0x34];
     sprintf_s(text, sizeof(text), "%d", range);
-    SetWindowTextA(GetDlgItem(main, panel::kSelfShadowRangeEdit), text);
+    SetWindowTextA(GetDlgItem(window, panel::kSelfShadowRangeEdit), text);
+}
 
+void CommitSelfShadowRange(MMDApp& app, HWND window) {
+    char text[8]{};
+    GetWindowTextA(GetDlgItem(window, panel::kSelfShadowRangeEdit), text, sizeof text);
+    const float range = static_cast<float>(std::atof(text));
+    const float remaining = 10000.0f - range;
+    app.ShadowDistance() = remaining / 100000.0f;
+    SendMessageA(GetDlgItem(window, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE,
+                 static_cast<int>(range));
+}
+
+void RefreshSelfShadowPanel(MMDApp* app) {
+    if (!app || !app->ShadowKeys())
+        return;
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->ShadowKeys();
+    timeline::ApplySelfShadow(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
+
+    const HWND main = app->MainWindow();
+    SetSelfShadowDistanceControls(main, app->ShadowDistance());
     const int mode = app->SelfShadowMode();
     SendMessageA(GetDlgItem(main, panel::kEditOffCheckbox), BM_SETCHECK,
                  mode == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -215,13 +160,20 @@ void RefreshSelfShadowPanel(MMDApp* app) {
                  mode != 0 && mode != 1 ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
-// VA 0x004134E0 - reload the accessory edit panel
-// (combos 474/475 + checkboxes 476/477/486 + pos/rot/scale/opacity edits)
-// from the selected accessory slot.
+void ApplyGravityTrack(MMDApp* app) {
+    if (!app || !app->GravityKeys())
+        return;
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->GravityKeys();
+    timeline::ApplyGravity(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
+    if (HWND dialog = app->GravitySettingDialog())
+        RefreshGravityControls(*app, dialog);
+}
+
 void SyncAccessoryEditPanel(MMDApp* app) {
     if (app == nullptr)
         return;
-    const std::uint8_t selected = app->state.selectedObjectSlot;
+    const std::uint8_t selected = app->state.selectedAccessorySlot;
     mdl::AccessoryRecord* accessory = app->AccessorySlot(selected);
     if (accessory == nullptr)
         return;
@@ -236,7 +188,7 @@ void SyncAccessoryEditPanel(MMDApp* app) {
         HWND boneCombo = GetDlgItem(main, panel::kAttachBoneCombo);
         SendMessageA(boneCombo, CB_RESETCONTENT, 0, 0);
         if (parentModel) {
-            AppendAccessoryParentBones(boneCombo, *parentModel);
+            AppendParentBones(boneCombo, *parentModel, false);
             SendMessageA(modelCombo, CB_SETCURSEL, parentComboIndex, 0);
         } else if (accessory->parentModel < 0) {
             SendMessageA(modelCombo, CB_SETCURSEL, 0, 0);
@@ -273,7 +225,7 @@ void SyncAccessoryEditPanel(MMDApp* app) {
 
     char text[104];
     for (int lane = 0; lane < 3; ++lane) {
-        sprintf_s(text, sizeof(text), "%3.4f", static_cast<double>(accessory->position[lane]));
+        sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(accessory->position[lane]));
         ReplaceEditText(main, panel::kAccPosXEdit + lane, text);
 #if defined(_M_X64)
         // Original x64: divss, mulss, then conversion for the printf argument.
@@ -282,12 +234,12 @@ void SyncAccessoryEditPanel(MMDApp* app) {
         const double degrees =
             static_cast<double>(accessory->rotation[lane]) / 3.141592025756836 * 180.0;
 #endif
-        sprintf_s(text, sizeof(text), "%3.4f", degrees);
+        sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(degrees));
         ReplaceEditText(main, panel::kAccRotXEdit + lane, text);
     }
-    sprintf_s(text, sizeof(text), "%3.4f", static_cast<double>(accessory->scale));
+    sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(accessory->scale));
     ReplaceEditText(main, panel::kAccScaleEdit, text);
-    sprintf_s(text, sizeof(text), "%3.2f", static_cast<double>(accessory->opacity));
+    sprintf_s(text, sizeof(text), "%3.2f", PanelDecimal(accessory->opacity));
     ReplaceEditText(main, panel::kAccOpacityEdit, text);
 }
 
@@ -302,56 +254,8 @@ void RestoreLoadedAccessorySelection(MMDApp& app) {
     const HWND main = app.MainWindow();
     SendDlgItemMessageA(main, panel::kAccessoryCombo, CB_SETCURSEL, accessory->order, 0);
     if (const auto* parent = AccessoryParentModel(app, *accessory))
-        AppendAccessoryParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent);
+        AppendParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent, false);
     SyncAccessoryEditPanel(&app);
-}
-
-// VA 0x00411DF0 - self-shadow track's "register" backend:
-// exact-hit overwrite or free-slot splice of the 24-byte shadow key carrying
-// the current shadow mode (this+0xA0B10) and interval (this+0xA0B0C).
-void RegisterSelfShadowState(MMDApp* app, int frameValue) {
-    if (app == nullptr || frameValue < 0)
-        return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->ShadowKeys());
-    if (keys == nullptr)
-        return;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameValue);
-    const std::uint32_t current = FindKeyAtOrAfter(keys, 6, frame);
-    std::uint32_t* currentRecord = keys + current * 6;
-
-    if (currentRecord[0] == frame) {
-        reinterpret_cast<std::uint8_t*>(currentRecord)[12] =
-            static_cast<std::uint8_t>(app->SelfShadowMode());
-        *reinterpret_cast<float*>(currentRecord + 4) = app->state.selfShadowDistance;
-        reinterpret_cast<std::uint8_t*>(currentRecord)[20] = 1;
-        return;
-    }
-
-    std::uint32_t freeIndex = 1;
-    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex * 6] != 0)
-        ++freeIndex;
-    if (freeIndex >= mdl::kTimelineKeyCapacity) {
-        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
-        return;
-    }
-
-    std::uint32_t* added = keys + freeIndex * 6;
-    if (currentRecord[0] < frame) {
-        currentRecord[2] = freeIndex;
-        added[1] = current;
-    } else {
-        const std::uint32_t previous = currentRecord[1];
-        keys[previous * 6 + 2] = freeIndex;
-        added[1] = previous;
-        currentRecord[1] = freeIndex;
-        added[2] = current;
-    }
-    added[0] = frame;
-    reinterpret_cast<std::uint8_t*>(added)[12] = static_cast<std::uint8_t>(app->SelfShadowMode());
-    *reinterpret_cast<float*>(added + 4) = app->state.selfShadowDistance;
-    reinterpret_cast<std::uint8_t*>(added)[20] = 1;
-    if (frame > app->state.lastRegisteredFrame)
-        app->state.lastRegisteredFrame = frame;
 }
 
 } // namespace mikudancestudio

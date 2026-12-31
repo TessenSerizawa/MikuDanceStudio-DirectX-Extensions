@@ -83,7 +83,8 @@ add_library(mikudancestudio_core STATIC
     src/main/charset_conv.cpp
     src/math/color_lerp.cpp
     src/math/math_runtime.cpp
-    src/window/path_utils.cpp
+    src/window/file_dialog.cpp
+    src/window/file_input.cpp
     src/window/window_init.cpp
     src/window/ui_init.cpp
     src/window/ui_font.cpp
@@ -92,21 +93,22 @@ add_library(mikudancestudio_core STATIC
     src/window/wndproc_aux_windows.cpp
     src/window/command_dispatch.cpp
     src/window/frame_line_edit.cpp
-    src/window/accessory_paste.cpp
     src/media/wave_audio.cpp
     src/media/media_decode.cpp
     src/media/wave_data_chunk.cpp
     src/media/media_load.cpp
-    src/window/command_impl.cpp
+    src/window/command_files.cpp
     src/app/frame_driver.cpp
     src/app/playback_catchup.cpp
     src/app/playback_state.cpp
     src/app/timeline_advance.cpp
+    src/app/bone_selection.cpp
     src/app/frame_modes.cpp
     src/app/frame_modes_bone.cpp
     src/app/key_ladder.cpp
     src/app/pump_edit_keys.cpp
     src/app/pump_navigation.cpp
+    src/physics/model_physics.cpp
     src/physics/physics_create.cpp
     src/physics/physics_frame.cpp
     src/physics/scene_create.cpp
@@ -122,10 +124,14 @@ add_library(mikudancestudio_core STATIC
     src/render/frame_scene.cpp
     src/render/sprite_overlay.cpp
     src/render/overlay_producers.cpp
+    src/render/capture.cpp
     src/render/capture_downsample.cpp
+    src/app/image_capture.cpp
+    src/render/camera.cpp
     src/render/debug_geometry.cpp
     src/render/accessory.cpp
     src/render/model_renderers.cpp
+    src/render/shadow_map.cpp
     src/render/bg_overlay.cpp
     src/render/video_upload.cpp
     src/render/device_reset.cpp
@@ -138,13 +144,12 @@ add_library(mikudancestudio_core STATIC
     src/model/pmd_load.cpp
     src/model/model_validate.cpp
     src/model/bone_transform.cpp
+    src/model/model_keyframe.cpp
     src/model/model_keyframe_advance.cpp
     src/model/model_keyframe_edit.cpp
     src/model/model_key_reduction.cpp
     src/model/bone_edit_undo.cpp
     src/model/model_frame_seek.cpp
-    src/model/vmd_load.cpp
-    src/model/track_apply.cpp
     src/model/key_registrars.cpp
     src/model/morph_apply.cpp
     src/model/model_skinning.cpp
@@ -155,13 +160,13 @@ add_library(mikudancestudio_core STATIC
     src/model/add_model.cpp
     src/model/model_query_helpers.cpp
     src/model/model_dispose.cpp
+    src/model/model_physics.cpp
+    src/model/model_geometry.cpp
     src/model/bone_sort.cpp
     src/model/post_load_init.cpp
     src/render/fill_panel.cpp
     src/window/wm_paint.cpp
     src/window/ui_timeline_gfx.cpp
-    src/window/ui_control_text.cpp
-    src/window/ui_ctlcolor.cpp
     src/window/ui_edit_commit.cpp
     src/window/dialog_procs.cpp
     src/window/frame_range_apply.cpp
@@ -186,10 +191,11 @@ add_library(mikudancestudio_core STATIC
     src/app/media_export_util.cpp
     src/window/long_path.cpp
     src/io/pmd_save.cpp
-    src/io/io_device_helpers.cpp
     src/io/vpd_file.cpp
+    src/io/vmd_load.cpp
     src/io/vmd_save.cpp
-    src/io/pmm_load_dispatch.cpp
+    src/io/pmm_project.cpp
+    src/io/pmm_scene.cpp
     src/io/pmm_load_v2.cpp
     src/io/pmm_playback_options.cpp
     src/io/pmm_load_v1.cpp
@@ -198,14 +204,15 @@ add_library(mikudancestudio_core STATIC
     src/window/ui_refresh.cpp
     src/window/ui_notify.cpp
     src/window/ui_hscroll.cpp
-    src/window/ui_dropfiles.cpp
     src/window/ui_panel_sweep.cpp
       src/window/ui_view_refresh.cpp
       src/window/ui_model_reload.cpp
-      src/window/ui_selection_reeval.cpp
+    src/window/interpolation_panel.cpp
     src/window/ui_editor_click.cpp
+    src/window/timeline_drag.cpp
     src/window/timeline_selection.cpp
     src/window/ui_frame_step.cpp
+    src/window/keyframe_navigation.cpp
     src/window/ui_frame_refresh.cpp
     src/window/ui_mousemove.cpp
     src/window/ui_windowsize.cpp
@@ -240,20 +247,17 @@ add_library(mikudancestudio_core STATIC
     src/window/bone_pose_clipboard.cpp
     src/window/bone_pose_edit.cpp
     src/window/command_frame_register.cpp
+    src/window/command_viewport.cpp
     src/features/dialog_helpers.cpp
     src/features/audio_pose_helpers.cpp
     src/render/draw_glyph.cpp
+    src/render/texture_cache.cpp
     src/render/toon_textures.cpp
     src/render/scene_font.cpp
-    src/render/mme/mme_bridge.cpp
     src/exports/effect_api.cpp
-    src/app/late_ports.cpp
 )
 
 target_include_directories(mikudancestudio_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# Host integration surface for embedded MMEffect (mme_bridge -> MmeHost* declarations).
-target_include_directories(mikudancestudio_core PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include)
 target_link_libraries(mikudancestudio_core PUBLIC
     BULLET275::BULLET275
     user32      # RegisterClass / CreateWindow / MessageBox
@@ -370,6 +374,7 @@ endfunction()
 option(MIKUDANCESTUDIO_DIAG
        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
 if (MIKUDANCESTUDIO_DIAG)
+    target_sources(mikudancestudio_core PRIVATE src/app/frame_capture_diagnostics.cpp)
     target_compile_definitions(mikudancestudio_core PUBLIC MIKUDANCESTUDIO_DIAG=1)
 endif()
 
@@ -432,11 +437,10 @@ add_library(MMDxShow SHARED
     src/mmdxshow/source_base.cpp
     src/mmdxshow/push_source.cpp
     src/mmdxshow/push_pin.cpp
-    src/mmdxshow/guids.cpp
 )
 target_include_directories(MMDxShow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow)
 target_link_libraries(MMDxShow PRIVATE
-    kernel32 advapi32 gdi32 user32 ole32 uuid
+    kernel32 advapi32 gdi32 user32 ole32 uuid strmiids
 )
 target_link_options(MMDxShow PRIVATE
     "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow/MMDxShow.def")
@@ -446,7 +450,9 @@ set_target_properties(MMDxShow PROPERTIES
 
 # Effect engine linked directly into the host; no proxy or injection DLL.
 include(cmake/D3dxRuntime.cmake)
+target_link_libraries(mikudancestudio_core PUBLIC D3DXRuntime)
 add_library(MMEffect STATIC
+    src/render/mme/mme_bridge.cpp
     third_party/mmeffect/src/mme_host.cpp
     third_party/mmeffect/src/mmhack/mmhack_registry.cpp
     third_party/mmeffect/src/mmhack/mmhack_material.cpp
@@ -454,11 +460,14 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmhack/mmhack_lightmatrix.cpp
     third_party/mmeffect/src/mmhack/mmhack_getters.cpp
     third_party/mmeffect/src/mmeffect/anime_texture.cpp
+    third_party/mmeffect/src/mmeffect/texture_value.cpp
     third_party/mmeffect/src/mmeffect/callbacks.cpp
     third_party/mmeffect/src/mmeffect/effect_engine.cpp
     third_party/mmeffect/src/mmeffect/emm_manager.cpp
     third_party/mmeffect/src/mmeffect/ini_file.cpp
     third_party/mmeffect/src/mmeffect/material_bind.cpp
+    third_party/mmeffect/src/mmeffect/effect_parameters.cpp
+    third_party/mmeffect/src/mmeffect/control_object.cpp
     third_party/mmeffect/src/mmeffect/mme_context.cpp
     third_party/mmeffect/src/mmeffect/mme_dlg.cpp
     third_party/mmeffect/src/mmeffect/mme_globals.cpp
@@ -467,9 +476,13 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmeffect/mme_util.cpp
     third_party/mmeffect/src/mmeffect/model_data.cpp
     third_party/mmeffect/src/mmeffect/pass_planner.cpp
+    third_party/mmeffect/src/mmeffect/render_plan.cpp
     third_party/mmeffect/src/mmeffect/render_snapshot.cpp
+    third_party/mmeffect/src/mmeffect/sas_script.cpp
     third_party/mmeffect/src/mmeffect/sas_exec.cpp
     third_party/mmeffect/src/mmeffect/sas_interpreter.cpp
+    third_party/mmeffect/src/mmeffect/sas_parameters.cpp
+    third_party/mmeffect/src/mmeffect/sas_resources.cpp
 )
 target_include_directories(MMEffect PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include
@@ -492,24 +505,32 @@ target_link_libraries(MMEffect PRIVATE
     advapi32
 )
 target_link_libraries(MMEffect PRIVATE mikudancestudio_d3d9rhi) # SM6 effects (FxEffect)
-target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
+option(MIKUDANCESTUDIO_EMBED_MME "Link the MMEffect runtime into the application" ON)
+if(NOT MIKUDANCESTUDIO_EMBED_MME)
+    message(FATAL_ERROR "The DX11 / DX12 extensions need MIKUDANCESTUDIO_EMBED_MME=ON")
+endif()
+if(MIKUDANCESTUDIO_EMBED_MME)
+    target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
 
-# Resource IDs are distinct from the host. Icon child IDs are explicit too.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(MME_ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res)
-add_custom_command(
-    OUTPUT ${MME_ICON_RES}
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_mme_icon.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include/mme_resources.h
-            ${MME_ICON_RES}
-    DEPENDS scripts/gen_mme_icon.py scripts/gen_resources.py
-            third_party/mmeffect/res/res_mme.ico
-            third_party/mmeffect/include/mme_resources.h
-    VERBATIM)
-target_sources(MikuDanceStudio PRIVATE
-    third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
-target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+    # Resource IDs are distinct from the host. Icon child IDs are explicit too.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(MME_ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res)
+    add_custom_command(
+        OUTPUT ${MME_ICON_RES}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_mme_icon.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include/mme_resources.h
+                ${MME_ICON_RES}
+        DEPENDS scripts/gen_mme_icon.py scripts/gen_resources.py
+                third_party/mmeffect/res/res_mme.ico
+                third_party/mmeffect/include/mme_resources.h
+        VERBATIM)
+    target_sources(MikuDanceStudio PRIVATE
+        third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
+    target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+else()
+    target_sources(MikuDanceStudio PRIVATE src/render/mme/native_d3d.cpp)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -566,7 +587,7 @@ if(BUILD_TESTING)
     add_test(NAME scene_order COMMAND scene_order_test)
     option(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY
         "Register historical MMD bitwise physics checks for the upstream Bullet build" OFF)
-    add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/model/vmd_load.cpp)
+    add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/io/vmd_load.cpp)
     target_include_directories(vmd_record_decode_test PRIVATE include)
     target_link_libraries(vmd_record_decode_test PRIVATE user32)
     add_test(NAME vmd_record_decode COMMAND vmd_record_decode_test)
@@ -593,7 +614,7 @@ if(BUILD_TESTING)
     add_dependencies(mmdxshow_protocol_test MMDxShow)
     add_test(NAME mmdxshow_protocol COMMAND mmdxshow_protocol_test $<TARGET_FILE:MMDxShow>)
     add_executable(model_frame_seek_test tests/model_frame_seek_test.cpp
-        src/model/model_frame_seek.cpp)
+        src/model/model_frame_seek.cpp src/model/model_keyframe.cpp)
     target_include_directories(model_frame_seek_test PRIVATE include)
     add_test(NAME model_frame_seek COMMAND model_frame_seek_test)
     add_executable(model_playback_physics_test tests/model_playback_physics_test.cpp)
@@ -657,13 +678,21 @@ if(BUILD_TESTING)
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(native_host_query_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
-    add_executable(mmh_host_parity_test tests/mmh_host_parity_test.cpp tests/mmh_oracle_host.cpp)
+    add_executable(mmh_host_parity_test tests/mmh_host_parity_test.cpp tests/mmh_oracle_host.cpp
+        tests/mmh_texture_registry.cpp)
+    add_test(NAME mmh_texture_registry COMMAND mmh_host_parity_test --registry)
     target_include_directories(mmh_host_parity_test PRIVATE third_party/mmeffect/include third_party/mmeffect/src third_party/mmeffect/src/mmhack third_party/mmeffect/src/mmeffect)
     target_link_libraries(mmh_host_parity_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
     target_compile_definitions(mmh_host_parity_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(mmh_host_parity_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
+    target_link_options(mmh_host_parity_test PRIVATE /MANIFEST:NO
+        "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}")
+    foreach(scenario late early file)
+        add_test(NAME mmh_toon_${scenario} COMMAND mmh_host_parity_test --toon ${scenario})
+        set_tests_properties(mmh_toon_${scenario} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+    endforeach()
     add_test(NAME mmh_host_parity COMMAND mmh_host_parity_test)
     add_test(NAME mmh_host_pmx_parity COMMAND mmh_host_parity_test --pmx 1)
     set_tests_properties(mmh_host_parity mmh_host_pmx_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
@@ -674,14 +703,15 @@ if(BUILD_TESTING)
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(native_host_render_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
-    add_executable(native_scene_render_test tests/native_scene_render_test.cpp tests/mme_native_oracle.cpp)
+    add_executable(native_scene_render_test tests/native_scene_render_test.cpp tests/mme_native_oracle.cpp
+        tests/mme_dialog_fixture.cpp third_party/mmeffect/res/MMEffect.rc)
     target_include_directories(native_scene_render_test PRIVATE third_party/mmeffect/include third_party/mmeffect/src third_party/mmeffect/src/mmhack third_party/mmeffect/src/mmeffect)
     target_link_libraries(native_scene_render_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
     target_compile_definitions(native_scene_render_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(native_scene_render_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
-    set(MDS_ORIGINAL_MMD_EXE "" CACHE FILEPATH "Optional original MMD executable for native rendering comparisons")
+    set(MDS_ORIGINAL_MMD_EXE "" CACHE FILEPATH "Optional original MMD executable for native comparisons")
     add_executable(draw_glyph_test tests/draw_glyph_test.cpp)
     target_link_libraries(draw_glyph_test PRIVATE mikudancestudio_core bcrypt)
     add_test(NAME draw_glyph COMMAND draw_glyph_test)
@@ -696,11 +726,72 @@ if(BUILD_TESTING)
     set_tests_properties(file_dialog_filter PROPERTIES TIMEOUT 60)
     if(MDS_ORIGINAL_MMD_EXE)
         set(original_mmd_launcher)
+        target_compile_definitions(file_dialog_filter_test PRIVATE MDS_COMPARE_FILE_INPUT)
+        target_link_libraries(file_dialog_filter_test PRIVATE bcrypt)
+        add_executable(global_key_reference_test tests/global_key_reference_test.cpp)
+        target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        add_executable(bone_transform_reference_test tests/bone_transform_reference_test.cpp)
+        add_executable(viewport_reference_test tests/viewport_reference_test.cpp)
+        target_link_libraries(viewport_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        add_executable(model_playback_reference_test tests/model_playback_reference_test.cpp)
+        add_executable(enhanced_model_reference_test tests/enhanced_model_reference_test.cpp)
+        target_link_libraries(enhanced_model_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        add_dependencies(enhanced_model_reference_test MikuDanceStudio)
+        add_executable(motion_file_reference_test tests/motion_file_reference_test.cpp)
+        add_executable(editor_reference_test tests/editor_reference_test.cpp)
+        target_link_libraries(editor_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_link_libraries(motion_file_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_link_libraries(model_playback_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_link_libraries(bone_transform_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(bone_transform_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(viewport_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(model_playback_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(enhanced_model_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(motion_file_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(editor_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(file_dialog_filter_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
+        add_test(NAME host_query_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:native_host_query_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME file_input_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:file_dialog_filter_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(file_input_native PROPERTIES TIMEOUT 90)
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME global_key_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --tracks)
+        add_test(NAME keyboard_poll_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --keyboard)
+        set_tests_properties(global_key_native keyboard_poll_native PROPERTIES TIMEOUT 60)
+        add_test(NAME model_playback_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:model_playback_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(model_playback_native PROPERTIES TIMEOUT 60)
+        add_test(NAME enhanced_model_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:enhanced_model_reference_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(enhanced_model_native PROPERTIES TIMEOUT 180)
+        add_test(NAME motion_file_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:motion_file_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(motion_file_native PROPERTIES TIMEOUT 60)
+        add_test(NAME editor_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME global_edit_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --global)
+        add_test(NAME timeline_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --timeline)
+        add_test(NAME viewport_history_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --viewport)
+        add_test(NAME curve_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --curves)
+        add_test(NAME transition_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --transitions)
+        add_test(NAME messages_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --messages)
+        set_tests_properties(editor_native global_edit_native timeline_native viewport_history_native curve_native transition_native messages_native PROPERTIES TIMEOUT 90)
+        add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME viewport_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:viewport_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     endif()
@@ -712,6 +803,18 @@ if(BUILD_TESTING)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             list(APPEND native_scene_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
+        function(add_native_mmh_case name)
+            add_test(NAME native_mmh_${name}
+                COMMAND ${native_scene_launcher} $<TARGET_FILE:mmh_host_parity_test>
+                    --original ${MDS_ORIGINAL_MMD_EXE}
+                    --mmhack ${MDS_ORIGINAL_MME_DIR}/MMHack.dll ${ARGN})
+            set_tests_properties(native_mmh_${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        endfunction()
+        add_native_mmh_case(host_pmd)
+        add_native_mmh_case(host_pmx --pmx 1)
+        foreach(scenario late early file)
+            add_native_mmh_case(toon_${scenario} --toon ${scenario})
+        endforeach()
         add_test(NAME native_scene_render
             COMMAND ${native_scene_launcher} $<TARGET_FILE:native_scene_render_test>
                 --original ${MDS_ORIGINAL_MMD_EXE}
@@ -762,6 +865,49 @@ if(BUILD_TESTING)
     target_link_libraries(d3d_device_creation_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME d3d_device_creation COMMAND d3d_device_creation_test)
     set_tests_properties(d3d_device_creation PROPERTIES TIMEOUT 30)
+
+    add_executable(wave_playback_test tests/wave_playback_test.cpp)
+    target_link_libraries(wave_playback_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME wave_pcm COMMAND wave_playback_test --pcm)
+    add_test(NAME wave_playback COMMAND wave_playback_test)
+    set_tests_properties(wave_playback PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+    add_executable(image_capture_test tests/image_capture_test.cpp)
+    target_link_libraries(image_capture_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME image_capture COMMAND image_capture_test)
+    set_tests_properties(image_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        function(add_recording_audit target)
+            add_executable(${target} EXCLUDE_FROM_ALL
+                tests/recording_resource_audit.cpp
+                third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES}
+                ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def)
+            target_include_directories(${target} PRIVATE third_party/mmeffect/src/mmeffect)
+            target_link_libraries(${target} PRIVATE mikudancestudio_core MMEffect dsound winmm)
+            target_link_options(${target} PRIVATE /MANIFEST:NO
+                "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}" "${MME_ICON_RES}")
+            add_dependencies(${target} MMDxShow)
+        endfunction()
+        add_recording_audit(recording_resource_audit)
+        add_recording_audit(recording_target_audit)
+        target_sources(recording_target_audit PRIVATE tests/mme_oracle_host.cpp tests/mme_native_oracle.cpp)
+        target_compile_definitions(recording_target_audit PRIVATE MDS_RECORDING_TARGETS)
+        target_include_directories(recording_target_audit PRIVATE third_party/mmeffect/src third_party/mmeffect/src/mmhack)
+        target_link_libraries(recording_target_audit PRIVATE bcrypt)
+        add_executable(mme_filter_replay EXCLUDE_FROM_ALL tests/mme_filter_replay.cpp)
+        target_link_libraries(mme_filter_replay PRIVATE windowsapp d3d9 user32)
+        set(MDS_AUDIT_DETOURS "" CACHE PATH "Optional Microsoft Detours build for x64 resource profiling")
+        if(MDS_AUDIT_DETOURS AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            add_recording_audit(recording_stack_audit)
+            target_sources(recording_stack_audit PRIVATE tests/recording_stacks.cpp)
+            target_compile_definitions(recording_stack_audit PRIVATE MDS_RECORDING_STACKS)
+            target_include_directories(recording_stack_audit PRIVATE "${MDS_AUDIT_DETOURS}/include")
+            target_link_libraries(recording_stack_audit PRIVATE
+                "${MDS_AUDIT_DETOURS}/lib.X64/detours.lib" ntdll)
+            target_link_options(recording_stack_audit PRIVATE /MAP)
+        endif()
+    endif()
 
     # DX9 / DX11 / DX12 backend selection (docs/DX11_DX12_PORTING.md).
     add_executable(render_backend_test tests/render_backend_test.cpp src/render/render_backend.cpp)
@@ -836,8 +982,26 @@ if(BUILD_TESTING)
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
+    add_test(NAME avi_graph COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --graph)
+    add_test(NAME avi_graph_repeat COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --repeat)
+    set_tests_properties(avi_graph_repeat PROPERTIES TIMEOUT 90)
+    add_test(NAME avi_graph_stop COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --stop)
+    set_tests_properties(avi_graph avi_graph_stop PROPERTIES TIMEOUT 30)
     add_test(NAME avi_recording COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
     set_tests_properties(avi_recording PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+    if(MDS_ORIGINAL_MMD_EXE)
+        get_filename_component(original_mmd_dir "${MDS_ORIGINAL_MMD_EXE}" DIRECTORY)
+        set(original_filter "${original_mmd_dir}/Data/MMDxShow.dll")
+        if(EXISTS "${original_filter}")
+            add_test(NAME mmdxshow_protocol_native COMMAND mmdxshow_protocol_test "${original_filter}")
+            add_test(NAME avi_graph_native COMMAND avi_recording_test
+                     $<TARGET_FILE:MikuDanceStudio> "${original_filter}" --graph)
+            set_tests_properties(avi_graph_native PROPERTIES TIMEOUT 30)
+            add_test(NAME avi_original_filter COMMAND avi_recording_test
+                     $<TARGET_FILE:MikuDanceStudio> "${original_filter}")
+            set_tests_properties(avi_original_filter PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        endif()
+    endif()
 
     add_library(nvapi_fixture SHARED tests/nvapi_fixture.cpp)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -879,16 +1043,37 @@ if(BUILD_TESTING)
     target_compile_definitions(scene_effect_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME scene_effect_gpu COMMAND scene_effect_gpu_test)
     set_tests_properties(scene_effect_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
+    foreach(scene_test IN ITEMS scene_sampling scene_blending scene_shadows)
+        add_executable(${scene_test}_test tests/${scene_test}_test.cpp)
+        target_include_directories(${scene_test}_test PRIVATE third_party/mmeffect/src/mmeffect)
+        target_link_libraries(${scene_test}_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_compile_definitions(${scene_test}_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME ${scene_test} COMMAND ${scene_test}_test)
+        set_tests_properties(${scene_test} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        if(MDS_ORIGINAL_MMD_EXE)
+            add_test(NAME ${scene_test}_native COMMAND ${original_mmd_launcher}
+                $<TARGET_FILE:${scene_test}_test> --original ${MDS_ORIGINAL_MMD_EXE})
+            if(scene_test STREQUAL "scene_sampling")
+                set_tests_properties(scene_sampling_native PROPERTIES TIMEOUT 30)
+            else()
+                set_tests_properties(${scene_test}_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+            endif()
+        endif()
+    endforeach()
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         # Leave the non-relocatable original x86 EXE's 0x400000..0x5A3000 free.
-        target_link_options(scene_render_gpu_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
-        target_link_options(scene_effect_gpu_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        foreach(scene_test IN ITEMS scene_render_gpu scene_effect_gpu scene_sampling scene_blending scene_shadows)
+            target_link_options(${scene_test}_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endforeach()
     endif()
     add_executable(scene_mme_gpu_test tests/scene_mme_gpu_test.cpp tests/mme_oracle_host.cpp tests/mme_native_oracle.cpp)
     target_include_directories(scene_mme_gpu_test PRIVATE third_party/mmeffect/src third_party/mmeffect/src/mmhack third_party/mmeffect/src/mmeffect)
     target_link_libraries(scene_mme_gpu_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
     target_compile_definitions(scene_mme_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME scene_mme_gpu COMMAND scene_mme_gpu_test)
+    add_test(NAME scene_mme_targets COMMAND scene_mme_gpu_test --targets-only)
+    set_tests_properties(scene_mme_targets PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     set_tests_properties(scene_mme_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
     add_executable(model_file_io_test tests/model_file_io_test.cpp)
     target_include_directories(model_file_io_test PRIVATE src/io)
@@ -910,6 +1095,49 @@ if(BUILD_TESTING)
     target_link_libraries(scene_roundtrip_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME scene_roundtrip COMMAND scene_roundtrip_test)
     set_tests_properties(scene_roundtrip PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+    if(MDS_ORIGINAL_MMD_EXE)
+        target_compile_definitions(scene_roundtrip_test PRIVATE MDS_COMPARE_PROJECTS)
+        target_link_libraries(scene_roundtrip_test PRIVATE bcrypt)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(scene_roundtrip_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        add_test(NAME project_roundtrip_native COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare_project_saves.py
+                 ${original_mmd_launcher} $<TARGET_FILE:scene_roundtrip_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(project_roundtrip_native PROPERTIES TIMEOUT 120)
+
+        add_executable(project_playback_test tests/project_playback_test.cpp)
+        add_dependencies(project_playback_test MikuDanceStudio MMDxShow)
+        target_link_libraries(project_playback_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_compile_definitions(project_playback_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(project_playback_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        add_test(NAME project_playback_numeric COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE} --numeric)
+        add_test(NAME project_playback_native COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(project_playback_numeric project_playback_native PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME project_recording_native COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                 --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
+        add_test(NAME project_recording_numeric COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                 --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --numeric)
+        set_tests_properties(project_recording_native project_recording_numeric PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        foreach(rate IN ITEMS 24 60)
+            add_test(NAME project_recording_${rate}fps COMMAND ${original_mmd_launcher}
+                     $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                     --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --fps ${rate})
+            set_tests_properties(project_recording_${rate}fps PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
+        if(EXISTS "${original_filter}")
+            add_test(NAME project_recording_original_filter COMMAND ${original_mmd_launcher}
+                     $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                     --avi $<TARGET_FILE:MikuDanceStudio> "${original_filter}")
+            set_tests_properties(project_recording_original_filter PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
+
 
     # Extensions: undo of scene and morph keys, the extras menu, several scenes, sound
     # and video formats, and damaged projects.
@@ -925,7 +1153,17 @@ if(BUILD_TESTING)
     add_test(NAME scene_reset COMMAND scene_reset_test)
     set_tests_properties(scene_reset PROPERTIES TIMEOUT 90)
     add_executable(physics_trajectory_test tests/physics_trajectory_test.cpp)
+    target_compile_definitions(physics_trajectory_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(physics_trajectory_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    if(MDS_ORIGINAL_MMD_EXE)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(physics_trajectory_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        add_test(NAME physics_sync_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:physics_trajectory_test> --original ${MDS_ORIGINAL_MMD_EXE} --sync 1)
+        set_tests_properties(physics_sync_native PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 180 LABELS physics_reference)
+    endif()
     add_executable(physics_tolerance_test tests/physics_tolerance_test.cpp)
     add_test(NAME physics_tolerance COMMAND physics_tolerance_test)
     add_test(NAME physics_trajectory COMMAND physics_trajectory_test --reference-prefix 0)
@@ -1010,7 +1248,7 @@ if(BUILD_TESTING)
     target_link_libraries(model_key_selection_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME model_key_selection COMMAND model_key_selection_test)
     add_executable(morph_navigation_test tests/morph_navigation_test.cpp
-        src/app/app_utilities.cpp)
+        src/window/keyframe_navigation.cpp)
     target_include_directories(morph_navigation_test PRIVATE include)
     target_compile_options(morph_navigation_test PRIVATE /Gy)
     target_link_options(morph_navigation_test PRIVATE /OPT:REF)
@@ -1046,18 +1284,16 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_executable(accessory_selection_test tests/accessory_selection_test.cpp
-        src/app/app_utilities.cpp src/window/ui_refresh.cpp)
+        src/window/keyframe_navigation.cpp src/window/ui_refresh.cpp)
     target_include_directories(accessory_selection_test PRIVATE include)
     target_compile_options(accessory_selection_test PRIVATE /Gy)
     target_link_options(accessory_selection_test PRIVATE /OPT:REF)
     target_link_libraries(accessory_selection_test PRIVATE user32)
     add_test(NAME accessory_selection COMMAND accessory_selection_test)
     add_executable(edit_target_layout_test tests/edit_target_layout_test.cpp
-        src/window/ui_init.cpp src/model/model_query_helpers.cpp)
+        src/model/model_query_helpers.cpp)
     target_include_directories(edit_target_layout_test PRIVATE include)
-    target_compile_options(edit_target_layout_test PRIVATE /Gy)
-    target_link_options(edit_target_layout_test PRIVATE /OPT:REF)
-    target_link_libraries(edit_target_layout_test PRIVATE user32 dsound D3DXRuntime)
+    target_link_libraries(edit_target_layout_test PRIVATE user32)
     add_test(NAME edit_target_layout COMMAND edit_target_layout_test)
     add_executable(physics_floor_test tests/physics_floor_test.cpp)
     target_link_libraries(physics_floor_test PRIVATE mikudancestudio_core MMEffect dsound)
@@ -1068,7 +1304,7 @@ if(BUILD_TESTING)
     target_link_libraries(frame_state_dump_test PRIVATE user32)
     add_test(NAME frame_state_dump COMMAND frame_state_dump_test)
     add_executable(bone_mirror_paste_test tests/bone_mirror_paste_test.cpp
-        src/window/bone_pose_clipboard.cpp src/window/accessory_paste.cpp
+        src/window/bone_pose_clipboard.cpp
         src/window/bone_pose_edit.cpp src/model/bone_edit_undo.cpp
         src/model/model_keyframe_edit.cpp)
     target_include_directories(bone_mirror_paste_test PRIVATE include)
@@ -1095,21 +1331,27 @@ if(BUILD_TESTING)
     add_executable(accessory_playback_test tests/accessory_playback_test.cpp)
     target_link_libraries(accessory_playback_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME accessory_playback COMMAND accessory_playback_test)
-    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    if(MDS_ORIGINAL_MMD_EXE OR CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_executable(accessory_playback_reference_test tests/accessory_playback_reference_test.cpp)
         target_link_libraries(accessory_playback_reference_test PRIVATE
             mikudancestudio_core MMEffect dsound bcrypt)
+        if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(accessory_playback_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        if(MDS_ORIGINAL_MMD_EXE)
+            add_test(NAME accessory_playback_native COMMAND ${original_mmd_launcher}
+                $<TARGET_FILE:accessory_playback_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        endif()
     endif()
-    add_executable(mme_anime_timeline_test tests/mme_anime_timeline_test.cpp)
-    target_include_directories(mme_anime_timeline_test PRIVATE
-        third_party/mmeffect/include third_party/mmeffect/src/mmhack)
-    target_link_libraries(mme_anime_timeline_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME mme_anime_timeline COMMAND mme_anime_timeline_test)
-    add_executable(mme_anime_recovery_test tests/mme_anime_recovery_test.cpp)
-    target_include_directories(mme_anime_recovery_test PRIVATE
-        third_party/mmeffect/include third_party/mmeffect/src/mmhack)
-    target_link_libraries(mme_anime_recovery_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME mme_anime_recovery COMMAND mme_anime_recovery_test)
+    foreach(name IN ITEMS mme_anime_timeline mme_anime_recovery mme_animated_texture_gpu)
+        add_executable(${name}_test tests/${name}_test.cpp)
+        target_include_directories(${name}_test PRIVATE
+            third_party/mmeffect/include third_party/mmeffect/src/mmeffect third_party/mmeffect/src/mmhack)
+        target_link_libraries(${name}_test PRIVATE mikudancestudio_core MMEffect dsound)
+        add_test(NAME ${name} COMMAND ${name}_test)
+    endforeach()
+    target_compile_definitions(mme_animated_texture_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(mme_animated_texture_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_posteffect_message_test tests/mme_posteffect_message_test.cpp)
     target_include_directories(mme_posteffect_message_test PRIVATE
         third_party/mmeffect/include third_party/mmeffect/src/mmhack)
@@ -1161,11 +1403,29 @@ if(BUILD_TESTING)
     add_test(NAME physics_gizmo_reset_gpu COMMAND physics_gizmo_reset_test)
     set_tests_properties(physics_gizmo_reset_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_regression tests/mme_regression.cpp)
+    add_executable(mme_ui_lifetime_test tests/mme_ui_lifetime_test.cpp tests/mme_native_oracle.cpp
+        third_party/mmeffect/res/MMEffect.rc)
+    target_include_directories(mme_ui_lifetime_test PRIVATE third_party/mmeffect/src/mmeffect
+        third_party/mmeffect/src/mmhack third_party/mmeffect/include)
+    target_link_libraries(mme_ui_lifetime_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    if(MDS_ORIGINAL_MME_DIR)
+        add_test(NAME mme_settings_native COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare_mme_settings.py
+            $<TARGET_FILE:mme_ui_lifetime_test> ${MDS_ORIGINAL_MME_DIR}/MMEffect.dll)
+        set_tests_properties(mme_settings_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
+    add_test(NAME mme_ui_lifetime COMMAND mme_ui_lifetime_test)
+    add_test(NAME mme_device_lifetime_gpu COMMAND mme_ui_lifetime_test --device)
+    set_tests_properties(mme_device_lifetime_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_initialization_test tests/mme_initialization_test.cpp)
     target_include_directories(mme_initialization_test PRIVATE third_party/mmeffect/include)
     add_executable(mme_host_object_cache_test tests/mme_host_object_cache_test.cpp)
     target_include_directories(mme_host_object_cache_test PRIVATE third_party/mmeffect/include)
     add_test(NAME mme_host_object_cache COMMAND mme_host_object_cache_test)
+    add_executable(mme_model_lifetime_test tests/mme_model_lifetime_test.cpp)
+    target_include_directories(mme_model_lifetime_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(mme_model_lifetime_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME mme_model_lifetime COMMAND mme_model_lifetime_test)
     add_executable(mme_effect_mapping_test tests/mme_effect_mapping_test.cpp)
     target_include_directories(mme_effect_mapping_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(mme_effect_mapping_test PRIVATE mikudancestudio_core MMEffect dsound)
@@ -1177,6 +1437,11 @@ if(BUILD_TESTING)
     set_tests_properties(mme_effect_path PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_test(NAME mme_effect_path_compiler COMMAND mme_effect_path_test --compiler)
     set_tests_properties(mme_effect_path_compiler PROPERTIES LABELS cpu_no_windows TIMEOUT 90)
+    add_executable(mme_sas_resources_test tests/mme_sas_resources_test.cpp)
+    target_include_directories(mme_sas_resources_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(mme_sas_resources_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME mme_sas_resources_gpu COMMAND mme_sas_resources_test)
+    set_tests_properties(mme_sas_resources_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_technique_validation_test tests/mme_technique_validation_test.cpp)
     target_include_directories(mme_technique_validation_test PRIVATE
         third_party/mmeffect/include third_party/mmeffect/src/mmhack
@@ -1187,10 +1452,19 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_freeze_scene_compare.py)
     add_test(NAME gui_export_comparison COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_gui_exports.py)
+    add_executable(mme_ini_test tests/mme_ini_test.cpp)
+    target_include_directories(mme_ini_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(mme_ini_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME mme_ini COMMAND mme_ini_test)
     add_executable(mme_emm_save_test tests/mme_emm_save_test.cpp)
     target_include_directories(mme_emm_save_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(mme_emm_save_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME mme_emm_save COMMAND mme_emm_save_test)
+    add_executable(mme_project_test tests/mme_project_test.cpp)
+    target_include_directories(mme_project_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(mme_project_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME mme_project COMMAND mme_project_test)
+    set_tests_properties(mme_project PROPERTIES TIMEOUT 90)
     add_executable(background_hotkeys_test tests/background_hotkeys_test.cpp)
     target_link_libraries(background_hotkeys_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME background_hotkeys COMMAND background_hotkeys_test)
@@ -1207,7 +1481,8 @@ if(BUILD_TESTING)
     target_include_directories(mme_ray_smoke_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(mme_ray_smoke_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_executable(mme_offscreen_turn_test tests/mme_offscreen_turn_test.cpp)
-    add_executable(mme_assignment_graph_test tests/mme_assignment_graph_test.cpp)
+    add_executable(mme_assignment_graph_test tests/mme_assignment_graph_test.cpp
+        third_party/mmeffect/res/MMEffect.rc)
     target_include_directories(mme_assignment_graph_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(mme_assignment_graph_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME mme_assignment_graph_gpu COMMAND mme_assignment_graph_test)
@@ -1249,24 +1524,30 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx")
     add_test(NAME d3dx_direct_imports COMMAND d3dx_import_probe)
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        set(MDS_D3DX_IMPORT_TEST_ARGS --embedded-mme)
+    endif()
     add_test(NAME d3dx_pe_imports COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_imports.py
-        $<TARGET_FILE:MikuDanceStudio>)
+        $<TARGET_FILE:MikuDanceStudio> ${MDS_D3DX_IMPORT_TEST_ARGS})
     add_test(NAME d3dx_loader_failure COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_loader_failure.py
         $<TARGET_FILE:d3dx_import_probe> $<TARGET_FILE:incomplete_d3dx_runtime>
         ${D3DX_RUNTIME_NAME})
-    add_executable(embedded_mme_resources_test tests/embedded_mme_resources_test.cpp)
-    target_include_directories(embedded_mme_resources_test PRIVATE third_party/mmeffect/include)
-    add_dependencies(embedded_mme_resources_test MikuDanceStudio)
-    add_test(NAME embedded_mme_resources
-        COMMAND embedded_mme_resources_test $<TARGET_FILE:MikuDanceStudio>)
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        add_executable(embedded_mme_resources_test tests/embedded_mme_resources_test.cpp)
+        target_include_directories(embedded_mme_resources_test PRIVATE third_party/mmeffect/include)
+        add_dependencies(embedded_mme_resources_test MikuDanceStudio)
+        add_test(NAME embedded_mme_resources
+            COMMAND embedded_mme_resources_test $<TARGET_FILE:MikuDanceStudio>)
+        set_tests_properties(embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
+    endif()
     # These tests do not create windows, devices or modal dialogs. Safe while
     # the interactive desktop is in use: ctest -L cpu_no_windows.
     set_tests_properties(bullet_allocation bullet_upstream_sources bullet_simulation physics_tolerance
         mme_technique_validation scene_comparison_inputs
-        gui_export_comparison mme_effect_mapping mme_emm_save mme_initialization_test
-        mme_host_object_cache embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
+        gui_export_comparison mme_effect_mapping mme_ini mme_emm_save mme_initialization_test
+        mme_host_object_cache mme_model_lifetime PROPERTIES LABELS cpu_no_windows)
     if (TEST mmd_math)
         set_tests_properties(mmd_math PROPERTIES LABELS cpu_no_windows)
     endif()

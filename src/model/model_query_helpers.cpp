@@ -1,162 +1,29 @@
-// Model queries, display-bone navigation, accessory navigation and key polling.
+// Model queries, display-bone navigation and accessory navigation.
 // Model display groups and their bone/morph entries are runtime objects;
 // their indices and collapsed state are distinct from physics rigid bodies.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
-#include <io.h>
-
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../window/parent_bones.hpp"
 
 namespace mikudancestudio {
-namespace {
 
-// VA 0x0040E3D0 - single-key edge detector, inlined into PollKeyboardStates below
-// (its only caller).  State cells hold 0=up, 1=just pressed, 3=held,
-// 2=just released; any 0->1 / active->2 transition latches app+658796=1.
-inline void KeyEdgeScan(MMDApp* app, int vk, std::uint32_t* cell) {
-    if ((GetKeyState(vk) & 0x80) == 0x80) { // 0x40E3E0 key down
-        if (*cell != 0u) {
-            *cell = 3; // 0x40E401 held repeat
-        } else {
-            *cell = 1;                  // 0x40E3ED press edge
-            app->state.messageSeen = 1; // 0x40E3F3
-        }
-    } else if (*cell == 1u || *cell == 3u) {
-        *cell = 2;                  // 0x40E425 release edge
-        app->state.messageSeen = 1; // 0x40E42B
-    } else {
-        *cell = 0; // 0x40E41B stayed up
+void RefillBoneRegisterCombo(MMDApp* app, int slot) {
+    const HWND combo = GetDlgItem(app->MainWindow(), panel::kBoneRegisterCombo);
+    SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    if (slot >= 0 && slot < kModelSlotCount) {
+        if (const auto* model = app->ModelSlot(slot))
+            AppendParentBones(combo, *model, app->EnglishUI() != 0);
     }
-}
-
-} // namespace
-
-// ===========================================================================
-// VA 0x0041A1A0 - ReadBeWord  (__stdcall, no `this`)
-// ===========================================================================
-// Reads `nbytes` single bytes from `fh` and accumulates them big-endian
-// (v = byte + (v << 8), 0x41A1C9) into *outVal; nbytes <= 0 just stores 0.
-// Returns the last _read() result (or the outVal pointer in the empty case,
-// mirroring the original - no caller uses the value).
-// =========================================================================//
-int ReadBeWord(int fh, int* outVal, int nbytes) {
-    std::int32_t acc = 0;
-    int result;
-    if (nbytes <= 0) {                                                       // 0x41A1AA
-        result = static_cast<int>(reinterpret_cast<std::uintptr_t>(outVal)); // original returns a2
-        *outVal = 0;                                                         // 0x41A1E1
-    } else {
-        int byteBuf = 0;
-        result = 0;
-        do {
-            result = _read(fh, &byteBuf, 1);                       // 0x41A1B9
-            acc = static_cast<std::uint8_t>(byteBuf) + (acc << 8); // 0x41A1C9
-            --nbytes;
-        } while (nbytes != 0);
-        *outVal = acc; // 0x41A1D6
-    }
-    return result;
-}
-
-// ===========================================================================
-// VA 0x0041A1F0 - ReadFixedString  (__stdcall, no `this`)
-// ===========================================================================
-// Reads `len` bytes one at a time into a 1000-byte scratch buffer,
-// NUL-terminates and sprintf_s("%s")-copies into `out` (capacity 0x3E8).
-// (The original has no bounds check between len and the 1000-byte scratch;
-// ported 1:1.)  Returns the sprintf_s result.
-// =========================================================================//
-int ReadFixedString(int fh, char* out, int len) {
-    char byteBuf = 0;
-    char scratch[1000]; // v6 @0x41A1F0
-    int i = 0;
-    for (; i < len; ++i) {
-        _read(fh, &byteBuf, 1); // 0x41A22B
-        scratch[i] = byteBuf;   // 0x41A234
-    }
-    scratch[i] = 0;                               // 0x41A253
-    return sprintf_s(out, 0x3E8u, "%s", scratch); // 0x41A267
-}
-
-// ===========================================================================
-// VA 0x0042D3A0 - PollKeyboardStates  (__thiscall, this = MMDApp)
-// ===========================================================================
-// Frame-driver key polling: 63 edge scans pairing virtual keys with the
-// dword state cells at app+20..+196 (decompile's this[N] dword indices).
-// Several cells are fed by two keys (menu accelerator + letter twin); the
-// tables below cover every original 0x42D3AA..0x42D6B6 pairing, regrouped
-// into named cells / letter twins / numpad twins - observationally
-// identical because each scan writes only its own cell plus the
-// idempotent messageSeen latch.  Called once per frame from 0x46FF02.
-// =========================================================================//
-void PollKeyboardStates(MMDApp* app) {
-    struct KeyCell {
-        int vk;
-        std::int32_t MMDAppState::* cell;
-    };
-    static constexpr KeyCell kNamedCells[] = {
-        // 0x42D3AA..0x42D428 and the 0x42D5D6..0x42D6B6 non-numpad entries
-        {VK_UP, &MMDAppState::upKeyState},
-        {VK_DOWN, &MMDAppState::downKeyState},
-        {VK_LEFT, &MMDAppState::leftKeyState},
-        {VK_RIGHT, &MMDAppState::rightKeyState},
-        {VK_SHIFT, &MMDAppState::shiftModifierState},
-        {VK_SPACE, &MMDAppState::spaceKeyState},
-        {VK_CONTROL, &MMDAppState::ctrlModifierState},
-        {VK_DELETE, &MMDAppState::deleteKeyState},
-        {VK_ESCAPE, &MMDAppState::escKeyState},
-        {VK_TAB, &MMDAppState::tabKeyState},
-        {VK_LBUTTON, &MMDAppState::leftMouseButtonState},
-        {VK_RBUTTON, &MMDAppState::rightMouseButtonState},
-        {VK_MBUTTON, &MMDAppState::middleMouseButtonState},
-        {VK_RETURN, &MMDAppState::enterKeyState},
-        {VK_MENU, &MMDAppState::menuKeyState},
-        {221, &MMDAppState::keyState221},
-        {226, &MMDAppState::keyState226},
-    };
-    for (const KeyCell& e : kNamedCells)
-        KeyEdgeScan(app, e.vk, reinterpret_cast<std::uint32_t*>(&(app->state.*e.cell)));
-
-    // 0x42D435..0x42D525 (two keys per cell): letter hotkeys share the
-    // dialog re-entry guard ints (MMDAppState::letterKeyState, cells
-    // app+48..+116); lowercase/uppercase VK pairs fold onto one slot.
-    // Pairings verified against both binaries' poll tables: 'g' lands on
-    // slot 7 (x86 0x42D4CE writes 'g' to app+0x4C) and 's' on slot 8
-    // (0x42D4E5 writes 's' to app+0x50); the pump's frame-seek /
-    // shadow / fine-shadow three-way branch (x86 0x4726B2) gates on the
-    // 'G' cell.  'h' (slot 10) is scanned before 'i' (slot 9).
-    // frame_modes.cpp kLetterKeys carries the same pairing.
-    static constexpr struct {
-        int key;
-        LetterKey letterKey;
-    } kLetterKeys[] = {
-        {'x', LetterKey::X}, {'X', LetterKey::X}, {'z', LetterKey::Z}, {'Z', LetterKey::Z},
-        {'c', LetterKey::C}, {'C', LetterKey::C}, {'v', LetterKey::V}, {'V', LetterKey::V},
-        {'d', LetterKey::D}, {'D', LetterKey::D}, {'a', LetterKey::A}, {'A', LetterKey::A},
-        {'b', LetterKey::B}, {'B', LetterKey::B}, {'g', LetterKey::G}, {'G', LetterKey::G},
-        {'s', LetterKey::S}, {'S', LetterKey::S}, {'h', LetterKey::H}, {'H', LetterKey::H},
-        {'i', LetterKey::I}, {'I', LetterKey::I}, {'k', LetterKey::K}, {'K', LetterKey::K},
-        {'p', LetterKey::P}, {'P', LetterKey::P}, {'u', LetterKey::U}, {'U', LetterKey::U},
-        {'j', LetterKey::J}, {'J', LetterKey::J}, {'f', LetterKey::F}, {'F', LetterKey::F},
-        {'r', LetterKey::R}, {'R', LetterKey::R}, {'l', LetterKey::L}, {'L', LetterKey::L},
-    };
-    for (const auto& e : kLetterKeys)
-        KeyEdgeScan(app, e.key,
-                    reinterpret_cast<std::uint32_t*>(&app->LetterKeyState(e.letterKey)));
-
-    // 0x42D5D6..0x42D6B6 tail: VK_NUMPAD0..9 twin scans -> app+144..+180
-    for (int i = 0; i < 10; ++i)
-        KeyEdgeScan(app, VK_NUMPAD0 + i,
-                    reinterpret_cast<std::uint32_t*>(&app->state.numpadKeyState[i]));
+    InvalidateSelectionReadouts(app);
 }
 
 // Scroll a displayed bone into view (x86 0x41A280, x64 RVA 0x717E0).
@@ -402,11 +269,11 @@ inline void SelectAccessoryEditTarget(MMDApp* app, int idx) { // 0x43974F
     auto* accessory = app->AccessorySlot(idx);
     accessory->rowSelected = 1;
     HWND hwnd = app->MainWindow();
-    app->SelectedObjectSlot() = static_cast<unsigned char>(idx); // 0x43975D
+    app->SelectedAccessorySlot() = static_cast<unsigned char>(idx); // 0x43975D
     const WPARAM wp = accessory->order;                          // 0x439771
     SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, wp, 0);
     SyncAccessoryEditPanel(app); // 0x43978C
-    ScrollAccessoryTimelineRowIntoView(app, app->SelectedObjectSlot());
+    ScrollAccessoryTimelineRowIntoView(app, app->SelectedAccessorySlot());
     RebuildTimelineTrackPanel(app); // 0x4397A2
     InvalidateSelectionReadouts(app);
 }
@@ -454,11 +321,11 @@ void SelectPrevEditTarget(MMDApp* app) {
 
     // No global track selected: previous accessory by display order.
     ClearAccessoryTimelineRows(app);
-    const unsigned char curSlot = app->SelectedObjectSlot(); // 0x4393FB
+    const unsigned char curSlot = app->SelectedAccessorySlot(); // 0x4393FB
     app->ClearGlobalTimelineTrackSelection();
     const auto* current = app->AccessorySlot(curSlot);
     if (current == nullptr) { // 0x439425
-        app->SelectedObjectSlot() = 0;
+        app->SelectedAccessorySlot() = 0;
         app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
         RebuildTimelineTrackPanel(app); // 0x43950D
         InvalidateSelectionReadouts(app);
@@ -536,11 +403,11 @@ void SelectNextEditTarget(MMDApp* app) {
 
     // No global track selected: next accessory by display order.
     ClearAccessoryTimelineRows(app);
-    const unsigned char curSlot = app->SelectedObjectSlot(); // 0x4397F8 tail
+    const unsigned char curSlot = app->SelectedAccessorySlot(); // 0x4397F8 tail
     auto* current = app->AccessorySlot(curSlot);             // v30 @0x439824
     app->ClearGlobalTimelineTrackSelection();
     if (current == nullptr) { // 0x439822
-        app->SelectedObjectSlot() = 0;
+        app->SelectedAccessorySlot() = 0;
         app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
         RebuildTimelineTrackPanel(app); // 0x439891
         InvalidateSelectionReadouts(app);

@@ -2,6 +2,8 @@
 
 #include "d3d9_device_fixture.hpp"
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -42,10 +44,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
     IDirect3DTexture9* offscreen = nullptr; // borrowed until assignment/reset
     UINT offscreenSize = 0;
     void InitializeTarget(IDirect3DSurface9* surface, UINT width, UINT height) {
-        if (!capturePasses)
-            return;
-        // Fresh D3D9 allocations have unspecified contents. Give both engines
-        // the same initial GPU memory, including pixels outside model coverage.
+        // A shader may sample a newly allocated target before the first write.
+        // Keep the starting contents identical with and without pass tracing.
         if (SUCCEEDED(real->ColorFill(surface, nullptr, 0)))
             return;
         std::array<Owned<IDirect3DSurface9>, 4> old;
@@ -78,6 +78,35 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                 p->Release();
         }
     };
+    // D3D owns one reference per tagged texture. The probe never retains the
+    // texture itself, so a lost-device notification can release the entire set.
+    struct TargetReferences final : IUnknown {
+        std::atomic<ULONG> references{1};
+        ULONG live() const { return references.load() - 1; }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            if (!out)
+                return E_POINTER;
+            *out = nullptr;
+            if (iid != IID_IUnknown)
+                return E_NOINTERFACE;
+            *out = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+        ULONG STDMETHODCALLTYPE Release() override {
+            const ULONG remaining = --references;
+            if (!remaining)
+                delete this;
+            return remaining;
+        }
+    };
+    Owned<TargetReferences> trackedTargets;
+    struct Allocation {
+        UINT width, height;
+        std::chrono::steady_clock::time_point created;
+    };
+    std::vector<Allocation> allocations;
     static std::uint64_t Hash(const void* data, std::size_t size,
                               std::uint64_t hash = 14695981039346656037ull) {
         const auto* bytes = static_cast<const unsigned char*>(data);
@@ -92,7 +121,27 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
             hash = (hash ^ bytes[i]) * 1099511628211ull;
         return hash;
     }
-    template <class T> static std::uint64_t ShaderHash(T* shader) {
+    // Keep one copy per content hash. A texture can be sampled by many
+    // passes or overwritten several times within a single frame.
+    static void SaveRows(const std::filesystem::path& directory, std::uint64_t hash,
+                         const char* extension, const void* data, std::size_t rowBytes,
+                         UINT height = 1, std::ptrdiff_t pitch = 0) {
+        if (directory.empty())
+            return;
+        std::ostringstream name;
+        name << std::hex << hash << extension;
+        const auto path = directory / name.str();
+        if (std::filesystem::exists(path))
+            return;
+        std::ofstream file(path, std::ios::binary);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        for (UINT y = 0; y < height; ++y)
+            file.write(static_cast<const char*>(data) + static_cast<std::ptrdiff_t>(y) * pitch,
+                       rowBytes);
+        file.close();
+    }
+    template <class T> static std::uint64_t ShaderHash(T* shader,
+                                                       const std::filesystem::path& pixels = {}) {
         if (!shader)
             return 0;
         UINT size = 0;
@@ -101,7 +150,9 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         std::vector<unsigned char> code(size);
         if (FAILED(shader->GetFunction(code.data(), &size)))
             throw std::runtime_error("MME shader bytecode");
-        return Hash(code.data(), code.size());
+        const auto hash = Hash(code.data(), code.size());
+        SaveRows(pixels, hash, ".bin", code.data(), code.size());
+        return hash;
     }
     static std::array<bool, 16> PixelSamplers(IDirect3DPixelShader9* shader) {
         std::array<bool, 16> used{};
@@ -244,7 +295,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                 << static_cast<unsigned>(result);
         throw std::runtime_error(message.str());
     }
-    PassTarget ReadTarget(DWORD index, IDirect3DSurface9* surface) {
+    PassTarget ReadTarget(DWORD index, IDirect3DSurface9* surface,
+                          const std::filesystem::path& pixels = {}) {
         PassTarget target;
         target.present = true;
         auto& desc = target.desc;
@@ -281,8 +333,9 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         if (FAILED(result))
             ReadbackFailure("LockRect", index, desc, result);
         try {
-            target.hash = HashRows(lock.pBits, lock.Pitch,
-                                   static_cast<std::size_t>(desc.Width) * pixelBytes, desc.Height);
+            const auto rowBytes = static_cast<std::size_t>(desc.Width) * pixelBytes;
+            target.hash = HashRows(lock.pBits, lock.Pitch, rowBytes, desc.Height);
+            SaveRows(pixels, target.hash, ".raw", lock.pBits, rowBytes, desc.Height, lock.Pitch);
         } catch (...) {
             copy.p->UnlockRect();
             throw;
@@ -330,7 +383,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
     }
     // Read back each public render target after an actual draw. Store hashes
     // instead of retaining default-pool resources across effect changes/Reset.
-    void CapturePass(HRESULT drawResult) {
+    void CapturePass(HRESULT drawResult, const std::filesystem::path& pixels = {},
+                     bool readOutputs = true) {
         if (!capturePasses)
             return;
         if (FAILED(drawResult))
@@ -349,7 +403,17 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
             }
             if (FAILED(result) || !target.p)
                 ReadbackFailure("GetRenderTarget", i, {}, FAILED(result) ? result : E_POINTER);
-            targets[i] = ReadTarget(i, target.p);
+            if (!readOutputs) {
+                D3DSURFACE_DESC desc{};
+                const auto describe = target.p->GetDesc(&desc);
+                if (FAILED(describe))
+                    ReadbackFailure("GetDesc", i, desc, describe);
+                out << "{\"desc\":";
+                Description(out, desc);
+                out << ",\"readback\":null,\"hash\":null}";
+                continue;
+            }
+            targets[i] = ReadTarget(i, target.p, pixels);
             out << "{\"desc\":";
             Description(out, targets[i].desc);
             out << ",\"readback\":0,\"hash\":\"" << std::hex << targets[i].hash << std::dec
@@ -367,7 +431,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         Owned<IDirect3DPixelShader9> ps;
         real->GetVertexShader(&vs.p);
         real->GetPixelShader(&ps.p);
-        out << ",\"vs\":\"" << std::hex << ShaderHash(vs.p) << "\",\"ps\":\"" << ShaderHash(ps.p)
+        out << ",\"vs\":\"" << std::hex << ShaderHash(vs.p, pixels)
+            << "\",\"ps\":\"" << ShaderHash(ps.p, pixels)
             << std::dec << "\",\"vs_constants\":";
         ShaderConstants(out, vs.p, false);
         out << ",\"ps_constants\":";
@@ -503,16 +568,26 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                                             IDirect3DTexture9** texture, HANDLE* shared) override {
         const HRESULT result =
             real->CreateTexture(width, height, levels, usage, format, pool, texture, shared);
-        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET) && capturePasses) {
+        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET)) {
+            if (trackedTargets.p && width != height && format == D3DFMT_A8R8G8B8)
+                allocations.push_back({width, height, std::chrono::steady_clock::now()});
             Owned<IDirect3DSurface9> surface;
             if (FAILED((*texture)->GetSurfaceLevel(0, &surface.p)))
                 throw std::runtime_error("initialize oracle texture surface");
             InitializeTarget(surface.p, width, height);
         }
-        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET) && format == D3DFMT_A8R8G8B8 &&
-            width == height) {
-            offscreen = *texture;
-            offscreenSize = width;
+        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET) && format == D3DFMT_A8R8G8B8) {
+            if (trackedTargets.p) {
+                static constexpr GUID tag = {0xd5f5b603, 0x03aa, 0x4892,
+                                             {0x94, 0x29, 0x6f, 0xcb, 0x18, 0x15, 0x72, 0xed}};
+                if (FAILED((*texture)->SetPrivateData(tag, trackedTargets.p, sizeof(IUnknown*),
+                                                      D3DSPD_IUNKNOWN)))
+                    throw std::runtime_error("tag render target");
+            }
+            if (width == height) {
+                offscreen = *texture;
+                offscreenSize = width;
+            }
         }
         return result;
     }

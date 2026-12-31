@@ -1,6 +1,3 @@
-// ===========================================================================
-// VA 0x0040D940 / 0x0044D610 - model/camera panel refresh helpers
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/menu_commands.h"
@@ -10,20 +7,31 @@
 
 #include <cstdio>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "editor_state.hpp"
+#include "frame_clipboard.hpp"
+#include "menu_state.hpp"
+#include "panel_input.hpp"
+#include "window_commands.hpp"
 
 namespace mikudancestudio {
 
-void SelectionReeval(MMDApp* app);          // 0x430510
-void ApplyGravityTrack(MMDApp* app);        // 0x412330
-void ApplyAccessoryTrack(MMDApp* app, int); // 0x413120
+void SetBoneSelectionMode(MMDApp& app, bool enabled) {
+    const HWND window = app.MainWindow();
+    panel::ClearOtherBoneTools(window, panel::kBoneSelectRadio);
+    CheckDlgButton(window, panel::kBoneSelectRadio, enabled ? BST_CHECKED : BST_UNCHECKED);
+    app.EditMode() = enabled ? ViewportEditMode::Bone : ViewportEditMode::None;
+}
+
+int editor::FindModelSlotByComboId(const MMDApp& app, int comboId) {
+    return FindOrderedModel(app, ModelOrder::Draw, comboId);
+}
 
 namespace {
 
@@ -31,29 +39,51 @@ HWND MainControl(MMDApp* app, int id) {
     return GetDlgItem(static_cast<HWND>(app->Hwnd()), id);
 }
 
-void ShowControlRange(MMDApp* app, int first, int last, bool show) {
-    for (int id = first; id <= last; ++id)
-        ShowWindow(MainControl(app, id), show ? SW_SHOWNORMAL : SW_HIDE);
-}
+struct PanelGroup {
+    UiPanel panel;
+    int firstControl;
+    int collapse;
+    int expand;
 
-mdl::ModelRecord* ModelAt(MMDApp* app, int slot) {
-    return app->ModelSlot(slot);
-}
-
-int FindModelSlotByComboId(MMDApp* app, int comboId) {
-    // x64 twin sub_7FF7CB486B10: both comboSelIndex (model+0x3108/x86 11644)
-    // scans run to 255 (cmp ecx, 0FFh at 0x7FF7CB48724D and 0x7FF7CB48735A).
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        mdl::ModelRecord* model = ModelAt(app, slot);
-        if (model != nullptr && model->comboSelIndex == comboId)
-            return slot;
+    void UpdateVisibility(MMDApp& app, bool active) const {
+        const bool visible = active && app.PanelExpanded(panel);
+        for (int id = firstControl; id <= collapse; ++id)
+            ShowWindow(MainControl(&app, id), visible ? SW_SHOWNORMAL : SW_HIDE);
+        ShowWindow(MainControl(&app, expand), active && !visible ? SW_SHOWNORMAL : SW_HIDE);
     }
-    return -1;
-}
+};
 
-void EnableMenuCommands(HMENU menu, const int* ids, std::size_t count, UINT state) {
-    for (std::size_t i = 0; i < count; ++i)
-        EnableMenuItem(menu, ids[i], state);
+constexpr PanelGroup kCameraPanels[] = {
+    {UiPanel::Camera, panel::kPerspectiveCheckbox, panel::kCollapseCameraPanelButton,
+     panel::kExpandCameraPanelButton},
+    {UiPanel::Light, panel::kLightColorSliderR, panel::kCollapseLightPanelButton,
+     panel::kExpandLightPanelButton},
+    {UiPanel::Accessory, panel::kAccessoryCombo, panel::kCollapseAccessoryPanelButton,
+     panel::kExpandAccessoryPanelButton},
+    {UiPanel::SelfShadow, panel::kSelfShadowRangeSlider, panel::kCollapseSelfShadowPanelButton,
+     panel::kExpandSelfShadowPanelButton},
+};
+
+constexpr PanelGroup kModelPanels[] = {
+    {UiPanel::Bone, panel::kBoneSelectRadio, panel::kCollapseBonePanelButton,
+     panel::kExpandBonePanelButton},
+    {UiPanel::Morph, panel::kMorphCombo0, panel::kCollapseMorphPanelButton,
+     panel::kExpandMorphPanelButton},
+};
+
+void RefreshEditCommands(MMDApp& app) {
+    const HWND window = app.MainWindow();
+    const HMENU menu = GetMenu(window);
+    const bool camera = app.CameraMode() != 0;
+    menu::EnableModelEditing(menu, !camera);
+    editor::RefreshPasteAtFrameMenu(app);
+    for (UINT id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
+        EnableMenuItem(menu, id, camera ? MF_ENABLED : MF_GRAYED);
+
+    EnableWindow(GetDlgItem(window, panel::kExpandShrinkButton), !camera);
+    if (!camera)
+        EnableWindow(GetDlgItem(window, panel::kPasteButton), FALSE);
+    RefreshPasteButtons(app, window);
 }
 
 void SetPhysicsMenuState(HWND hwnd, UINT state) {
@@ -67,155 +97,30 @@ void SetPhysicsMenuState(HWND hwnd, UINT state) {
     DrawMenuBar(hwnd);
 }
 
-mikudancestudio::mdl::BoneRecord* BoneAt(const mdl::ModelRecord* model, int boneIndex) {
-    return model->boneTable + boneIndex;
-}
-
-void BonePoint(mikudancestudio::mdl::BoneRecord* bone, float out[3]) {
-    const float* matrix = bone->matInit;
-    const float* point = bone->position;
-    out[0] = matrix[0] * point[0] + matrix[4] * point[1] + matrix[8] * point[2] + matrix[12];
-    out[1] = matrix[1] * point[0] + matrix[5] * point[1] + matrix[9] * point[2] + matrix[13];
-    out[2] = matrix[2] * point[0] + matrix[6] * point[1] + matrix[10] * point[2] + matrix[14];
-}
-
 } // namespace
 
-void PostModelReload(MMDApp* app) { // 0x41A650
-#ifdef MIKUDANCESTUDIO_DIAG
-    if (getenv("MIKUDANCESTUDIO_TRACE_REC")) {
-        FILE* tf = fopen(getenv("MIKUDANCESTUDIO_TRACE_REC"), "a");
-        if (tf) {
-            fprintf(tf, "PostModelReload targetSlot=%d\n", app->CameraParentModel());
-            fclose(tf);
+bool HandlePanelVisibilityCommand(MMDApp& app, std::uint16_t id) {
+    const auto apply = [&](const auto& groups) {
+        for (const auto& group : groups) {
+            if (id == group.expand || id == group.collapse) {
+                app.PanelExpanded(group.panel) = id == group.expand;
+                return true;
+            }
         }
-    }
-#endif
-    auto& api = d3dx::Get();
-
-    d3dx::D3DXMATRIXF rotationY{};
-    d3dx::D3DXMATRIXF rotation{};
-    d3dx::D3DXMATRIXF scratch{};
-    api.rotY(&rotationY, app->CameraYaw());
-    api.rotX(&rotation, app->CameraPitch());
-    api.multiply(&rotation, &rotationY, &rotation);
-    api.rotZ(&scratch, app->CameraRoll());
-    api.multiply(&rotation, &rotation, &scratch);
-
-    const int targetSlot = app->CameraParentModel();
-    if (targetSlot >= 0) {
-        mdl::ModelRecord* targetModel = ModelAt(app, targetSlot);
-        mikudancestudio::mdl::BoneRecord* targetBone = BoneAt(targetModel, app->CameraParentBone());
-        auto& targetBasis = reinterpret_cast<d3dx::D3DXMATRIXF&>(app->CameraAttachmentBasis());
-        const float* boneMatrix = reinterpret_cast<const float*>(&targetBone->matInit[0]);
-        targetBasis = {};
-        targetBasis.m[0][0] = boneMatrix[0];
-        targetBasis.m[0][1] = boneMatrix[4];
-        targetBasis.m[0][2] = boneMatrix[8];
-        targetBasis.m[1][0] = boneMatrix[1];
-        targetBasis.m[1][1] = boneMatrix[5];
-        targetBasis.m[1][2] = boneMatrix[9];
-        targetBasis.m[2][0] = boneMatrix[2];
-        targetBasis.m[2][1] = boneMatrix[6];
-        targetBasis.m[2][2] = boneMatrix[10];
-        targetBasis.m[3][3] = 1.0f;
-        api.multiply(&rotation, &targetBasis, &rotation);
-
-        float targetPoint[3]{};
-        BonePoint(targetBone, targetPoint);
-        d3dx::D3DXMATRIXF targetTranslation{};
-        api.translation(&targetTranslation, targetPoint[0], targetPoint[1], targetPoint[2]);
-
-        float referencePoint[3]{};
-        const auto referenceMode = app->CameraReferenceMode();
-        if (referenceMode == CameraAttachmentReference::ModelRoot) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            mikudancestudio::mdl::BoneRecord* bone = BoneAt(model, model->centerBone);
-            const float* matrix = reinterpret_cast<const float*>(bone->matInit);
-            referencePoint[0] = matrix[12];
-            referencePoint[1] = matrix[13];
-            referencePoint[2] = matrix[14];
-        } else if (referenceMode == CameraAttachmentReference::SelectedBone) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            int selected = model->selectedBone;
-            if (selected < 0)
-                selected = 0;
-            BonePoint(BoneAt(model, selected), referencePoint);
-        }
-
-        d3dx::D3DXMATRIXF referenceTranslation{};
-        api.translation(&referenceTranslation, referencePoint[0], referencePoint[1],
-                        referencePoint[2]);
-        api.multiply(&targetTranslation, &targetTranslation, &rotation);
-        api.multiply(&referenceTranslation, &referenceTranslation, &rotation);
-        app->ViewOffsetX() =
-            targetTranslation.m[3][0] - referenceTranslation.m[3][0] + app->CameraPositionX();
-        app->ViewOffsetY() =
-            targetTranslation.m[3][1] - referenceTranslation.m[3][1] + app->CameraPositionY();
-        app->CameraDistance() =
-            targetTranslation.m[3][2] - referenceTranslation.m[3][2] + app->CameraPositionZ();
-        return;
-    }
-
-    d3dx::D3DXMATRIXF targetTranslation{};
-    api.translation(&targetTranslation, -app->CameraPositionX(), -app->CameraPositionY(),
-                    -app->CameraPositionZ());
-    float referencePoint[3]{};
-    const auto referenceMode = app->CameraReferenceMode();
-    if (referenceMode == CameraAttachmentReference::ModelRoot) {
-        mdl::ModelRecord* model = app->SelectedModel();
-        mikudancestudio::mdl::BoneRecord* bone = BoneAt(model, model->centerBone);
-        const float* matrix = reinterpret_cast<const float*>(bone->matInit);
-        referencePoint[0] = -matrix[12];
-        referencePoint[1] = -matrix[13];
-        referencePoint[2] = -matrix[14];
-    } else if (referenceMode == CameraAttachmentReference::SelectedBone) {
-        mdl::ModelRecord* model = app->SelectedModel();
-        const int selected = model->selectedBone;
-        if (selected >= 0) {
-            BonePoint(BoneAt(model, selected), referencePoint);
-            referencePoint[0] = -referencePoint[0];
-            referencePoint[1] = -referencePoint[1];
-            referencePoint[2] = -referencePoint[2];
-        }
-    }
-
-    d3dx::D3DXMATRIXF referenceTranslation{};
-    api.translation(&referenceTranslation, referencePoint[0], referencePoint[1], referencePoint[2]);
-    api.multiply(&targetTranslation, &targetTranslation, &rotation);
-    api.multiply(&referenceTranslation, &referenceTranslation, &rotation);
-    app->ViewOffsetX() -= targetTranslation.m[3][0] - referenceTranslation.m[3][0];
-    app->ViewOffsetY() -= targetTranslation.m[3][1] - referenceTranslation.m[3][1];
-    app->CameraDistance() -= targetTranslation.m[3][2] - referenceTranslation.m[3][2];
+        return false;
+    };
+    if (!apply(kCameraPanels) && !apply(kModelPanels))
+        return false;
+    PostModelReload2(&app);
+    HandleWindowSize(&app);
+    InvalidateRect(app.MainWindow(), nullptr, FALSE);
+    return true;
 }
 
-// (0x41A650 was a local alias wrapper of PostModelReload above - removed;
-//  callers now use the PostModelReload name directly.)
-
-void PostModelReload2(MMDApp* app) { // 0x40D940
+void PostModelReload2(MMDApp* app) {
     const bool cameraMode = app->CameraMode() != 0;
-
-    const struct {
-        int first;
-        int last;
-        int collapsed;
-        UiPanel panel;
-    } cameraGroups[] = {
-        {panel::kPerspectiveCheckbox, panel::kCollapseCameraPanelButton,
-         panel::kExpandCameraPanelButton, UiPanel::Camera},
-        {panel::kLightColorSliderR, panel::kCollapseLightPanelButton,
-         panel::kExpandLightPanelButton, UiPanel::Light},
-        {panel::kAccessoryCombo, panel::kCollapseAccessoryPanelButton,
-         panel::kExpandAccessoryPanelButton, UiPanel::Accessory},
-        {panel::kSelfShadowRangeSlider, panel::kCollapseSelfShadowPanelButton,
-         panel::kExpandSelfShadowPanelButton, UiPanel::SelfShadow},
-    };
-    for (const auto& group : cameraGroups) {
-        const bool expanded = cameraMode && app->PanelExpanded(group.panel) != 0;
-        ShowControlRange(app, group.first, group.last, expanded);
-        ShowWindow(MainControl(app, group.collapsed),
-                   cameraMode && !expanded ? SW_SHOWNORMAL : SW_HIDE);
-    }
+    for (const auto& group : kCameraPanels)
+        group.UpdateVisibility(*app, cameraMode);
 
     const bool modelSelected =
         SendMessageA(MainControl(app, panel::kMainComboModel), CB_GETCURSEL, 0, 0) != 0;
@@ -224,23 +129,8 @@ void PostModelReload2(MMDApp* app) { // 0x40D940
     for (int id = panel::kDeleteModelButton; id <= panel::kIkOffRadio; ++id)
         EnableWindow(MainControl(app, id), modelSelected);
 
-    const struct {
-        int first;
-        int last;
-        int collapsed;
-        UiPanel panel;
-    } modelGroups[] = {
-        {panel::kBoneSelectRadio, panel::kCollapseBonePanelButton, panel::kExpandBonePanelButton,
-         UiPanel::Bone},
-        {panel::kMorphCombo0, panel::kCollapseMorphPanelButton, panel::kExpandMorphPanelButton,
-         UiPanel::Morph},
-    };
-    for (const auto& group : modelGroups) {
-        const bool expanded = !cameraMode && app->PanelExpanded(group.panel) != 0;
-        ShowControlRange(app, group.first, group.last, expanded);
-        ShowWindow(MainControl(app, group.collapsed),
-                   !cameraMode && !expanded ? SW_SHOWNORMAL : SW_HIDE);
-    }
+    for (const auto& group : kModelPanels)
+        group.UpdateVisibility(*app, !cameraMode);
 
     // 0x40DC3A..0x40DC6D: until the bone-copy buffer contains records,
     // paste and reverse-paste remain disabled.  A successful copy command
@@ -262,9 +152,9 @@ void PostModelReload2(MMDApp* app) { // 0x40D940
             SetWindowTextA(MainControl(app, panel::kViewBottomButton), "btm");
             SetWindowTextA(GetDlgItem(viewportWindow, panel::kModelEditToggle), "To model");
         } else {
-            SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"\x4e0b\x9762");
+            SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"下面");
             SetWindowTextW(GetDlgItem(viewportWindow, panel::kModelEditToggle),
-                           L"\x30e2\x30c7\x30eb\x7de8");
+                           L"モデル編");
         }
         ShowWindow(GetDlgItem(viewportWindow, panel::kCameraDistanceButton), SW_SHOW);
         ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_SHOW);
@@ -280,9 +170,9 @@ void PostModelReload2(MMDApp* app) { // 0x40D940
         SetWindowTextA(MainControl(app, panel::kViewBottomButton), "camer");
         SetWindowTextA(GetDlgItem(viewportWindow, panel::kModelEditToggle), "To camera");
     } else {
-        SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"\x30ab\x30e1\x30e9");
+        SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"カメラ");
         SetWindowTextW(GetDlgItem(viewportWindow, panel::kModelEditToggle),
-                       L"\x30ab\x30e1\x30e9\x7de8");
+                       L"カメラ編");
     }
     ShowWindow(GetDlgItem(viewportWindow, panel::kCameraDistanceButton), SW_HIDE);
     ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_HIDE);
@@ -295,21 +185,13 @@ void RebuildModelModePanel(MMDApp* app) { // 0x44D610
     SendMessageA(combo, CB_DELETESTRING, 4, 0);
     SendMessageA(combo, CB_SETCURSEL, 3, 0);
 
-    if (app->state.coordinateSystem == 2)
-        app->state.coordinateSystem = 0;
+    if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
+        app->state.coordinateSystem = ViewportCoordinates::Local;
 
     if (app->state.followCameraEnabled != 0) {
         app->ViewOffsetX() = 0.0f;
         app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int index = 0; index < 255; ++index) {
-            if (app->ObjectSlot(index) != nullptr)
-                ApplyAccessoryTrack(app, index);
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
     }
 
     app->CameraAttachmentTransformSuppressed() = 0;
@@ -354,51 +236,23 @@ void RebuildCameraModePanel(MMDApp* app) { // 0x44D780
         SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("view angle"));
         SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("all"));
     } else {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x8ddd\x96e2"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x8996\x91ce\x89d2"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x3059\x3079\x3066"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"距離"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"視野角"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"すべて"));
     }
 
     app->ViewOffsetX() = 0.0f;
     app->ViewOffsetY() = 0.0f;
     SelectionReeval(app);
-    ReloadModels(app);
-    RefreshLightPanel(app);
-    RefreshSelfShadowPanel(app);
-    ApplyGravityTrack(app);
-    for (int slot = 0; slot < 255; ++slot) {
-        if (app->ObjectSlot(slot) != nullptr)
-            ApplyAccessoryTrack(app, slot);
-    }
-    SyncAccessoryEditPanel(app);
+    RefreshGlobalTracks(app);
 
-    // 0xA0438 is the four-by-four selection/reference basis.  The original
-    // writes all sixteen floats individually; the resulting value is identity.
-    float* basis = &app->CameraAttachmentBasis().m[0][0];
-    std::memset(basis, 0, 16 * sizeof(float));
-    basis[0] = 1.0f;
-    basis[5] = 1.0f;
-    basis[10] = 1.0f;
-    basis[15] = 1.0f;
+    ResetCameraBasis(*app);
 }
 
 void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     const int selection = static_cast<int>(
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_GETCURSEL, 0, 0));
-    static constexpr int kModeCommands[] = {
-        MDS_CMD_EDGE_THICKNESS,
-        MDS_CMD_SELECT_ALL_BONE_FRAMES,
-        MDS_CMD_SELECT_ALL_MORPH_FRAMES,
-        MDS_CMD_SELECT_ALL_DISPLAY_FRAMES,
-        MDS_CMD_LOAD_POSE,
-        MDS_CMD_SAVE_POSE,
-        MDS_CMD_CENTER_POSITION_BIAS,
-        MDS_CMD_DELETE_UNUSED_FRAMES,
-        MDS_CMD_MULTIPLY_BONE_FRAMES,
-        MDS_CMD_MULTIPLY_MORPH_FRAMES,
-    };
-
     if (selection == 0) {
         if (app->CameraMode() == 0) {
             SendMessageA(GetDlgItem(hwnd, panel::kIkChainCombo), CB_RESETCONTENT, 0, 0);
@@ -416,10 +270,10 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
                 }
             } else {
                 static constexpr const wchar_t* kNames[] = {
-                    L"\x30ab\x30e1\x30e9",
-                    L"\x7167\x660e",
-                    L"\x30bb\x30eb\x30d5\x5f71",
-                    L"\x91cd\x529b",
+                    L"カメラ",
+                    L"照明",
+                    L"セルフ影",
+                    L"重力",
                 };
                 for (const wchar_t* name : kNames) {
                     SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
@@ -444,25 +298,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
             InvalidateRect(hwnd, nullptr, FALSE);
         }
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_GRAYED);
-        EnableMenuItem(menu, MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-                       app->ClipboardCounts().accessories != 0 ? MF_ENABLED : MF_GRAYED);
-        for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), FALSE);
-        const bool canRegister =
-            app->ClipboardCounts().accessories != 0 || app->ClipboardCounts().lights != 0 ||
-            app->ClipboardCounts().shadows != 0 || app->ClipboardCounts().cameras != 0 ||
-            app->ClipboardCounts().gravity != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), canRegister ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
+        RefreshEditCommands(*app);
         SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kAddBlendCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         HWND optionWindow = app->EdgeThicknessDialog();
@@ -472,13 +308,13 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         }
         SetPhysicsMenuState(hwnd, MFS_DISABLED);
     } else {
-        if (app->state.coordinateSystem == 2)
-            app->state.coordinateSystem = 0;
+        if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
+            app->state.coordinateSystem = ViewportCoordinates::Local;
 
-        const int selectedSlot = FindModelSlotByComboId(app, selection);
+        const int selectedSlot = editor::FindModelSlotByComboId(*app, selection);
         if (selectedSlot >= 0) {
             app->SetSelectedModelSlot(static_cast<std::uint8_t>(selectedSlot));
-            mdl::ModelRecord* model = ModelAt(app, selectedSlot);
+            mdl::ModelRecord* model = app->ModelSlot(selectedSlot);
             PostLoadInit(model);
             model->skeletonCalibration.legLength = -1.0f;
             model->skeletonCalibration.heightScale = 90.0f;
@@ -496,7 +332,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
             const int oldSelection = app->state.mainModelComboSelection;
             int oldSlot = 0;
             if (oldSelection != 0) {
-                const int found = FindModelSlotByComboId(app, oldSelection);
+                const int found = editor::FindModelSlotByComboId(*app, oldSelection);
                 if (found >= 0)
                     oldSlot = found;
             }
@@ -511,33 +347,9 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         }
 
         app->state.mainModelComboSelection = selection;
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, BST_CHECKED, 0);
-        app->EditMode() = ViewportEditMode::Bone;
+        SetBoneSelectionMode(*app, true);
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_ENABLED);
-        EnableMenuItem(menu, MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-                       app->ClipboardCounts().bones != 0 ? MF_ENABLED : MF_GRAYED);
-        for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), TRUE);
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), FALSE);
-        const bool hasMainSelection = app->ClipboardCounts().bones != 0;
-        const bool hasOtherSelection =
-            app->ClipboardCounts().morphs != 0 || app->ClipboardCounts().displays != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton),
-                     (hasOtherSelection || hasMainSelection) ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), hasMainSelection ? TRUE : FALSE);
-
+        RefreshEditCommands(*app);
         mdl::ModelRecord* model = app->SelectedModel();
         HWND optionWindow = app->EdgeThicknessDialog();
         if (optionWindow != nullptr && model != nullptr) {

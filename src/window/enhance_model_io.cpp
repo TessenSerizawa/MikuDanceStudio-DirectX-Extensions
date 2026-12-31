@@ -1,19 +1,6 @@
-// ===========================================================================
-// Enhance-model IO: toon collect (0x41EA20), save model (0x41EC10), model colour (0x4A4850)
-// ===========================================================================
-// Split out of src/window/command_view_menu.cpp (the menu-251..302 command
-// family) so the dialog's helper bodies can be ported independently.
-// Every function keeps its original x86 VA; behaviour notes live in the
-// per-function comments.  Ported against the x64 twin
-// (MikuMikuDanceE_v932x64, session 99824acb):
-//   0x41EA20 -> sub_7FF7CB4AD5D0   0x41EC10 -> sub_7FF7CB4D59B0
-//   0x4A4850 -> sub_7FF7CB4F2240   0x40B5A0 -> sub_7FF7CB43AB40
-//   0x4076E0 -> sub_7FF7CB428F30
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#include <commdlg.h>
 #include <d3d9.h>
 
 #include <cmath>
@@ -22,13 +9,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
+#include <string>
 
-#include <fcntl.h>
-#include <io.h>
-#include <share.h>
-#include <sys/stat.h>
+#include "dialog_scaffold.hpp"
+#include "enhanced_model_messages.hpp"
+#include "mikudancestudio/dialog_resources.h"
+#include "mikudancestudio/panel_controls.hpp"
 
-#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -36,91 +24,91 @@
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
+
 namespace {
+void MissingToon(HWND dialog, bool english, const char* name) {
+    constexpr char missing[] = "\xc3\xb8\xbd\xc1\xac\xcc\xa7\xb2\xd9\x81\x46%s"
+                               "\x82\xaa\x8c\xa9\x82\xc2\x82\xa9\x82\xe8\x82\xdc"
+                               "\x82\xb9\x82\xf1\x81\x42\n\n"
+                               "%s\x82\xf0\xd3\xc3\xde\xd9\xcc\xa7\xb2\xd9"
+                               "(*.pmd)\x82\xc6\x93\xaf\x82\xb6\x83\x74\x83\x48"
+                               "\x83\x8b\x83\x5f\x93\xe0\x82\xc9\x92\x75\x82\xa2"
+                               "\x82\xc4\x89\xba\x82\xb3\x82\xa2\x81\x42";
+    constexpr char caption[] = "\x83\x67\x83\x44\x81\x5B\x83\x93\x83\x65\x83\x4E"
+                               "\x83\x58\x83\x60\x83\x83";
+    char message[640];
+    sprintf_s(message,
+              english
+                  ? "Cannot find '%s'.\n\nPlease put '%s' in the same folder as model file (*.pmd)."
+                  : missing,
+              name, name);
+    MessageBoxA(dialog, message, english ? "toon texture" : caption, MB_OK);
+}
 
-constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
+bool ApplyToonNames(MMDApp& app, HWND dialog) {
+    auto& model = *app.SelectedModel();
+    auto& names = model.pmdToonFileNames;
+    bool complete = true;
+    for (int i = 0; i < static_cast<int>(std::size(names)); ++i) {
+        char name[256]{}, standard[16];
+        GetDlgItemTextA(dialog, panel::kToon01Edit + i, name, sizeof name);
+        sprintf_s(standard, "toon%02d.bmp", i + 1);
+        if (std::strcmp(name, standard) == 0)
+            continue;
 
-} // namespace
-
-// ===========================================================================
-// 0x41EA20 (x64 sub_7FF7CB4AD5D0) - OK collector of the enhance-model toon
-// dialog (menu 261, edits 709..718).  For each of the ten slots:
-//   * a name equal to the default "toonNN.bmp" is accepted as-is (skip);
-//   * otherwise the name is converted to wide and probed as
-//     <model directory>\<name> through the shared texture cache
-//     (LoadTextureShared, 0x407490); on success the SJIS name is stored
-//     into the model's pmdToonFileNames slot;
-//   * on failure the EN/JP "Cannot find ..." box appears and the function
-//     will report failure.
-// Returns 1 when every non-default name resolved.
-// ===========================================================================
-int CollectToonFileNames(HWND hDlg) { // VA 0x0041EA20
-    MMDApp* app = g_Block;
-    mdl::ModelRecord& model = *app->SelectedModel();
-    D3DRenderer* renderer = app->Renderer();
-    int allFound = 1;
-    for (int i = 1; i <= 10; ++i) {
-        char name[0x100];
-        GetWindowTextA(GetDlgItem(hDlg, 708 + i), name, 0x100);
-        char def[0x100];
-        sprintf_s(def, 0x100, "toon%02d.bmp", i);
-        if (std::strcmp(name, def) == 0)
-            continue; // default toon name: no file probe, no store
-        wchar_t rel[0x100];
-        wcscpy_s(rel, 0x100, L"");
-        if (name[0] != '\0')
-            ConvertAnsiToWide(renderer, name, rel, 0x100);
-        wchar_t path[0x100];
-        swprintf_s(path, 0x100, L"%s%s", model.modelDirectory, rel);
-        if (path[0] != L'\0' && LoadTextureShared(renderer, path) != 0) {
-            strcpy_s(model.pmdToonFileNames[i - 1], 0x64, name);
+        // Each successful slot is permanent even if another slot fails validation.
+        wchar_t relative[256]{};
+        ConvertAnsiToWide(app.Renderer(), name, relative, std::size(relative));
+        const std::wstring path = std::wstring(model.modelDirectory) + relative;
+        if (std::strlen(name) < sizeof names[i] &&
+            LoadTextureShared(app.Renderer(), path.c_str())) {
+            strcpy_s(names[i], name);
         } else {
-            allFound = 0;
-            char text[0x100];
-            const char* caption;
-            if (app->state.englishUI != 0) {
-                sprintf_s(text, 0x100,
-                          "Cannot find '%s'.\n\n"
-                          "Please put '%s' in the same folder as model file "
-                          "(*.pmd).",
-                          name, name);
-                caption = "toon texture";
-            } else {
-                // 0x52F0F0: "Toon texture:%s was not found.\n\n
-                //            Place %s in the same folder as the model file (*.pmd).
-                //            "
-                sprintf_s(text, 0x100,
-                          "\xc3\xb8\xbd\xc1\xac\xcc\xa7\xb2\xd9\x81\x46%s"
-                          "\x82\xaa\x8c\xa9\x82\xc2\x82\xa9\x82\xe8\x82\xdc"
-                          "\x82\xb9\x82\xf1\x81\x42\n\n"
-                          "%s\x82\xf0\xd3\xc3\xde\xd9\xcc\xa7\xb2\xd9"
-                          "(*.pmd)\x82\xc6\x93\xaf\x82\xb6\x83\x74\x83\x48"
-                          "\x83\x8b\x83\x5f\x93\xe0\x82\xc9\x92\x75\x82\xa2"
-                          "\x82\xc4\x89\xba\x82\xb3\x82\xa2\x81\x42",
-                          name, name);
-                // 0x52F148: "トゥーンテクスチャ"
-                caption = "\x83\x67\x83\x44\x81\x5B\x83\x93\x83\x65\x83\x4E"
-                          "\x83\x58\x83\x60\x83\x83";
-            }
-            MessageBoxA(hDlg, text, caption, 0);
+            complete = false;
+            MissingToon(dialog, app.EnglishUI() != 0, name);
         }
     }
-    return allFound;
+    return complete;
 }
 
-// The menu resolves the selected model immediately before writing.
-void SaveEnhancedModel(MMDApp* app, const wchar_t* path) { // VA 0x0041EC10
+INT_PTR CALLBACK ToonTextureDlgProc(HWND dialog, UINT message, WPARAM command, LPARAM) {
+    auto& app = *g_Block;
+    if (message == WM_INITDIALOG) {
+        MakeDialogTopmostIfRequested(&app, dialog);
+        int edit = panel::kToon01Edit;
+        for (const auto& name : app.SelectedModel()->pmdToonFileNames)
+            PrefillEdit(dialog, edit++, name);
+    } else if (message == WM_COMMAND) {
+        if (command == IDOK)
+            EndDialog(dialog, ApplyToonNames(app, dialog) ? IDOK : IDCANCEL);
+        else if (command == IDCANCEL)
+            EndDialog(dialog, IDCANCEL);
+    }
+    return FALSE;
+}
+} // namespace
+
+void EditToonTextures(MMDApp& app) {
+    if (app.CameraMode() || !app.SelectedModel())
+        return;
+    app.state.enterKeyState = 1;
+    const int id = app.EnglishUI() ? MDS_DLG_TOON_TEXTURE_EN : MDS_DLG_TOON_TEXTURE_JP;
+    const auto result =
+        DialogBoxParamA(static_cast<HINSTANCE>(app.HInstance()), MAKEINTRESOURCEA(id),
+                        app.MainWindow(), ToonTextureDlgProc, 0);
+    if (result == IDOK)
+        RemindEnhancedModelSave(app, MB_TOPMOST);
+}
+
+void SaveEnhancedModel(MMDApp* app, const wchar_t* path) {
+    if (!app || !app->SelectedModel() || !path || !*path)
+        return;
     SavePmdFile(*app->SelectedModel(), path, app->Renderer());
+    // Accepting the save dialog transfers the dirty flag even if the file cannot be opened.
+    app->EnhancedModelDirty() = 0;
+    app->SceneModified() = 1;
 }
 
-// ===========================================================================
-// 0x4A4850 (x64 sub_7FF7CB4F2240) - SetModelColor:
-// set model colour (ground-shadow tint sweep; called from pmm_load_v1/v2
-// and the menu-286 colour picker).  Skips models whose physicsMode byte is
-// 2, then locks the 16-byte-stride secondary vertex buffer (FVF 0x42:
-// position + diffuse) and fills every vertex's colour with opaque
-// ARGB(r, g, b).
-// ===========================================================================
 void SetModelColor(mdl::ModelRecord* modelPtr, int r, int g, int b) {
     mdl::ModelRecord& model = *modelPtr;
     if (model.physicsMode == 2)
@@ -504,69 +492,5 @@ void RefreshMenuLanguage(MMDApp* app) { // VA 0x0040B5A0
 
     DrawMenuBar(hwnd);
 }
-// VA 0x0042AE20 - path copy: real port moved to src/media/media_load.cpp.
-
-// ===========================================================================
-// 0x4076E0 (x64 sub_7FF7CB428F30) - ReloadTextureCache:
-// renderer refresh after the toon reload (menu 278, thiscall on the
-// renderer object).  Walks the shared 10000-entry texture cache and
-// reloads every named entry from disk via D3DXCreateTextureFromFileExW
-// (1024 mipmaps with the 1x1 no-mipmap retry), re-sampling the
-// bottom-left pixel colour into the entry's tag bytes; entries that fail
-// to reload keep a null texture with zeroed colour.
-// ===========================================================================
-void ReloadTextureCache(D3DRenderer* renderer) {
-
-    IDirect3DDevice9* device = renderer->device;
-    auto* d3dx = &d3dx::Get();
-
-    for (int i = 0; i < 10000; ++i) {
-        ResourcePoolEntry& entry = renderer->resourcePool[i];
-        if (entry.heapBuffer == nullptr)
-            break; // end of the used region
-        auto* name = static_cast<wchar_t*>(entry.heapBuffer);
-        auto*& texture = reinterpret_cast<IDirect3DTexture9*&>(entry.comObject);
-        if (texture != nullptr) {
-            texture->Release();
-            texture = nullptr;
-        }
-        unsigned char* rgb = reinterpret_cast<unsigned char*>(&entry.tag);
-        D3DXIMAGE_INFO info{};
-        HRESULT hr = d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 1024,
-                                       D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault,
-                                       0, &info, nullptr, &texture);
-        if (info.Width == 1 && info.Height == 1 && SUCCEEDED(hr)) {
-            if (texture != nullptr) {
-                texture->Release();
-                texture = nullptr;
-            }
-            hr = d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
-                                   D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr,
-                                   &texture);
-        }
-        if (FAILED(hr) && FAILED(d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0,
-                                                   D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
-                                                   kD3dxDefault, 0, &info, nullptr, &texture))) {
-            texture = nullptr;
-            rgb[0] = rgb[1] = rgb[2] = 0;
-            continue;
-        }
-        D3DLOCKED_RECT rect;
-        if (texture != nullptr && SUCCEEDED(texture->LockRect(0, &rect, nullptr, 0))) {
-            const unsigned char* row = static_cast<const unsigned char*>(rect.pBits) +
-                                       rect.Pitch * (info.Height ? info.Height - 1 : 0);
-            rgb[2] = row[0]; // blue
-            rgb[1] = row[1]; // green
-            rgb[0] = row[2]; // red
-            texture->UnlockRect(0);
-        }
-    }
-}
-
-// ---- helpers ported in other translation units (declared here with their
-//      original VAs; not yet registered in ported_funcs.hpp) --------------
-
-// VA 0x004629D0 - fullscreen enter/restore window manager; the real body
-// now lives in src/app/avi_record_start.cpp (declared in ported_funcs.hpp).
 
 } // namespace mikudancestudio

@@ -26,11 +26,15 @@
 #include "mikudancestudio/clipboard_layout.hpp"
 #include "mikudancestudio/bone_binding.hpp"
 #include "mikudancestudio/path_workspace.hpp"
+#include "mikudancestudio/interpolation.hpp"
 #include "mikudancestudio/raw_pad.hpp"
+#include "mikudancestudio/viewport.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+
+struct IDirect3DTexture9;
 
 namespace mikudancestudio {
 
@@ -48,56 +52,38 @@ constexpr std::size_t kAppObjectSize = sizeof(void*) == 8 ? 0xA55E0 : 0xA4530;
 constexpr int kModelSlotCount = sizeof(void*) == 8 ? 255 : 100;
 
 struct MMDAppState {
-#if defined(_M_X64)
-    RawPad<4> pad0inst; // Historical x86 instance slot; live handle is in PlatformRuntimeState.
-#else
-    void* reservedHInstance;
-#endif
-    std::int32_t mouseX;             // +0x04
-    std::int32_t mouseY;             // +0x08
-    std::int32_t previousMouseX;     // +0x0C
-    std::int32_t previousMouseY;     // +0x10
-    std::int32_t upKeyState;         // +0x14 (VK_UP)
-    std::int32_t downKeyState;       // +0x18 (VK_DOWN)
-    std::int32_t leftKeyState;       // +0x1C (VK_LEFT)
-    std::int32_t rightKeyState;      // +0x20 (VK_RIGHT)
-    std::int32_t shiftModifierState; // +0x24 (VK_SHIFT)
-    std::int32_t spaceKeyState;      // +0x28 (VK_SPACE)
-    std::int32_t escKeyState;        // +0x2C (VK_ESCAPE)
-    // 0x30..0x78: dialog re-entry guards - nonzero while the matching
-    // dialog is up; the menu command switch reads them to reject
-    // re-entry.  The same ints double as letter key-down counters for
-    // PollKey ('z x c v a b g s h i k' fill 0x30..0x60 - 'g' on slot 7,
-    // 's' on slot 8, per the binary poll tables - 'p u j f r l' fill
-    // 0x60..0x78); modal dialog pumps never run PollKey, so the
-    // two roles never collide.
-    // Shared letter-key edges and menu re-entry latches; values are not booleans.
+    void* reservedHInstance; // Live handle is in PlatformRuntimeState.
+    std::int32_t mouseX;
+    std::int32_t mouseY;
+    std::int32_t previousMouseX;
+    std::int32_t previousMouseY;
+    std::int32_t upKeyState;
+    std::int32_t downKeyState;
+    std::int32_t leftKeyState;
+    std::int32_t rightKeyState;
+    std::int32_t shiftModifierState;
+    std::int32_t spaceKeyState;
+    std::int32_t escKeyState;
+    // Modal dialogs pause key polling and reuse the letter counters as re-entry guards.
     std::int32_t letterKeyState[18];
-    std::int32_t keyState221;            // +0x78 (GetKeyState(221))
-    std::int32_t keyState226;            // +0x7C (GetKeyState(226))
-    std::int32_t tabKeyState;            // +0x80 (VK_TAB)
-    std::int32_t leftMouseButtonState;   // +0x84
-    std::int32_t rightMouseButtonState;  // +0x88
-    std::int32_t middleMouseButtonState; // +0x8C
-    std::int32_t numpadKeyState[10];     // +0x90..0xB8 (VK_NUMPAD0..9)
-    std::int32_t deleteKeyState;         // +0xB8 (VK_DELETE)
-    std::int32_t enterKeyState;          // +0xBC (VK_RETURN; was bC)
-    std::int32_t ctrlModifierState;      // +0xC0 (VK_CONTROL)
-    std::int32_t menuKeyState;           // +0xC4 (VK_MENU)
+    std::int32_t autoInterpolationKeyState;
+    std::int32_t modelCycleKeyState;
+    std::int32_t tabKeyState;
+    std::int32_t leftMouseButtonState;
+    std::int32_t rightMouseButtonState;
+    std::int32_t middleMouseButtonState;
+    std::int32_t numpadKeyState[10];
+    std::int32_t deleteKeyState;
+    std::int32_t enterKeyState;
+    std::int32_t ctrlModifierState;
+    std::int32_t menuKeyState;
     unsigned char sidebarResizeDragging;
-#if defined(_M_X64)
-    RawPad<7> pad2;
-#else
     RawPad<3> pad2;
-#endif
     void* audioContext; // x64 pin 208
     wchar_t wavPath[256];
-#if defined(_M_X64)
-    RawPad<3> pad4;
-#endif
     unsigned char directSoundAvailable;
 #if defined(_M_X64)
-    RawPad<4> pad5;
+    RawPad<7> pad5;
 #else
     RawPad<3> pad5;
 #endif
@@ -126,20 +112,17 @@ struct MMDAppState {
     float fpsOverlayElapsedSeconds;
     std::uint32_t fpsOverlayFrameCount;
     std::uint32_t framesPerSecond;
-    // +0x32C: gizmo row filter (0 = both axis rows active, 1 = upper
-    // only, 2 = lower only; frame_modes/sprite_overlay).  No writer
-    // exists in either original - read-only zero; semantics unrecovered.
-    std::uint32_t v32c;
+    BoneAxisRows boneAxisRows;
     unsigned char playbackActive;
     RawPad<3> pad36;
     float cameraPosition[3];
     unsigned char cameraReferenceMode;
     unsigned char playbackLoopEnabled;
-    unsigned char playbackReturnsToStartFrame;
+    unsigned char moveToPlaybackCursorOnStop;
     RawPad<1> pad42;
     std::uint32_t viewportToolHovered;   // +0x344
-    std::uint32_t viewToolDragOperation; // +0x348
-    std::uint32_t interactionDragMode;   // +0x34C
+    ViewportToolAction viewToolDragOperation;
+    ViewportDragMode interactionDragMode;
     // Retired clipboard slots. ClipboardRuntimeState owns the live counts
     // and typed pointers on both builds; these slots preserve binary offsets.
     void* reservedBoneCopyRecords; // +0x350 (was v350Clipboard)
@@ -168,7 +151,7 @@ struct MMDAppState {
     mdl::ModelRecord* modelSlots[kModelSlotCount]; // x86 pin 1920 / x64 pin 3048
     unsigned char slotIdx;                         // x64 pin 5088
     RawPad<3> pad54;
-    std::int32_t editMode;
+    ViewportEditMode editMode;
     unsigned char groundShadowEnabled;
     RawPad<3> pad56;
     std::uint32_t aviBackgroundEnabled;
@@ -176,7 +159,7 @@ struct MMDAppState {
     std::int32_t viewportToolCenterY; // +0x924
     float selectedClipW;              // +0x928 (selected bone's clip-space
                                       //  depth; scales mouse drags)
-    std::uint32_t viewportToolOperation;
+    ViewportToolAction viewportToolOperation;
     std::int32_t dragOriginX;
     std::int32_t dragOriginY;
     std::int32_t boneBoxStartX; // +0x938
@@ -198,9 +181,7 @@ struct MMDAppState {
     RawPad<4> pad67b;
     std::int32_t timelineStartFrame;
     std::int32_t currentFrame;
-    // Three independent 200 x 200 hit grids. Older reconstruction split
-    // their storage into 200-element heads and unrelated model-field names;
-    // those names had no App consumers and were not real application fields.
+    // Model and accessory hit grids are indexed by frame column, then track row.
     std::int32_t rowHitBone[40000];  // x64 5204
     std::int32_t rowHitMorph[40000]; // x64 165204
     std::int32_t rowHitIk[40000];    // x64 325204
@@ -208,20 +189,11 @@ struct MMDAppState {
     std::int32_t rowHitBand1[200];   // x64 pin 486004
     std::int32_t rowHitBand2[200];   // x64 pin 486804
     std::int32_t rowHitBand3[200];   // x64 pin 487604
-    // Full 200x200 accessory hit grid (0x76904).  Promoted from [800] +
-    // RawPad<156800>: byte-identical on both architectures (800*4 + 156800
-    // == 40000*4), and member indexing lands elements >= 800 in the
-    // reserved tail on x64 too, where the old offset path lost the xlate.
     std::int32_t rowHitAcc[40000]; // x64 pin 488404
-    // 0x9DA04..0x9DA0A: interp-curve editor panel state (uniform-curve
-    // found flag + the cached control-point pair, y as 127-complement)
-    unsigned char interpCurveUniformFound;    // +0x9DA04
-    unsigned char interpCurveControlCache[4]; // +0x9DA05..08
-    unsigned char draggedInterpolationPoint;
-    unsigned char lightA[6];
-    unsigned char lightB[6];
-    unsigned char lightC[6];
-    unsigned char lightD[6];
+    std::uint8_t curveHandlesVisible;
+    CurvePoint curveHandles[2]; // Panel coordinates, with Y increasing downwards.
+    InterpolationControlPoint draggedInterpolationPoint;
+    CurveClipboard curveClipboard;
     RawPad<2> pad100;
     // 0x9DA24: bone-copy count shared by copy/paste (496 gates and updates
     // it per emitted record; 497/498 gate on it), then the clipboard
@@ -231,13 +203,9 @@ struct MMDAppState {
     std::int32_t displayObjectListScrollPosition;
     std::int32_t displayObjectListMatchCount;
     std::int32_t jointLineMap[200]; // x64 pin 648480
-    // 255-entry display-object list (was buf9ddx): AccessoryRecord slots
-    // plus model-timeline-selected objects (x64 pin 649280)
-    mdl::AccessoryRecord* objectSlots[mdl::kAccessorySlotCount];
+    mdl::AccessoryRecord* accessorySlots[mdl::kAccessorySlotCount];
     std::uint32_t lastRegisteredFrame; // x64 pin 651320
-    // shared accessory/model-display list selection byte (was
-    // selLightAccSlotOrUint32)
-    unsigned char selectedObjectSlot;
+    unsigned char selectedAccessorySlot;
     RawPad<3> pad115;
     // Retired PMM light direction (+0x9E174); live values are in RenderRuntimeState.
     float reservedLightDirection[3];
@@ -354,7 +322,7 @@ struct MMDAppState {
     unsigned char playbackStartsAtCurrentFrame; // +0x9ED99
     unsigned char projectedShadowBlendEnabled;  // +0x9ED9A
     RawPad<1> pad164;
-    std::int32_t coordinateSystem; // x64 pin 654500 (0x9FCA4)
+    ViewportCoordinates coordinateSystem;
     mdl::AccessoryRecord* axisMeshObject; // AccessoryRecord slot holding the axis gizmo
                                           // X-file mesh (was sub04b0OrUint32) - x64 pin
                                           // 654504 (0x9FCA8); no pad165 on x64, the pointer
@@ -375,14 +343,14 @@ struct MMDAppState {
     float gravityMagnitude;
     std::uint32_t gravityNoise;
     float gravityNoiseTimer;
-    unsigned char timelineAdvanceDue;  // +0x9EDD0
+    unsigned char imageSavePending;  // +0x9EDD0
     unsigned char viewportInputActive; // +0x9EDD1
     RawPad<2> pad180;
     void* recordingCompletionFlag;
     unsigned char recordPlaybackStartPending; // +0x9EDD8
     RawPad<3> pad182;
     std::int32_t recordSavedFrame;
-    void* toonTextures[11];
+    IDirect3DTexture9* toonTextures[11];
     void* spriteOverlayVertices;
     std::uint32_t spriteOverlayPrimitiveCount;
 #if defined(_M_X64)
@@ -436,7 +404,7 @@ struct MMDAppState {
     void* rightViewportVertices;
     float toonEdgeTable[30];
     unsigned char selfShadowEnabled;
-    unsigned char selectionBoxDragging;
+    unsigned char timelineDragActive;
     RawPad<2> pad204;
 #if defined(_M_X64)
     // the x64 blob keeps the two selection-box anchors (0xA10FC/0xA1100);
@@ -496,13 +464,13 @@ struct MMDAppState {
 #endif
     unsigned char fullscreenFlagsSaved; // x64 pin 659996 (0xA121C)
     RawPad<3> pad220;
-    std::int32_t recRTW;
-    std::int32_t recRTH;
+    std::int32_t savedScreenWidth;
+    std::int32_t savedScreenHeight;
     unsigned char recordFullscreenActive;
     unsigned char stereoActivated;
     unsigned char a02B6;
     unsigned char sjisOut[256];
-    unsigned char timelineAdvanceRequested; // +0xA03B7
+    unsigned char imageCaptureRequested; // +0xA03B7
     unsigned char depthDeviceEnabled;
     RawPad<3> pad228;
     HMODULE oniModule;
@@ -542,10 +510,8 @@ struct MMDAppState {
     unsigned char selectionActiveLatch;
     unsigned char automaticFrameAdvanceEnabled;
     unsigned char openniVersion;
-    unsigned char timelineSelectionChanged;
-    // Retired eight timeline count/pointer pairs: x86 stride 8 (64 bytes),
-    // original x64 stride 16 (128 bytes). SelectionRuntimeState owns the
-    // live native pairs; no global side table or compact-slot overlay remains.
+    unsigned char draggingTimelineKeys;
+    // SelectionRuntimeState owns the eight drag buffers outside the original slots.
     std::int32_t reservedTimelineSelectionSlots[16]; // x64 pin 660352 (0xA1380)
 #if defined(_M_X64)
     RawPad<64> pad248; // the x64 record-pointer halves of the slots above
@@ -566,12 +532,7 @@ struct MMDAppState {
     float eulerX;
     float eulerY;
     float eulerZ;
-    std::uint32_t brushes[11];
-#if defined(_M_X64)
-    // the x64 blob carries eleven 8-byte brush handles (0xA14A4..0xA14FB);
-    // the port stores the low-dword handles above and reserves the rest
-    RawPad<48> pad276;
-#endif
+    HBRUSH brushes[11];
     // Historical 200-byte panel flag grid (+0xA04F8; x64 +0xA1500).
     // InitDefaults/ResetAppState clear 0xC8 bytes in the original. Live flags
     // are in SelectionRuntimeState, with room for joint rows [4..203].
@@ -605,8 +566,7 @@ struct MMDAppState {
     // 35-entry UI theme colour table (0xA0C98..0xA0CDC)
     std::uint32_t themeColors[35];
 #if defined(_M_X64)
-    RawPad<1> pad319; // accessory-apply gate byte lives in the MMDApp
-                      // DialogRuntimeState::accessoryApplyGate (blob slot 0xA166C)
+    RawPad<1> pad319;
 #else
     // accessory-edit dialog close gate: the post-close refresh runs
     // only while nonzero
@@ -621,18 +581,11 @@ struct MMDAppState {
     unsigned char playbackAlwaysOnOffMode;
     RawPad<2> pad323;
     std::int32_t savedPlaybackPhysicsMode;
-#if defined(_M_X64)
-    // the x64 blob carries the full 64-byte view-rotation matrix
-    // (0xA1680..0xA16BF); the port works on the AppRuntimeState on both builds
-    RawPad<64> pad324;
-#else
-    // +0xA0674 view-rotation matrix (D3DMATRIX)
     float reservedViewRotationTransform[16];
-#endif
     // Mouse-move filters for the viewport margins (+0xA06B4..0xA06B6).
     unsigned char ignoreMouseMovesBelowViewport;
-    unsigned char a06B5;
-    unsigned char a06B6;
+    unsigned char ignoreMouseMovesOverViewControls;
+    unsigned char ignoreMouseMovesOutsideViewportWidth;
 #if defined(_M_X64)
     RawPad<5> pad327;
 #else
@@ -682,17 +635,10 @@ struct MMDAppState {
     // +0xA0B10: sample bias added to the wall-clock AVI sample pick
     // during playback - read-only zero in both originals (no writer
     // ported); semantics unrecovered.
-    std::uint32_t a0B10;
-#if defined(_M_X64)
-    // blob slots for the ground-shadow-color dialog (0xA1B38), its saved
-    // edit proc (0xA1B40) and the reorder array (0xA1B48); the port keeps
-    // dialog handles in AppRuntimeState on both builds and typed scratch ownership in DialogOrders
-    RawPad<24> pad349;
-#else
-    HWND reservedGroundShadowColorDialog;      // menu 248, modeless
-    WNDPROC reservedGroundShadowColorEditProc; // saved wndproc of its value edit
-    RawPad<4> accessoryOrderArray;             // retired scratch slot; typed owners in MMDApp
-#endif
+    std::uint32_t aviPlaybackSampleOffset;
+    HWND groundShadowColorDialog;
+    WNDPROC groundShadowColorEditProc;
+    RawPad<sizeof(void*)> accessoryOrderArray;
     std::int32_t accessoryRenderSplitOrder; // x64 pin 662352 (0xA1B50,
                                             // init 1)
 #if defined(_M_X64)
@@ -721,28 +667,16 @@ struct MMDAppState {
 #else
     RawPad<3> pad353;
 #endif
-#if defined(_M_X64)
-    // blob slots: English-name dialog HWND (0xA1BA0), English-name edit
-    // proc (0xA1BA8) and the three combo cursors (0xA1BB0..0xA1BBB);
-    // the port works on AppRuntimeState on both builds
-    RawPad<8> pad356;
-    RawPad<20> pad358;
-#else
     HWND reservedEnglishNameDialog;
-    WNDPROC reservedEnglishNameEditProc;            // saved wndproc of edit 667
-    std::int32_t reservedEnglishNameComboCursor[3]; // combos 669/673/677 edit pos
-#endif
+    WNDPROC reservedEnglishNameEditProc;
+    std::int32_t reservedEnglishNameComboCursor[3];
     unsigned char enhancedModelDirty; // x64 pin 662452 (0xA1BB4)
     RawPad<3> pad355;
     std::uint32_t timeNowLow;
     std::uint32_t timeNowHigh;
     float milliToSec;
     HWND reservedFrameCopyDialog; // menu 262, modal - x64 pin 662472 (0xA1BC8)
-#if defined(_M_X64)
-    RawPad<8> pad361; // saved edit wndproc lives in DialogRuntimeState (0xA1BD0)
-#else
-    WNDPROC reservedFrameCopyEditProc; // saved wndproc of edit 705
-#endif
+    WNDPROC reservedFrameCopyEditProc;
     // physics editor (dialog 684) rigid-body scratch, RigidRecord x
     // 100000 (was cameraRecordArray); index selectedRigidIndex (was selAcc)
     void* reservedRigidScratchArray;
@@ -752,9 +686,7 @@ struct MMDAppState {
     // DialogRuntimeState::cameraFrameScratch
     RawPad<192> pad360;
 #else
-    // dialog 262 stages a 172-byte camera record here for editing; the
-    // ground-shadow-color RGBA overlays bytes +112..+127 (menus 248/262
-    // are never open together, mirroring the original blob reuse)
+    // Camera record staging for the frame-copy dialog.
     unsigned char reservedCameraFrameScratch[172];
 #endif
     std::int32_t selectedRigidIndex; // was selAcc - x64 pin 662688 (0xA1CA0)
@@ -797,11 +729,7 @@ struct MMDAppState {
 #endif
     void* reservedOrigTrackProc;
     unsigned char aviSettings;
-#if defined(_M_X64)
-    RawPad<3> pad370;
-#else
     RawPad<11> pad370;
-#endif
     float projectedShadowDiffuseAlpha;
     float projectedShadowAmbientIntensity; // +0xA0CF0
     float projectedShadowAmbientG;
@@ -810,7 +738,7 @@ struct MMDAppState {
     RawPad<12> pad375;
     float projectedShadowSpecularAlpha;
 #if defined(_M_X64)
-    RawPad<30> pad376; // stretches the block up to recordingWindow
+    RawPad<22> pad376; // stretches the block up to recordingWindow
                        // (x64 pin 662976 / 0xA1DC0)
 #else
     RawPad<20> pad376;

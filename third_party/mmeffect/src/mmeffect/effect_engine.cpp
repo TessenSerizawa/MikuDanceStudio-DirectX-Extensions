@@ -1,10 +1,10 @@
-// effect_engine.cpp - see effect_engine.h
 #include "effect_engine.h"
 
 #include <direct.h>
+#include <wrl/client.h>
 #include <map>
-#include <vector>
 #include <set>
+#include <vector>
 #include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,16 +20,24 @@ namespace mme {
 
 namespace {
 
-// DXEffectCache (TD 0x1800D7220): shared_ptr-managed, keyed by file path.
-// The original keyed by boost::shared_ptr<DXEffectCache>; std::shared_ptr has
-// identical ownership semantics (documented divergence).
-typedef std::map<std::string, std::shared_ptr<LoadedEffect>> EffectCache;
-typedef std::map<std::string, std::shared_ptr<IDirect3DBaseTexture9>> TextureCache;
+Microsoft::WRL::ComPtr<ID3DXEffectPool> effectPool;
+Microsoft::WRL::ComPtr<IDirect3DSurface9> fallbackTarget;
+
+HRESULT CreateFallbackTarget(IDirect3DDevice9* device)
+{
+    if (!device)
+        return E_FAIL;
+    return device->CreateRenderTarget(16, 16, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE,
+                                      0, FALSE, fallbackTarget.ReleaseAndGetAddressOf(), nullptr);
+}
+
+using EffectCache = std::map<std::string, std::weak_ptr<LoadedEffect>>;
+using TextureCache = std::map<TextureFileKey, std::weak_ptr<IDirect3DBaseTexture9>>;
 
 EffectCache& EffectCacheRef()
 {
-    static EffectCache cache;   // constructed on first use, like the original's
-    return cache;               // function-local static engine containers
+    static EffectCache cache;
+    return cache;
 }
 
 TextureCache& TextureCacheRef()
@@ -47,196 +55,115 @@ std::vector<std::weak_ptr<LoadedEffect>>& EffectInstances()
 std::vector<std::shared_ptr<LoadedEffect>> LiveEffects()
 {
     std::vector<std::shared_ptr<LoadedEffect>> result;
-    for (const auto& entry : EffectCacheRef()) result.push_back(entry.second);
-    auto& instances = EffectInstances();
-    for (auto it = instances.begin(); it != instances.end();) {
-        if (auto instance = it->lock()) {
-            result.push_back(instance);
-            ++it;
-        } else {
-            it = instances.erase(it);
-        }
-    }
-    // A freshly compiled effect is also its first assignment. Deduplicate
-    // that shared cache reference; later assignments own independent clones.
-    std::set<LoadedEffect*> present;
-    result.erase(std::remove_if(result.begin(), result.end(), [&](const auto& entry) {
-        return !present.insert(entry.get()).second;
-    }), result.end());
-    // Cache invalidation can leave an old source retained by live instances.
-    for (size_t i = 0; i < result.size(); ++i) {
-        auto source = result[i]->source;
-        if (source && present.insert(source.get()).second) result.push_back(source);
-    }
-    // Restore cached sources before the assignments that share their pool.
-    std::stable_partition(result.begin(), result.end(),
-        [](const auto& entry) { return !entry->source; });
+    // Sources precede their clones, including versions still in use after a reload.
+    MmeEngineRetireUnusedEffects();
+    for (const auto& weak : EffectInstances())
+        if (auto instance = weak.lock())
+            result.push_back(std::move(instance));
     return result;
 }
 
-// [big-C 11258-11327] the loader switches the CWD to the effect directory so
-// that relative resource paths inside the effect resolve, then restores it.
 class ScopedChdir {
 public:
-    explicit ScopedChdir(const std::string& effectPath)
-        : previous_(nullptr)
+    explicit ScopedChdir(const std::string& path) : previous_(_getcwd(nullptr, 0), &free)
     {
-        char* cwd = _getcwd(nullptr, 0);
-        previous_ = cwd;   // may be null; the original guards this too
-        char drive[3] = { 0 };
-        char dir[0x100] = { 0 };
-        if (_splitpath_s(effectPath.c_str(), drive, sizeof(drive), dir, sizeof(dir),
-                         nullptr, 0, nullptr, 0) == 0) {
-            char effectDir[0x104];
-            if (_makepath_s(effectDir, sizeof(effectDir), drive, dir, nullptr, nullptr) == 0) {
-                _chdir(effectDir);
-            }
-        }
+        const auto separator = path.find_last_of("/\\");
+        if (previous_ && separator != std::string::npos)
+            _chdir(path.substr(0, separator + 1).c_str());
     }
+
     ~ScopedChdir()
     {
-        if (previous_ != nullptr) {
-            _chdir(previous_);
-            free(previous_);
-            previous_ = nullptr;
-        }
+        if (previous_)
+            _chdir(previous_.get());
     }
+
     ScopedChdir(const ScopedChdir&) = delete;
     ScopedChdir& operator=(const ScopedChdir&) = delete;
 
 private:
-    char* previous_;
+    std::unique_ptr<char, decltype(&free)> previous_;
 };
 
-// [0x18000c08e / 0x18000c0fa] Named SDK constants for the original immediate flags
-// (d3dx9shader.h; the port's d3dx9.h defines only D3DXFX_*, not D3DXSHADER_*,
-// so name the SDK values locally here):
-//   0x1000 = D3DXSHADER_ENABLE_BACKWARDS_COMPATIBILITY (1<<12), not
-//            D3DXFX_NOT_CLONEABLE (=1<<11=0x800, consistent with DXSDK/Wine/ReactOS headers);
-//   0xC0   = D3DXSHADER_FORCE_VS_SOFTWARE_NOOPT(0x40) |
-//            D3DXSHADER_FORCE_PS_SOFTWARE_NOOPT(0x80), not
-//            SKIPVALIDATION|SKIPOPTIMIZATION (those are 0x2|0x4=0x6).
+// Shader compiler flags from d3dx9shader.h.
 const unsigned long kD3dxShaderEnableBackwardsCompatibility = 1u << 12; // 0x1000
 const unsigned long kD3dxShaderForceVsSoftwareNoOpt = 1u << 6;          // 0x40
 const unsigned long kD3dxShaderForcePsSoftwareNoOpt = 1u << 7;          // 0x80
 
 } // namespace
 
-// [0x180093660] FUN_180093660 - the DXErr9 HRESULT description lookup. The
-// original walks the static description tables at 0x1800b2018-0x1800b2530 (the
-// full dxerr9 catalog). Phase 2 ships a compact subset of the D3D/D3DX HRESULTs
-// the engine path can actually produce; unknown codes fall back to the format
-// "DirectX Error:  [%08X]" text. Divergence documented in
-// PHASE2_IMPLEMENTATION_NOTES.md.
+// DXErr descriptions for the HRESULTs returned by the effect and draw paths.
 const char* MmeDxErrDescription(unsigned long hr)
 {
     switch (hr) {
-    case 0x00000000: return "S_OK";
-    case 0x00000001: return "S_FALSE";
-    case 0x80070005: return "E_ACCESSDENIED";
-    case 0x8007000E: return "E_OUTOFMEMORY";
-    case 0x80070057: return "E_INVALIDARG";
-    case 0x80004001: return "E_NOTIMPL";
-    case 0x80004002: return "E_NOINTERFACE";
-    case 0x80004003: return "E_POINTER";
-    case 0x80004004: return "E_ABORT";
-    case 0x80004005: return "E_FAIL";
-    case 0x80004006: return "E_UNEXPECTED";
-    case 0x8876086A: return "D3DERR_INVALIDCALL";
-    case 0x88760868: return "D3DERR_NOTAVAILABLE";
-    case 0x8876086C: return "D3DERR_OUTOFVIDEOMEMORY";
-    case 0x8876086B: return "D3DERR_WASSTILLDRAWING";
-    case 0x88760829: return "D3DERR_DEVICELOST";
-    case 0x88760824: return "D3DERR_DEVICENOTRESET";
-    case 0x8876082B: return "D3DERR_DEVICEHUNG";
-    case 0x88760817: return "D3DERR_DRIVERINTERNALERROR";
-    case 0x88760B59: return "D3DXERR_INVALIDDATA";
-    default: return nullptr;
+    case S_OK: return "The function completed successfully";
+    case S_FALSE: return "Call successful, but returned FALSE";
+    case E_ACCESSDENIED: return "Access is denied";
+    case E_OUTOFMEMORY: return "Ran out of memory";
+    case E_INVALIDARG: return "An invalid parameter was passed to the returning function";
+    case E_NOTIMPL: return "The function called is not supported at this time";
+    case E_NOINTERFACE: return "The requested COM interface is not available";
+    case E_POINTER: return "Invalid pointer";
+    case E_ABORT: return "Operation aborted";
+    case E_FAIL: return "An undetermined error occurred";
+    case E_UNEXPECTED: return "Catastrophic failure";
+    case D3DERR_INVALIDCALL: return "Invalid call";
+    case D3DERR_NOTAVAILABLE: return "Not available";
+    case D3DERR_OUTOFVIDEOMEMORY: return "Out of video memory";
+    case D3DERR_WASSTILLDRAWING: return "Was still drawing";
+    case D3DERR_DEVICELOST: return "Device lost";
+    case D3DERR_DEVICENOTRESET: return "Device not reset";
+    case D3DERR_DEVICEHUNG: return "Hardware adapter reset by OS";
+    case D3DERR_DRIVERINTERNALERROR: return "Driver internal error";
+    case D3DERR_INVALIDDEVICE: return "Invalid device";
+    case D3DERR_NOTFOUND: return "Not found";
+    case D3DERR_MOREDATA: return "More data";
+    case 0x88760B59: return "Invalid data";
+    default: return "n/a";
     }
 }
 
 void MmeEngineInit(IDirect3DDevice9* device, bool mipFilterAvailable)
 {
-    // [0x18000a8e0] FUN_18000a8e0.
-    MmeEngineTerm();                           // FUN_18001eeb0 [L10126]
-
-    if (g_effectPool != nullptr) {             // DAT_1800d9a30
-        g_effectPool->Release();
-        g_effectPool = nullptr;
-    }
-    if (g_offscreenSurface != nullptr) {       // DAT_1800d9a38
-        g_offscreenSurface->Release();
-        g_offscreenSurface = nullptr;
-    }
-
-    // [L10135] D3DXCreateEffectPool(&DAT_1800d9a30).
-    if (device != nullptr && D3DXCreateEffectPool(&g_effectPool) == D3D_OK) {
-        // [L10137] CreateRenderTarget(0x10, 0x10, 0x16, 0, 0, 0, &surface, 0).
-        // The arg shape matches the SDK signature; format 0x16 constant
-        // UNCERTAIN (globals_structures.md section 11; 22 = X8R8G8B8 vs
-        // 21 = A8R8G8B8).
-        if (device->CreateRenderTarget(0x10, 0x10, static_cast<D3DFORMAT>(0x16),
-                                       D3DMULTISAMPLE_NONE, 0, FALSE,
-                                       &g_offscreenSurface, nullptr) == D3D_OK) {
-            g_engineMipFilterOk = mipFilterAvailable ? 1 : 0;   // [L10139]
-        }
-    }
+    MmeEngineTerm();
+    if (device && D3DXCreateEffectPool(&effectPool) == S_OK && CreateFallbackTarget(device) == S_OK)
+        g_engineMipFilterOk = mipFilterAvailable;
 }
 
-LoadedEffect::~LoadedEffect()
+IDirect3DSurface9* MmeEngineFallbackTarget()
 {
-    // [0x18000b210] Complete FUN_18000B210 unload semantics, preserving original address-level ordering:
-    //
-    // 1. [0x18000b24b-0x18000b316] Log first: only if effect(+0x00) is non-null, record
-    //    "Unload effect file: <path>\n\n" (sub_180009080(x, 0) only writes a log line);
-    //    failed-load entries (effect == null) unload silently, matching the original `if (*a1)` gate.
-    if (effect != nullptr) {
-        MmeLogWrite(("Unload effect file: " + path + "\n\n").c_str(), 0);
-    }
-    // 2. [0x18000b31b-0x18000b5de] Release resources by semantic: the original traverses the semantic array
-    //    (0x28 bytes/entry, tags 0x26/0x27/0x28/0x2C/0x2D/0x2E/0x33), destroying resource
-    //    objects (sub_18000B660), offscreen depth (sub_18000B750), animated textures
-    //    (vtable calls), and clearing render-turn vector(+0x1B8) plus both handle
-    //    maps(+0xB8/+0xD8). All ported semantic resources (offscreen surface/depth/
-    //    texture, CONTROLOBJECT tables, technique models) belong to SasEffect;
-    //    SasUnload is their equivalent destruction chain.
-    if (sas != nullptr) {
+    return fallbackTarget.Get();
+}
+
+void LoadedEffect::ReleaseEffect()
+{
+    if (sas) {
         SasUnload(sas);
         sas = nullptr;
     }
-    // 3. [0x18000b614-0x18000b623] ID3DXEffect::Release()（(*a1)->vtbl+0x10）
-    //    and clear the pointer, the original chain's last step.
-    if (effect != nullptr) {
+    if (effect) {
         effect->Release();
         effect = nullptr;
     }
 }
 
+LoadedEffect::~LoadedEffect()
+{
+    if (effect)
+        MmeLogWrite(("Unload effect file: " + path + "\n\n").c_str(), 0);
+    ReleaseEffect();
+}
+
 void MmeEngineTerm()
 {
-    // [0x18001eeb0] FUN_18001eeb0: release every cache entry, then drop the
-    // containers. Reference-count semantics: cache.clear() drops the cache reference; an entry is destroyed when
-    // its last holder (the surviving MaterialBinding owner references) dies,
-    // and ~LoadedEffect executes FUN_18000B210 semantics (log / SasUnload /
-    // effect->Release), matching the original boost shared_ptr control block's disposal timing
-    // exactly. Cleanup call order (callbacks.cpp: delete g_ownerManager /
-    // g_context before MmeEngineTerm) ensures references are already zero at termination, so entries
-    // are destroyed immediately here, matching original term's observable immediate per-entry unload behavior.
-    EffectCacheRef().clear();
-
-    TextureCache& textures = TextureCacheRef();
-    for (TextureCache::iterator it = textures.begin(); it != textures.end(); ++it) {
-        it->second.reset();
-    }
-    textures.clear();
+    MmeEngineClearCaches();
+    EffectInstances().clear();
+    effectPool.Reset();
+    fallbackTarget.Reset();
 }
 
 void MmeEngineOnLostDevice()
 {
-    // [0x18005e640] the device-dependent resource release half: only the
-    // ID3DXEffect objects expose OnLostDevice. Cached D3D textures survive a
-    // device loss as objects (D3DPOOL_DEFAULT contents become invalid and are
-    // re-created by the texture engine, Phase 3), so they are left in place.
     for (const auto& live : LiveEffects()) {
         LoadedEffect& entry = *live;
         if (entry.sas != nullptr) {
@@ -246,30 +173,27 @@ void MmeEngineOnLostDevice()
             entry.effect->OnLostDevice();
         }
     }
+    MmeEngineClearCaches();
+    fallbackTarget.Reset();
 }
 
 HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device)
 {
-    // [0x18002de40] the reacquire half. (void)device: the original's reacquire
-    // walks the effect objects only; the 16x16 target is re-created at the
-    // OnResetDevice call site (callbacks.cpp), matching the original order.
-    HRESULT hr = S_OK;
+    HRESULT result = S_OK;
     for (const auto& live : LiveEffects()) {
-        LoadedEffect& entry = *live;
-        if (entry.effect != nullptr) {
-            HRESULT step = entry.effect->OnResetDevice();
-            if (SUCCEEDED(hr) && FAILED(step)) {
-                hr = step;   // first failure wins, like OnResetDevice's chain
-            }
+        if (live->effect) {
+            HRESULT step = live->effect->OnResetDevice();
+            if (step != S_OK)
+                result = step;
         }
-        // D3DPOOL_DEFAULT SAS resources (offscreen render targets / depth
-        // stencils) do not survive the reset - drop and re-create them, then
-        // re-bind the texture parameters (PHASE3 note #7).
-        if (entry.sas != nullptr && device != nullptr) {
-            SasRecreateResources(entry.sas, device);
+        if (live->sas && device) {
+            HRESULT step = SasRecreateResources(live->sas, device);
+            if (step != S_OK)
+                result = step;
         }
     }
-    return hr;
+    const HRESULT target = CreateFallbackTarget(device);
+    return FAILED(target) ? target : result;
 }
 
 #if defined(_M_X64)
@@ -326,31 +250,18 @@ std::string MmePassTimingLabel(ID3DXEffect* effect, int passIndex)
     return label;
 }
 
-static unsigned long MmeOwnFileStamp(const std::string& pathAnsi)
+static std::uint64_t MmeOwnFileStamp(const std::string& path)
 {
-    // [0x18000b7f0] the original opens the file and derives a validity token
-    // from its content/size; the hot-reload check re-runs it every 100 ms. The
-    // stamp value only needs to change when the file changes, so the file
-    // length + mtime pair folded into one 32-bit value is equivalent for the
-    // observable behavior (reload on change, skip on match).
-    HANDLE handle = CreateFileA(pathAnsi.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
+    HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
         return 0;
-    }
-    BY_HANDLE_FILE_INFORMATION info;
-    memset(&info, 0, sizeof(info));
-    unsigned long stamp = 0;
-    if (GetFileInformationByHandle(handle, &info)) {
-        stamp = info.nFileSizeLow ^ (info.nFileSizeHigh * 2654435761u) ^
-                info.ftLastWriteTime.dwLowDateTime ^
-                (info.ftLastWriteTime.dwHighDateTime * 40503u);
-        if (stamp == 0) {
-            stamp = 1;   // 0 means "invalid file"
-        }
-    }
-    CloseHandle(handle);
-    return stamp;
+    FILETIME time{};
+    const BOOL valid = GetFileTime(file, nullptr, nullptr, &time);
+    CloseHandle(file);
+    if (!valid)
+        return 0;
+    return (std::uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
 }
 
 // Files named by #include "..." / <...> in an effect (relative to the file
@@ -358,12 +269,12 @@ static unsigned long MmeOwnFileStamp(const std::string& pathAnsi)
 static void MmeCollectIncludes(const std::string& pathAnsi, int depth,
                                std::set<std::string>* seen, std::vector<std::string>* out)
 {
-    struct Cached { unsigned long stamp; std::vector<std::string> includes; };
+    struct Cached { std::uint64_t stamp; std::vector<std::string> includes; };
     static std::map<std::string, Cached> s_cache;
     if (depth > 8 || !seen->insert(pathAnsi).second) {
         return;
     }
-    const unsigned long stamp = MmeOwnFileStamp(pathAnsi);
+    const std::uint64_t stamp = MmeOwnFileStamp(pathAnsi);
     Cached& c = s_cache[pathAnsi];
     if (c.stamp != stamp) {
         c.stamp = stamp;
@@ -406,11 +317,11 @@ static void MmeCollectIncludes(const std::string& pathAnsi, int depth,
     }
 }
 
-unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi)
+std::uint64_t MmeEngineQueryFileStamp(const std::string& pathAnsi)
 {
     // MikuDanceStudio: the stamp also covers the files the effect #includes,
     // so editing an included .fxsub / .fxh / .hlsli reloads the effect too.
-    unsigned long stamp = MmeOwnFileStamp(pathAnsi);
+    std::uint64_t stamp = MmeOwnFileStamp(pathAnsi);
     if (stamp == 0) {
         return 0;   // the effect file itself is unreadable
     }
@@ -423,158 +334,102 @@ unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi)
     return stamp != 0 ? stamp : 1;
 }
 
-static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
-                                                      const std::string& pathAnsi)
+namespace {
+bool ParseEffect(LoadedEffect& entry, IDirect3DDevice9* device, EffectViewport viewport)
 {
-    EffectCache& cache = EffectCacheRef();
-    EffectCache::iterator existing = cache.find(pathAnsi);
-    if (existing != cache.end()) {
-        return existing->second;
+    ScopedChdir directory(entry.path);
+    entry.sas = SasParse(entry.effect, entry.path, device, &entry.errorText, viewport);
+    if (!entry.sas || SasHadErrors(entry.sas)) {
+        if (entry.sas)
+            entry.errorText += SasGetLog(entry.sas);
+        if (entry.errorText.empty())
+            entry.errorText = "Error: failed to parse the effect.\n";
+        entry.ReleaseEffect();
+        return false;
     }
+    const char* log = SasGetLog(entry.sas);
+    if (log && *log)
+        MmeLogWrite(log, 0);
+    return true;
+}
 
-    std::shared_ptr<LoadedEffect> entry(new LoadedEffect());
-    entry->path = pathAnsi;
-
-    // [big-C 11211-11223] FUN_18000B7F0 gate: an unreadable file leaves the
-    // entry with a null effect (the caller then reports the load failure).
-    unsigned long stamp = MmeEngineQueryFileStamp(pathAnsi);
-    entry->fileStamp = stamp;
-    if (stamp == 0) {
-        cache[pathAnsi] = entry;
-        return entry;
-    }
-
-    // [big-C 11227-11229] "Loading effect file: <path>"
-    MmeLogWrite(("Loading effect file: " + pathAnsi).c_str(), 0);
-
-    // [big-C 11296-11305 / 0x18000c0a4-0x18000c0f3] The macro array contains only two entries:
-    //   defines[0] = {"_INDEX", "PSIZE15"}: _INDEX's value is the string
-    //     "PSIZE15" (0x18000c0b2); PSIZE15 is not a separate macro name;
-    //   defines[1] = {"MME_MIPMAP", ""} is populated only when DAT_1800d99da (the mip latch set during engine
-    //     initialization, tested for !=0 at 0x18000c0d5) is set. Definition points to the empty NUL string
-    //     unk_1800b3b83 (0x18000c0f3). Zeroed remaining slots form the {NULL,NULL} terminator.
-    D3DXMACRO defines[8];
-    memset(&defines, 0, sizeof(defines));
-    int defineCount = 0;
-    defines[defineCount].Name = "_INDEX";
-    defines[defineCount].Definition = "PSIZE15";   // [0x18000c0b2]
-    ++defineCount;
-    if (g_engineMipFilterOk != 0) {                // [0x18000c0d5] DAT_1800d99da
-        defines[defineCount].Name = "MME_MIPMAP";
-        defines[defineCount].Definition = "";      // [0x18000c0f3] unk_1800b3b83 (empty string)
-        ++defineCount;
-    }
+void CompileEffect(LoadedEffect& entry, IDirect3DDevice9* device)
+{
+    D3DXMACRO defines[8] = {{"_INDEX", "PSIZE15"}};
+    int defineCount = 1;
+    if (g_engineMipFilterOk)
+        defines[defineCount++] = {"MME_MIPMAP", ""};
 #if defined(_M_X64)
     // MikuDanceStudio extension: derived vertex inputs of the native DX11 /
     // DX12 renderers.  Undefined elsewhere, so effects can test with #ifdef.
     if (mikudancestudio::d3d9rhi::GetRhiDevice(device) != nullptr) {
-        static const char* const kInputs[][2] = {{"_EDGESCALE", "PSIZE14"},
-                                                 {"_SMOOTHNORMAL", "NORMAL1"},
-                                                 {"_PREVPOSITION", "POSITION1"},
-                                                 {"_BONETANGENT", "TANGENT1"}};
-        for (const auto& input : kInputs) {
-            defines[defineCount].Name = input[0];
-            defines[defineCount].Definition = input[1];
-            ++defineCount;
-        }
+        static constexpr D3DXMACRO inputs[] = {{"_EDGESCALE", "PSIZE14"},
+                                               {"_SMOOTHNORMAL", "NORMAL1"},
+                                               {"_PREVPOSITION", "POSITION1"},
+                                               {"_BONETANGENT", "TANGENT1"}};
+        for (const auto& input : inputs)
+            defines[defineCount++] = input;
     }
 #endif
 
-    // [big-C 11258-11327] CWD switch around the load (relative resources).
-    ScopedChdir chdirScope(pathAnsi);
+    // D3DX9_43 accepts wide paths. The x86 compiler uses the ANSI entry point.
+    DWORD flags = sizeof(void*) == 8 ? kD3dxShaderEnableBackwardsCompatibility : 0;
+    if (g_debugMode)
+        flags |= kD3dxShaderForceVsSoftwareNoOpt | kD3dxShaderForcePsSoftwareNoOpt;
 
-    // [0x18000c08e-0x18000c0fa] Original flags = 0x1000 | (byte_1800D99DE ? 0xC0 : 0):
-    //   bit12 is always set (bts edi,0Ch) = D3DXSHADER_ENABLE_BACKWARDS_COMPATIBILITY;
-    //   0xC0 is included only in debug mode (cmovnz), byte_1800D99DE = g_debugMode
-    //   (latched once by Initialize at 0x1800564f3 via MMHack import IsDebugMode(),
-    //   meaning MMEffect.debug exists in the host EXE directory).
-    // The x86 0.37 DLL (RVA 0xC970, call at 0xCD10) passes zero outside
-    // debug mode. Enabling the x64 compatibility bit changes shader bytecode.
+    char absolute[_MAX_PATH];
+    const char* path = _fullpath(absolute, entry.path.c_str(), sizeof absolute);
+    if (!path)
+        path = entry.path.c_str();
+    ScopedChdir directory(path);
+    Microsoft::WRL::ComPtr<ID3DXBuffer> errors;
 #if defined(_M_X64)
-    unsigned long loadFlags = kD3dxShaderEnableBackwardsCompatibility; // 0x1000
-#else
-    unsigned long loadFlags = 0;
-#endif
-    if (g_debugMode != 0) {
-        loadFlags |= kD3dxShaderForceVsSoftwareNoOpt | kD3dxShaderForcePsSoftwareNoOpt; // 0xC0
-    }
-
-    ID3DXBuffer* errors = nullptr;
-    std::string sm6Errors; // MikuDanceStudio extension (see below)
-#if defined(_M_X64)
-    // Original x64: CP_ACP conversion (sub_180006610), then the W import
-    // from d3dx9_43 at 0x18000C16A. The x86 loader does not convert the path.
-    const std::wstring pathWide = MmeAnsiToWide(pathAnsi.c_str());
+    const std::wstring widePath = MmeAnsiToWide(path);
     HRESULT hr;
-    if (mikudancestudio::effect::IsShaderModel6EffectFile(pathWide.c_str())) {
-        mikudancestudio::effect::SetEffectMessageSink(&MmeNativeEffectMessage);
+    if (mikudancestudio::effect::IsShaderModel6EffectFile(widePath.c_str())) {
         // MikuDanceStudio extension: D3DX cannot compile Shader Model 6.  SM6
         // effects get an ID3DXEffect backed by FxEffect (DXC, native DX12).
-        hr = mikudancestudio::effect::CreateShaderModel6Effect(device, pathWide.c_str(), defines,
-                                                               &entry->effect, &sm6Errors, g_effectPool);
+        mikudancestudio::effect::SetEffectMessageSink(&MmeNativeEffectMessage);
+        hr = mikudancestudio::effect::CreateShaderModel6Effect(
+            device, widePath.c_str(), defines, &entry.effect, &entry.errorText, effectPool.Get());
     } else {
-        hr = D3DXCreateEffectFromFileW(device, pathWide.c_str(), defines, nullptr, loadFlags,
-                                       g_effectPool, &entry->effect, &errors);
+        hr = D3DXCreateEffectFromFileW(device, widePath.c_str(), defines, nullptr, flags,
+                                       effectPool.Get(), &entry.effect, &errors);
     }
 #else
-    // Original x86 0.37: d3dx9_32 A import at 0x1000CD10. Its W compiler
-    // path mixes UTF-8 filenames with ANSI file opens under legacy ACPs.
-    HRESULT hr = D3DXCreateEffectFromFileA(device, pathAnsi.c_str(), defines, nullptr, loadFlags,
-                                           g_effectPool, &entry->effect, &errors);
+    HRESULT hr = D3DXCreateEffectFromFileA(device, path, defines, nullptr, flags,
+                                           effectPool.Get(), &entry.effect, &errors);
 #endif
-    // [0x18000c1ab-0x18000c376] on failure exactly ONE segment is appended to
-    // the error text: the compiler text when the error buffer carries bytes,
-    // otherwise "DirectX Error: <desc> [%08X]\n" (the !errors ||
-    // !GetBufferSize() branch at 0x18000c1be). On success the buffer is
-    // released unread (0x18000c3d3).
     if (FAILED(hr)) {
-        if (!sm6Errors.empty()) {
-            entry->errorText += sm6Errors; // SM6 compiler / runtime messages
-        } else if (errors != nullptr && errors->GetBufferSize() != 0) {
-            // [0x18000c1cd] compiler error text only, appended verbatim.
-            const char* text = static_cast<const char*>(errors->GetBufferPointer());
-            if (text != nullptr) {
-                entry->errorText += text;
-            }
-        } else {
-            // [0x18000c21c-0x18000c29f] "DirectX Error: <%s> [%08X]\n" into the
-            // error text; the apply path (FUN_18000B880) logs + message-boxes it.
-            const char* desc = MmeDxErrDescription(static_cast<unsigned long>(hr));
-            char hex[16];
-            sprintf_s(hex, sizeof(hex), "%08X", static_cast<unsigned int>(hr));
-            entry->errorText += "DirectX Error: ";
-            entry->errorText += (desc != nullptr ? desc : "");
-            entry->errorText += " [";
-            entry->errorText += hex;
-            entry->errorText += "]\n";
+        if (errors && errors->GetBufferSize() && errors->GetBufferPointer())
+            entry.errorText = static_cast<const char*>(errors->GetBufferPointer());
+        if (entry.errorText.empty()) {
+            const char* description = MmeDxErrDescription(hr);
+            char message[128];
+            sprintf_s(message, "DirectX Error: %s [%08X]\n", description ? description : "",
+                      static_cast<unsigned>(hr));
+            entry.errorText = message;
         }
-        if (entry->effect != nullptr) {
-            entry->effect->Release();
-            entry->effect = nullptr;
-        }
-    }
-    if (errors != nullptr) {
-        errors->Release();
-        errors = nullptr;
+        entry.ReleaseEffect();
     }
 #if defined(_M_X64)
     // GPU timing window (DX11/DX12): name the D3D9 shaders of every pass
     // "file.fx  Technique/Pass" so the timing sections show the effect pass.
-    if (entry->effect != nullptr) {
-        const std::string::size_type slash = pathAnsi.find_last_of("\\/");
-        const std::string fileName = slash == std::string::npos ? pathAnsi : pathAnsi.substr(slash + 1);
-        MmeEffectFileNames()[entry->effect] = fileName;
+    if (SUCCEEDED(hr) && entry.effect) {
+        const std::string::size_type slash = entry.path.find_last_of("\\/");
+        const std::string fileName = slash == std::string::npos ? entry.path : entry.path.substr(slash + 1);
+        MmeEffectFileNames()[entry.effect] = fileName;
         D3DXEFFECT_DESC effectDesc = {};
-        if (SUCCEEDED(entry->effect->GetDesc(&effectDesc))) {
+        if (SUCCEEDED(entry.effect->GetDesc(&effectDesc))) {
             for (UINT t = 0; t < effectDesc.Techniques; ++t) {
-                D3DXHANDLE technique = entry->effect->GetTechnique(t);
+                D3DXHANDLE technique = entry.effect->GetTechnique(t);
                 D3DXTECHNIQUE_DESC techniqueDesc = {};
-                if (technique == nullptr || FAILED(entry->effect->GetTechniqueDesc(technique, &techniqueDesc)))
+                if (technique == nullptr || FAILED(entry.effect->GetTechniqueDesc(technique, &techniqueDesc)))
                     continue;
                 for (UINT p = 0; p < techniqueDesc.Passes; ++p) {
-                    D3DXHANDLE pass = entry->effect->GetPass(technique, p);
+                    D3DXHANDLE pass = entry.effect->GetPass(technique, p);
                     D3DXPASS_DESC passDesc = {};
-                    if (pass == nullptr || FAILED(entry->effect->GetPassDesc(pass, &passDesc)))
+                    if (pass == nullptr || FAILED(entry.effect->GetPassDesc(pass, &passDesc)))
                         continue;
                     const std::string label = fileName + "  " +
                                               (techniqueDesc.Name != nullptr ? techniqueDesc.Name : "?") + "/" +
@@ -588,71 +443,38 @@ static std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* devi
         }
     }
 #endif
+}
 
-    // [0x18000c417-0x18000c432] SAS parse right after the compile succeeds,
-    // exactly like FUN_18000BC90's load chain: the original calls
-    // MME_SasParseStandardsGlobal (0x18000c470) then sub_180016900 and treats
-    // ANY nonzero result as a load failure - the code returns straight to
-    // FUN_18000B880 at 0x18000c41e/0x18000c42a, which logs errorText + "\n"
-    // (0x18000ba10), unloads (sub_18000B210 at 0x18000ba43) and message-boxes
-    // "Failed to load effect file:" + path + "\n\n" + errorText (0x18000bbcf,
-    // dedup-gated). The host-side apply path (emm_manager.cpp) implements that
-    // half and gates on effect == nullptr with a non-empty errorText - the
-    // same entry shape the compile failure above leaves behind - so rejecting
-    // here reproduces the original's popup + reject without adding a
-    // MessageBox at this layer.
-    if (entry->effect != nullptr) {
-        std::string parseFailureLog;
-        entry->sas = SasParse(entry->effect, pathAnsi, device, &parseFailureLog);
-        if (entry->sas == nullptr) {
-            // Hard parse failure (invalid SAS version / ScriptClass /
-            // ScriptOrder / Script annotation / technique scan - the
-            // 0x18000e435 / 0x18000e364 / 0x18000c940 / 0x18000ea41 family).
-            // SasParse hands out the exact "Error: ..." lines it appended to
-            // the destroyed parse model's log (the a1+0x70 report the
-            // original's loader shows verbatim); the stand-in only covers a
-            // pathological empty log.
-            if (!parseFailureLog.empty()) {
-                entry->errorText += parseFailureLog;
-            } else {
-                entry->errorText += "Error: failed to parse the effect.\n";
-            }
-            entry->effect->Release();
-            entry->effect = nullptr;
-        } else if (SasHadErrors(entry->sas)) {
-            // [0x18000c41e] any error recorded during the parse walk made the
-            // original fail the load: parameter validation, the resource
-            // build (FUN_180011960 via sub_18000F3A0 - e.g. "Error: failed
-            // to open file: ..." for a moved ResourceName asset, the RayMMD
-            // killer), ANIMATEDTEXTURE construction, or the eager texture
-            // creation whose failure only sets the sas+0x38 error flag. The
-            // error lines sit in the per-effect log (a1+0x70) which
-            // FUN_18000B880 shows verbatim in the failure report, so the
-            // whole accumulated log becomes the error text.
-            entry->errorText += SasGetLog(entry->sas);
-            SasUnload(entry->sas);
-            entry->sas = nullptr;
-            entry->effect->Release();
-            entry->effect = nullptr;
-        } else {
-            // Clean parse: the per-effect log (Info/Warning lines) goes to
-            // the shared log dialog/history, like the original's sas+0x70 dump.
-            const char* sasLog = SasGetLog(entry->sas);
-            if (sasLog != nullptr && sasLog[0] != '\0') {
-                MmeLogWrite(sasLog, 0);
-            }
-        }
+std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
+                                                  const std::string& path, EffectViewport viewport)
+{
+    auto& cache = EffectCacheRef();
+    const auto stamp = MmeEngineQueryFileStamp(path);
+    auto found = cache.find(path);
+    if (found != cache.end()) {
+        if (auto cached = found->second.lock(); cached && cached->fileStamp == stamp)
+            return cached;
     }
 
-    cache[pathAnsi] = entry;
+    auto entry = std::make_shared<LoadedEffect>();
+    entry->path = path;
+    entry->fileStamp = stamp;
+    if (entry->fileStamp) {
+        MmeLogWrite(("Loading effect file: " + path).c_str(), 0);
+        CompileEffect(*entry, device);
+        if (entry->effect && ParseEffect(*entry, device, viewport))
+            EffectInstances().push_back(entry);
+    }
+    cache[path] = entry;
     return entry;
 }
+} // namespace
 
 std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
                                                      const std::string& pathAnsi,
-                                                     int materialCount)
+                                                     int materialCount, EffectViewport viewport)
 {
-    auto loaded = LoadCachedEffectFile(device, pathAnsi);
+    auto loaded = LoadCachedEffectFile(device, pathAnsi, viewport);
     if (!loaded || !loaded->effect) {
         return loaded;
     }
@@ -666,11 +488,7 @@ std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
         return loaded;
     }
 
-    // Native load tail: x64 0x18000C432 / x86 0x1000CF5E rejects a nonzero
-    // selection-table result. Keep the compiled cache entry intact: subset
-    // restrictions can make this assignment invalid while another model's
-    // smaller material range remains valid. The existing caller owns error
-    // reporting and assignment/reload failure handling.
+    // A technique can fail for this material range and still serve other models.
     auto failure = std::make_shared<LoadedEffect>();
     failure->path = pathAnsi;
     failure->fileStamp = loaded->fileStamp;
@@ -679,24 +497,20 @@ std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
 }
 
 std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
-    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source)
+    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source, EffectViewport viewport)
 {
     if (!source || !source->effect) return nullptr;
     if (!source->assigned) {
         source->assigned = true;
-        EffectInstances().push_back(source);
         return source;
     }
     auto instance = std::make_shared<LoadedEffect>();
     instance->source = source;
     instance->path = source->path;
     instance->fileStamp = source->fileStamp;
-    // Original cache-hit loader: CloneEffect, then parse this assignment's SAS.
-    if (FAILED(source->effect->CloneEffect(device, &instance->effect))) return nullptr;
-    ScopedChdir directory(source->path);
-    instance->sas = SasParse(instance->effect, instance->path, device,
-                             &instance->errorText);
-    if (!instance->sas || SasHadErrors(instance->sas)) return nullptr;
+    if (FAILED(source->effect->CloneEffect(device, &instance->effect)) ||
+        !instance->effect || !ParseEffect(*instance, device, viewport))
+        return nullptr;
     EffectInstances().push_back(instance);
     return instance;
 }
@@ -704,82 +518,53 @@ std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
 void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
                                const std::shared_ptr<LoadedEffect>& expected)
 {
-    // [0x18000b210] Reference-counted equivalent of FUN_18000b210: the original "unload effect file" operation
-    // lets the cached entry's shared_ptr references converge: the cache map erases its own reference,
-    // while the entry survives until the last binding that references it is destroyed (0x18000b5e9-0x18000b611
-    // control-block InterlockedDecrement -> dispose). The port's cache.erase drops the cache
-    // reference; actual resource release ("Unload effect file: <path>\n\n" log,
-    // SasUnload, effect->Release) occurs in ~LoadedEffect when the last MaterialBinding owner
-    // reference dies, matching original timing exactly.
-    //
-    // Callers (emm_manager.cpp failed-load cleanup / mme_ui.cpp Reload-All and automatic
-    // hot reload) reassign effects immediately after unloading: reloading creates a new entry, binding resolution in
-    // MmeEnsureMaterialBinding switches owner references, and the old entry then dies through its destruction chain.
-    // No rendering frame occurs between unload and reassignment (synchronous within one message handler); the binding's
-    // borrowed effect/sas pointers are updated to the new entry before the old one dies.
     auto& cache = EffectCacheRef();
     auto found = cache.find(pathAnsi);
-    if (found != cache.end() && (!expected || found->second == expected)) {
+    if (found != cache.end() && found->second.lock() == expected) {
         cache.erase(found);
+    }
+}
+
+void MmeEngineRetireUnusedEffects()
+{
+    auto& cache = EffectCacheRef();
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it->second.expired())
+            it = cache.erase(it);
+        else
+            ++it;
+    }
+    auto& instances = EffectInstances();
+    instances.erase(std::remove_if(instances.begin(), instances.end(),
+                                   [](const auto& instance) { return instance.expired(); }),
+                    instances.end());
+    auto& textures = TextureCacheRef();
+    for (auto it = textures.begin(); it != textures.end();) {
+        if (it->second.expired())
+            it = textures.erase(it);
+        else
+            ++it;
     }
 }
 
 void MmeEngineClearCaches()
 {
-    // [0x18000a990] sub_18000A990: sub_1800203F0 destroys effect-cache tree nodes
-    // (head 0x1800D9C68, count 0x1800D9C70); sub_180020580 destroys texture-cache tree nodes
-    // (head 0x1800D9C88, count 0x1800D9C90). Clearing either tree drops only cache references:
-    // entries with no binding references die immediately through ~LoadedEffect (unload log / SasUnload /
-    // effect->Release); entries held by MaterialBinding::owner survive until that binding
-    // resolves again and switches owner, matching original boost::shared_ptr control-block disposal
-    // timing. The texture cache currently has no binding-side holders (MmeEngineCacheTexture only registers/
-    // queries), so clearing releases everything, equivalent to original DXTextureCache's per-node destruction.
     EffectCacheRef().clear();
     TextureCacheRef().clear();
 }
 
-IDirect3DBaseTexture9* MmeEngineFindCachedTexture(const std::string& pathAnsi)
+FileTexture MmeEngineFindCachedTexture(const TextureFileKey& key)
 {
-    TextureCache& cache = TextureCacheRef();
-    TextureCache::iterator it = cache.find(pathAnsi);
-    if (it == cache.end()) {
-        return nullptr;
-    }
-    return it->second.get();
+    auto& cache = TextureCacheRef();
+    const auto it = cache.find(key);
+    return it == cache.end() ? nullptr : it->second.lock();
 }
 
-void MmeEngineCacheTexture(const std::string& pathAnsi, IDirect3DBaseTexture9* texture)
+FileTexture MmeEngineCacheTexture(const TextureFileKey& key, IDirect3DBaseTexture9* texture)
 {
-    TextureCache& cache = TextureCacheRef();
-    TextureCache::iterator it = cache.find(pathAnsi);
-    if (it != cache.end()) {
-        it->second.reset(texture);   // replace (the cache owns via shared_ptr)
-        return;
-    }
-    cache[pathAnsi].reset(texture);
-}
-
-void MmeEngineUncacheTexture(const std::string& pathAnsi)
-{
-    TextureCache& cache = TextureCacheRef();
-    cache.erase(pathAnsi);
-}
-
-// [PHASE3 wiring] visit the parsed SAS model of every cached effect.
-bool MmeEngineForEachSas(bool (*visit)(void* user, SasEffect* sas), void* user)
-{
-    if (visit == nullptr) {
-        return true;
-    }
-    for (const auto& live : LiveEffects()) {
-        if (live->sas == nullptr) {
-            continue;
-        }
-        if (!visit(user, live->sas)) {
-            return false;
-        }
-    }
-    return true;
+    FileTexture owned(texture, [](IDirect3DBaseTexture9* value) { value->Release(); });
+    TextureCacheRef().insert_or_assign(key, owned);
+    return owned;
 }
 
 } // namespace mme

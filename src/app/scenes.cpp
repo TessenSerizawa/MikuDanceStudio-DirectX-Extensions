@@ -935,7 +935,7 @@ std::wstring ExportWithModel(MMDApp* app, int slot, const wchar_t* path, const w
     std::memset(model, 0, mdl::kSize);
     ModelInitDefaults(model);
     const bool loaded = ModelLoadPMD(model, static_cast<HWND>(app->Hwnd()), path, app->Renderer(),
-                                     1, 0, app->EnglishUI(), app->Physics(), app->PathWorkspace());
+                                     0, app->EnglishUI(), app->Physics(), app->PathWorkspace());
     std::wstring problem;
     if (!loaded) {
         problem = english ? L"The model could not be loaded."
@@ -947,8 +947,8 @@ std::wstring ExportWithModel(MMDApp* app, int slot, const wchar_t* path, const w
         model->displayState = before->displayState;
         model->loadComplete = before->loadComplete;
         model->edgeScale = before->edgeScale;
-        model->toonFlag = before->toonFlag;
-        model->postLoadFlag2 = before->postLoadFlag2;
+        model->shadowEnabled = before->shadowEnabled;
+        model->additiveBlend = before->additiveBlend;
         model->selectedBone = -1;
         // References of the present state besides the keys.
         struct Reference {

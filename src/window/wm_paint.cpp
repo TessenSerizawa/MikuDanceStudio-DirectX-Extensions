@@ -30,6 +30,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "interpolation_panel.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -164,10 +165,8 @@ void HandleWindowPaint(MMDApp* app) {
     Lbl(app, kLabelOff, hdc, 12, 244, rc.bottom - 18);
 
     // --- manipulation-mode panel labels ----------------------------------
-    // v9 accumulates the horizontal shift of the right-hand panels exactly
-    // like the original (each active panel reserves its width).
     const BottomPanelLayout panelLayout = ComputeBottomPanelLayout(app);
-    int panelShift = panelLayout.leading;
+    int panelShift = app->CameraMode() ? panelLayout.light : panelLayout.morph;
     if (app->CameraMode() != 0) {
         if (app->PanelExpanded(UiPanel::Camera) != 0) {
             if (en) {
@@ -277,7 +276,7 @@ void HandleWindowPaint(MMDApp* app) {
             Lbl(app, kJpLblSaku, hdc, 12, 599 - panelShift, rc.bottom - 70);
         }
     }
-    panelShift = panelLayout.afterLightOrFace;
+    panelShift = panelLayout.selfShadow;
 
     // self-shadow panel
     if (app->CameraMode() != 0) {
@@ -312,11 +311,10 @@ void HandleWindowPaint(MMDApp* app) {
             }
         }
     }
-    panelShift = panelLayout.afterSelfShadow;
 
     // accessory panel
     if (app->CameraMode() != 0) {
-        panelShift = panelLayout.accessory;
+        panelShift = panelLayout.accessory - 180;
         if (app->PanelExpanded(UiPanel::Accessory) != 0) {
             if (en) {
                 Lbl(app, "accessory manipulation", hdc, 12, 723 - panelShift, rc.bottom - 155);
@@ -365,7 +363,7 @@ void HandleWindowPaint(MMDApp* app) {
             }
         }
     }
-    panelShift = panelLayout.final;
+    panelShift = panelLayout.playback;
 
     // viewpoint cluster
     if (en) {
@@ -402,7 +400,8 @@ void HandleWindowPaint(MMDApp* app) {
 
     BitBlt(hdc, 6, 95, side - 10, 50, app->TimelineDC(), 0, 0, SRCCOPY);
     BitBlt(hdc, 6, 145, side - 25, rc.bottom - 393, app->PanelDC(), 0, 0, SRCCOPY);
-    BitBlt(hdc, 8, rc.bottom - 135, 128, 128, app->CurveDC(), 0, 0, SRCCOPY);
+    const auto curve = CurvePanelRect(rc.bottom);
+    BitBlt(hdc, curve.left, curve.top, kCurvePanelSize, kCurvePanelSize, app->CurveDC(), 0, 0, SRCCOPY);
     EndPaint(hwnd, &ps);
 
     app->state.messageSeen = 1;

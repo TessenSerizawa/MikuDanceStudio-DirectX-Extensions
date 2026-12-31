@@ -5,6 +5,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
 #include "../src/render/model_materials.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "d3d9_device_fixture.hpp"
 
 #include <array>
@@ -163,7 +164,7 @@ int main() {
         REQUIRE(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
         REQUIRE(device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1, 0));
         REQUIRE(device->BeginScene());
-        DrawModelMaterials(app.get(), model.get(), false, false);
+        DrawModelMaterials(app.get(), model.get());
         REQUIRE(device->EndScene());
         pixel(0xFF0000);
     }
@@ -233,7 +234,7 @@ int main() {
     renderer->device = &clearDevice;
     renderer->backbufferFormat = pp.BackBufferFormat;
     for (int stencil : {0, 1}) {
-        renderer->d3dInitialized = static_cast<unsigned char>(stencil);
+        renderer->stencilAvailable = static_cast<unsigned char>(stencil);
         for (int black : {0, 1}) {
             app->state.blackBackgroundEnabled = static_cast<unsigned char>(black);
             REQUIRE(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFFFF00FF, 1, 0));
@@ -261,10 +262,8 @@ int main() {
         std::fprintf(stderr, "stereo AVI must present once during readback\n");
         return 1;
     }
-    renderer->backbufferSurface->Release();
-    app->CaptureRenderTarget()->Release();
-    app->CaptureSystemSurface()->Release();
-    app->ReleaseCaptureReadbackPixels();
+    ReleaseResource(renderer->backbufferSurface);
+    ReleaseRecordingBuffers(*app);
     renderer->device = device.p;
 
     Com<IDirect3DVertexBuffer9> selectionLines;

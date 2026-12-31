@@ -83,7 +83,7 @@ void Fill() {
     InvalidateRect(g_order.list, nullptr, TRUE);
 
     std::wstring status;
-    if (g_order.model->postLoadFlag2 != 0)
+    if (g_order.model->additiveBlend != 0)
         status = Text(L"This model is drawn with additive blending, so it is not sorted.",
                       L"\u52A0\u7B97\u5408\u6210\u306E\u30E2\u30C7\u30EB\u306A\u306E\u3067\u3001\u4E26\u3079\u66FF\u3048\u307E\u305B\u3093\u3002");
     else if (!g_order.settings.sort)

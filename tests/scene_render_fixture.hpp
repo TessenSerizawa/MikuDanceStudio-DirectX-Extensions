@@ -1,8 +1,7 @@
 #pragma once
 
 #define NOMINMAX
-#include "scene_fixture.hpp"
-#include "original_physics_module.hpp"
+#include "original_model.hpp"
 #include "../src/render/model_materials.hpp"
 
 #include <algorithm>
@@ -108,85 +107,24 @@ struct RenderTarget {
         return result;
     }
 };
-struct OriginalModel {
+struct OriginalModelCalls {
     OriginalPhysicsModule& module;
-    std::unique_ptr<D3DRenderer> renderer = std::make_unique<D3DRenderer>();
-    std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
-    PhysicsScene scene{};
-    OriginalModel(OriginalPhysicsModule& binary, Fixture& port, const std::filesystem::path& path,
-                  int threads = 4)
-        : module(binary) {
-        module.RenderWorkers(threads);
-        renderer->device = port.device;
-#if defined(_M_X64)
-        const auto locale = reinterpret_cast<_locale_t (*)(int, const char*)>(
-            GetProcAddress(GetModuleHandleW(L"msvcr90.dll"), "_create_locale"));
-        for (auto& value : renderer->localeTable)
-            value = locale(LC_ALL, "Japanese_Japan.932");
-        Check(
-            module.Function<bool (*)(PhysicsScene*, D3DRenderer*)>(0x27B0)(&scene, renderer.get()),
-            "original scene");
-        module.Function<void (*)(mdl::ModelRecord*)>(0xA9610)(model.get());
-        std::array<wchar_t, 32768> paths{};
-        using Load = bool (*)(mdl::ModelRecord*, HWND, const wchar_t*, D3DRenderer*, unsigned char,
-                              unsigned char, PhysicsScene*, void*);
-        const auto cwd = std::filesystem::current_path();
-        const bool loaded = module.Function<Load>(0xB2670)(
-            model.get(), port.window, path.c_str(), renderer.get(), 0, 1, &scene, paths.data());
-#else
-        const auto locale = module.Function<_locale_t (*)(int, const char*)>(0x10602F);
-        for (auto& value : renderer->localeTable)
-            value = locale(LC_ALL, "JPN");
-        using Scene = bool(__thiscall*)(PhysicsScene*, D3DRenderer*);
-        Check(module.Function<Scene>(0x32B0)(&scene, renderer.get()), "original x86 scene");
-        module.Function<void(__thiscall*)(mdl::ModelRecord*)>(0xA8DC0)(model.get());
-        std::array<wchar_t, 32768> paths{};
-        using Load = bool(__thiscall*)(mdl::ModelRecord*, HWND, const wchar_t*, D3DRenderer*, int,
-                                       int, int, PhysicsScene*, void*);
-        const auto cwd = std::filesystem::current_path();
-        const bool loaded = module.Function<Load>(0xBF3E0)(
-            model.get(), port.window, path.c_str(), renderer.get(), 1, 0, 1, &scene, paths.data());
-#endif
-        std::filesystem::current_path(cwd);
-        Check(loaded, "original model load");
+    mdl::ModelRecord* model;
+    D3DRenderer* renderer;
+
+    void Seek(int frame, int mode = 0) {
+        using Apply = void(__thiscall*)(mdl::ModelRecord*, int, int);
+        module.Function<Apply>(sizeof(void*) == 8 ? 0xCBD90 : 0xB4260)(model, frame, mode);
     }
-    ~OriginalModel() {
-#if defined(_M_X64)
-        module.Function<void (*)(mdl::ModelRecord*)>(0xA8D50)(model.get());
-        module.Function<void (*)(PhysicsScene*)>(0x2580)(&scene);
-        const auto freeLocale = reinterpret_cast<void (*)(_locale_t)>(
-            GetProcAddress(GetModuleHandleW(L"msvcr90.dll"), "_free_locale"));
-        for (auto value : renderer->localeTable)
-            if (value)
-                freeLocale(value);
-#else
-        module.Function<void(__thiscall*)(mdl::ModelRecord*)>(0x8F830)(model.get());
-        module.Function<void(__thiscall*)(PhysicsScene*)>(0x30F0)(&scene);
-        // The original's static CRT owns these locales; its private heap is
-        // destroyed after every original object and CRT callback is released.
-#endif
+    void Morph() {
+        using Apply = void(__thiscall*)(mdl::ModelRecord*);
+        module.Function<Apply>(sizeof(void*) == 8 ? 0xBD780 : 0x970B0)(model);
     }
-    void Pose() {
-#if defined(_M_X64)
-        module.Function<void (*)(mdl::ModelRecord*, std::uint32_t, int)>(0xCBD90)(model.get(), 0,
-                                                                                  0);
-        module.Function<void (*)(mdl::ModelRecord*)>(0xBD780)(model.get());
-        mdl::ModelRecord* models[kModelSlotCount]{};
-        models[0] = model.get();
-        using PoseCall = void (*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
-        constexpr auto poseRva = 0xB9F70;
-#else
-        module.Function<void(__thiscall*)(mdl::ModelRecord*, std::uint32_t, int)>(0xB4260)(
-            model.get(), 0, 0);
-        module.Function<void(__thiscall*)(mdl::ModelRecord*)>(0x970B0)(model.get());
-        mdl::ModelRecord* models[kModelSlotCount]{};
-        models[0] = model.get();
-        using PoseCall = void(__thiscall*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
-        constexpr auto poseRva = 0xA9220;
-#endif
-        module.Function<PoseCall>(poseRva)(model.get(), 0, models, 0);
-        module.Function<PoseCall>(poseRva)(model.get(), 1, models, 0);
+    void Pose(int pass, mdl::ModelRecord** models, int mode = 0) {
+        using Apply = void(__thiscall*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
+        module.Function<Apply>(sizeof(void*) == 8 ? 0xB9F70 : 0xA9220)(model, pass, models, mode);
     }
+
     void Skin(MMDApp& app, const D3DXMATRIX& world) {
         // Native callers pass the fixed-view eye, separately from the world-space
         // camera focus used to construct WORLD (x64 2A223..2A254, x86 46DB93).
@@ -195,15 +133,15 @@ struct OriginalModel {
         // IDA RVA C13C0 and caller 2A1D0: WORLD, fixed-view eye, FOV, shadow byte.
         using SkinCall =
             void (*)(mdl::ModelRecord*, const float*, const float*, float, unsigned char);
-        module.Function<SkinCall>(0xC13C0)(model.get(), &world._11, eye, app.CameraFov(),
-                                         app.state.selfShadowEnabled);
+        module.Function<SkinCall>(0xC13C0)(model, &world._11, eye, app.CameraFov(),
+                                           app.state.selfShadowEnabled);
 #else
         // IDA caller 46DBE9: renderer, WORLD by value, camera pointer, FOV,
         // shadow byte. The callee returns with RET 50h (80 stack bytes).
         using SkinCall = void(__thiscall*)(mdl::ModelRecord*, D3DRenderer*, D3DMATRIX, const float*,
                                            float, unsigned char);
-        module.Function<SkinCall>(0xB0C50)(model.get(), renderer.get(), world, eye, app.CameraFov(),
-                                         app.state.selfShadowEnabled);
+        module.Function<SkinCall>(0xB0C50)(model, renderer, world, eye, app.CameraFov(),
+                                           app.state.selfShadowEnabled);
 #endif
     }
     void Materials(MMDApp& app) {
@@ -213,24 +151,40 @@ struct OriginalModel {
 #if defined(_M_X64)
         using Draw =
             void (*)(mdl::ModelRecord*, D3DRenderer*, const D3DVECTOR*, IDirect3DTexture9**);
-        module.Function<Draw>(0xB6D70)(model.get(), renderer.get(), &app.SceneLight().Direction,
-                                       toons.data());
+        module.Function<Draw>(0xB6D70)(model, renderer, &app.SceneLight().Direction, toons.data());
 #else
         using Draw =
             void(__thiscall*)(mdl::ModelRecord*, D3DRenderer*, D3DVECTOR, IDirect3DTexture9**);
-        module.Function<Draw>(0x912F0)(model.get(), renderer.get(), app.SceneLight().Direction,
-                                       toons.data());
+        module.Function<Draw>(0x912F0)(model, renderer, app.SceneLight().Direction, toons.data());
 #endif
     }
     void Edges(bool projected) {
 #if defined(_M_X64)
         module.Function<void (*)(mdl::ModelRecord*, D3DRenderer*, unsigned char)>(0xB82A0)(
-            model.get(), renderer.get(), projected ? 1 : 0);
+            model, renderer, projected ? 1 : 0);
 #else
         module.Function<void(__thiscall*)(mdl::ModelRecord*, D3DRenderer*, unsigned char)>(0x92640)(
-            model.get(), renderer.get(), projected ? 1 : 0);
+            model, renderer, projected ? 1 : 0);
 #endif
     }
+};
+
+struct OriginalModel : OriginalModelScene {
+    using OriginalModelScene::OriginalModelScene;
+    OriginalModelCalls Calls() { return {module, model.get(), renderer.get()}; }
+
+    void Pose() {
+        mdl::ModelRecord* models[kModelSlotCount]{};
+        models[0] = model.get();
+        auto calls = Calls();
+        calls.Seek(0);
+        calls.Morph();
+        calls.Pose(0, models);
+        calls.Pose(1, models);
+    }
+    void Skin(MMDApp& app, const D3DXMATRIX& world) { Calls().Skin(app, world); }
+    void Materials(MMDApp& app) { Calls().Materials(app); }
+    void Edges(bool projected) { Calls().Edges(projected); }
 };
 std::uint64_t Digest(const std::vector<DWORD>& pixels) {
     std::uint64_t value = 14695981039346656037ull;

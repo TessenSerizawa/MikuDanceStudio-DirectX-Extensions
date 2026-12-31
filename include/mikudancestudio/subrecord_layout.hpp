@@ -207,6 +207,10 @@ template <std::size_t AdditionalUvCount> struct SkinnedVertex {
     SkinnedVertexBase base;
     float additionalUv[AdditionalUvCount][4];
 };
+template <> struct SkinnedVertex<0> {
+    SkinnedVertexBase base;
+};
+static_assert(sizeof(SkinnedVertex<0>) == sizeof(SkinnedVertexBase), "base PMX vertex ABI");
 static_assert(sizeof(SkinnedVertex<1>) == 48, "one additional UV GPU ABI");
 static_assert(sizeof(SkinnedVertex<2>) == 64, "two additional UV GPU ABI");
 static_assert(sizeof(SkinnedVertex<3>) == 80, "three additional UV GPU ABI");
@@ -263,6 +267,14 @@ enum class MorphPanel : std::uint8_t {
     other = 4,
 };
 
+enum class PmxMorphType : std::uint8_t {
+    group, vertex, bone, uv, additionalUv1, additionalUv2, additionalUv3, additionalUv4, material
+};
+
+constexpr int UvMorphFamily(PmxMorphType type) {
+    return static_cast<int>(type) - static_cast<int>(PmxMorphType::uv);
+}
+
 struct MorphRecord {
     char name[20];                          // 0    SJIS
     char nameEn[20];                        // 20
@@ -275,7 +287,7 @@ struct MorphRecord {
     std::int32_t groupCount;                // 80
     std::int32_t materialCount;             // 84
     MorphPanel panel;                       // 88
-    std::uint8_t type;                      // 89   0 group 1 vertex 2 bone 3-7 uv 8 mat
+    PmxMorphType type;
     PmdVertexMorphEntry* vertexEntries;     // 92   16-byte entries
     PmxBoneMorphEntry* boneEntries;         // 96   32-byte entries
     PmxGroupMorphEntry* groupEntries;       // 100  8-byte entries
@@ -304,7 +316,7 @@ struct RigidRecord {
     std::uint8_t kinematicFlag; // 81   set when mode == 2
     std::uint8_t staticFlag;    // 82   set when mode == 0
     unsigned char padMode;
-    std::intptr_t bodyId; // 84   Bullet debug ID; editor scratch copies reuse this as a combo index
+    std::int32_t bodyId;  // 84   Bullet debug ID; editor scratch copies reuse this as a combo index
     float linearDamping;  // 88
     float angularDamping; // 92
     float restitution;    // 96
@@ -393,6 +405,9 @@ static_assert(offsetof(mikudancestudio::mdl::RigidRecord, bodyId) == 84,
               "RigidRecord.bodyId x86 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, linearDamping) == 88,
               "RigidRecord.linearDamping x86 ABI");
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, angularDamping) == 92);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, restitution) == 96);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, friction) == 100);
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, body) == 104, "RigidRecord.body x86 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, invTransform) == 108,
               "RigidRecord.invTransform x86 ABI");
@@ -438,6 +453,10 @@ static_assert(offsetof(mikudancestudio::mdl::RigidRecord, rotation) == 0x4C,
               "RigidRecord.rotation x64 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, bodyId) == 96,
               "RigidRecord.bodyId x64 ABI");
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, linearDamping) == 100);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, angularDamping) == 104);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, restitution) == 108);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, friction) == 112);
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, body) == 120, "RigidRecord.body x64 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, invTransform) == 128,
               "RigidRecord.invTransform x64 ABI");

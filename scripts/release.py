@@ -2,8 +2,11 @@
 import argparse
 import hashlib
 from pathlib import Path
+import posixpath
 import re
 import sys
+import tempfile
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -17,6 +20,9 @@ DXC_SHA256 = "df55c8830e00dbda9b43331bc9fded0c48f9429f5ca1a5349d8b5aac4bb22a9d" 
 
 # The EXE and the ZIP carry the name of this fork.
 PRODUCT = "MikuDanceStudio-DirectX-Extensions"
+
+# Links in the packaged documents to files that are not in the ZIP.
+REPOSITORY = "https://github.com/TessenSerizawa/MikuDanceStudio-DirectX-Extensions/blob/dx11-dx12"
 
 MACHINES = {"x86": 0x14C, "x64": 0x8664}
 
@@ -40,12 +46,44 @@ def version():
     return value
 
 
+def check_build(build_dir, value):
+    cache = build_dir / "CMakeCache.txt"
+    if not cache.is_file():
+        # Release binaries can also be staged without the build tree.
+        return
+    settings = {}
+    for line in cache.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith(("//", "#")) and "=" in line:
+            key, setting = line.split("=", 1)
+            settings[key.split(":", 1)[0]] = setting
+    if settings.get("CMAKE_PROJECT_VERSION") != value:
+        raise ValueError(f"Reconfigure {build_dir} for VERSION {value}")
+    if settings.get("MIKUDANCESTUDIO_DIAG", "").upper() not in {"0", "OFF", "NO", "FALSE"}:
+        raise ValueError("Release requires MIKUDANCESTUDIO_DIAG=OFF")
+    if settings.get("MIKUDANCESTUDIO_EMBED_MME", "ON").upper() not in {"1", "ON", "YES", "TRUE"}:
+        raise ValueError("Release requires MIKUDANCESTUDIO_EMBED_MME=ON")
+
+
+def read_document(source, member, destinations):
+    # Resolve links relative to the source first. RELEASES.md moves to the ZIP root.
+    def archive_link(match):
+        target = (source.parent / match[0]).resolve()
+        if target in destinations:
+            return posixpath.relpath(destinations[target], posixpath.dirname(member) or ".")
+        # Also right for links out of the repository, as "../../releases".
+        page = f"{REPOSITORY}/{source.relative_to(ROOT).as_posix()}"
+        return urllib.parse.urljoin(page, match[0])
+
+    text = source.read_bytes().decode("utf-8")
+    return re.sub(r"(?<=\]\()(?![a-zA-Z]+:|#)[^()#\n]+(?=\))", archive_link, text).encode("utf-8")
+
+
 def check_machine(name, data, arch):
     """Refuse to label an x86 binary as x64 (or vice versa)."""
     offset = int.from_bytes(data[0x3C:0x40], "little")
-    if (data[offset:offset + 4] != b"PE\0\0" or
+    if (data[:2] != b"MZ" or offset < 64 or data[offset:offset + 4] != b"PE\0\0" or
             int.from_bytes(data[offset + 4:offset + 6], "little") != MACHINES[arch]):
-        raise ValueError(f"Wrong PE architecture: {name}")
+        raise ValueError(f"Wrong PE architecture or invalid header: {name}")
 
 
 def download_dxc():
@@ -103,6 +141,8 @@ def read_dxc(source, arch):
 
 
 def package(build_dir, arch, output, dxc=None, use_dxc=True):
+    value = version()
+    check_build(build_dir, value)
     release = build_dir / "Release"
     files = {
         f"{PRODUCT}.exe": release / f"{PRODUCT}.exe",
@@ -116,7 +156,6 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True):
         "licenses/Bullet.txt": ROOT / "recipes/bullet275/LICENSE.txt",
         "docs/DX11_DX12_PORTING.md": ROOT / "docs/DX11_DX12_PORTING.md",
         "docs/PLUGINS.md": ROOT / "docs/PLUGINS.md",
-        "docs/images/screenshot.png": ROOT / "docs/images/screenshot.png",  # README.md
         "include/mikudancestudio/plugin/mds_plugin.h":
             ROOT / "include/mikudancestudio/plugin/mds_plugin.h",
     }
@@ -144,26 +183,54 @@ def package(build_dir, arch, output, dxc=None, use_dxc=True):
                   "SM6 effects will not work in this package", file=sys.stderr)
         elif "dxil.dll" not in compiler:
             print("note: this DXC has no separate dxil.dll (1.8.2505 and later sign by themselves)")
+    destinations = {source.resolve(): name for name, source in files.items()}
+    contents = {}
+    for name, source in files.items():
+        if source.suffix == ".md":
+            contents[name] = read_document(source, name, destinations)
+        else:
+            contents[name] = source.read_bytes()
+        if name.endswith(".sh"):
+            contents[name] = contents[name].replace(b"\r\n", b"\n")
+    contents.update(extra)
+
     output.mkdir(parents=True, exist_ok=True)
-    stem = f"{PRODUCT}-v{version()}-windows-{arch}"
+    stem = f"{PRODUCT}-v{value}-windows-{arch}"
     archive = output / f"{stem}.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for name, source in files.items():
-            info = zipfile.ZipInfo.from_file(source, f"{stem}/{name}")
-            info.compress_type = zipfile.ZIP_DEFLATED
-            data = source.read_bytes()
-            if name.endswith(".sh"): # runnable after unzip, whatever Git did to the checkout
-                info.create_system = 3
-                info.external_attr = 0o100755 << 16
-                data = data.replace(b"\r\n", b"\n")
-            bundle.writestr(info, data)
-        for name, data in extra.items():
-            bundle.writestr(f"{stem}/{name}", data, zipfile.ZIP_DEFLATED)
-        contents = sorted(info.filename for info in bundle.infolist())
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii",
-                                               newline="\n")  # sha256sum -c rejects CRLF
-    print(*contents, sep="\n")
+    members = {f"{stem}/{name}": data for name, data in contents.items()}
+    with tempfile.TemporaryDirectory(dir=output) as staging:
+        staged = Path(staging) / archive.name
+        with zipfile.ZipFile(staged, "w") as bundle:
+            for name, data in members.items():
+                # ZipInfo uses a fixed timestamp independent of checkout and build times.
+                info = zipfile.ZipInfo(name)
+                if name.endswith(".sh"):  # runnable after unzip
+                    info.create_system = 3
+                    info.external_attr = 0o100755 << 16
+                bundle.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+        with zipfile.ZipFile(staged) as bundle:
+            if bundle.namelist() != list(members):
+                raise ValueError("Unexpected release archive contents")
+            for name, data in members.items():
+                if bundle.read(name) != data:
+                    raise ValueError(f"Release archive mismatch: {name}")
+        digest = hashlib.sha256(staged.read_bytes()).hexdigest()
+        checksum = staged.with_suffix(".zip.sha256")
+        checksum.write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
+        # Publish the ZIP last. Windows can refuse to replace an archive held open.
+        sidecar = archive.with_suffix(".zip.sha256")
+        previous = sidecar.read_bytes() if sidecar.exists() else None
+        checksum.replace(sidecar)
+        try:
+            staged.replace(archive)
+        except OSError:
+            if previous is None:
+                sidecar.unlink()
+            else:
+                checksum.write_bytes(previous)
+                checksum.replace(sidecar)
+            raise
+    print(*sorted(members), sep="\n")
     print(f"{archive} ({archive.stat().st_size / 1e6:.1f} MB)")
 
 

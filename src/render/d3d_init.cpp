@@ -1,40 +1,29 @@
-// ===========================================================================
-// VA 0x00408020 - InitD3D  (original: sub_408020, 0x845 bytes)
-// ===========================================================================
-// Direct3D9 subsystem bootstrap, called at the top of UI creation
-// (0x00466D20 @ 0x466D5B, i.e. during WM_CREATE).  The render object is
-// the D3DRenderer restored in include/mikudancestudio/d3d_wrapper.hpp (original
-// field offsets pinned there by static_assert on both architectures).
-//
-// Flow: monitor enum -> Direct3DCreate9 -> format probing (CheckDeviceType +
-// CheckDepthStencilMatch 75/77/80 + multisample ladder 8/4/2/1) ->
-// device creation with format and vertex-processing fallbacks ->
-// caps gate (VS/PS major >= 2) -> HDR RT +
-// sprite + effect (res 118 SM3 / 117 SM2; level-0 format check ->
-// SetInt("SKII1", 600/500)) -> aspect + PerspectiveFovLH(PI/4, aspect,
-// 1.0f, 10000.0f) -> SetTransform(PROJECTION) -> render states (0x406E90)
-// -> backbuffer/depth handles -> lockable capture render target.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <locale.h>
+#include <wrl/client.h>
 #include <cstdint>
 #include <initializer_list>
 
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/image_resources.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/render_backend.hpp"
+#include "capture.hpp"
+#include "device_lifecycle.hpp"
+#include "shadow_resources.hpp"
 
 namespace mikudancestudio {
 namespace {
 
-// VA 0x00406E50 - fnEnum: track the largest monitor dimensions.
 BOOL CALLBACK EnumMonitorsMax(HMONITOR, HDC, LPRECT rect, LPARAM lParam) {
     auto* renderer = reinterpret_cast<D3DRenderer*>(lParam);
     const std::int32_t w = rect->right - rect->left;
@@ -46,10 +35,6 @@ BOOL CALLBACK EnumMonitorsMax(HMONITOR, HDC, LPRECT rect, LPARAM lParam) {
     return TRUE;
 }
 
-// Porting-era error/state dumps under MIKUDANCESTUDIO_STATE_DUMP_DIR /
-// MIKUDANCESTUDIO_VB_DUMP_DIR (CMake option MIKUDANCESTUDIO_DIAG, default
-// OFF); the OFF stubs below keep the call sites valid and inline away to
-// nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS& pp, const HRESULT* attempts,
                              int attemptCount) {
@@ -78,8 +63,7 @@ void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS& pp, const HRESULT* att
     std::fclose(stream);
 }
 
-void DumpEffectStatus(bool haveD3dx, int vsMajor, int psMajor, int maxTexW, int maxTexH,
-                      D3DRenderer* renderer) {
+void DumpEffectStatus(int vsMajor, int psMajor, int maxTexW, int maxTexH, D3DRenderer* renderer) {
     char directory[MAX_PATH]{};
     const DWORD length =
         GetEnvironmentVariableA("MIKUDANCESTUDIO_STATE_DUMP_DIR", directory, MAX_PATH);
@@ -94,25 +78,79 @@ void DumpEffectStatus(bool haveD3dx, int vsMajor, int psMajor, int maxTexW, int 
     std::fprintf(stream,
                  "d3dx=%d vs=%d ps=%d max=%dx%d capable=%u rt=%p surface=%p "
                  "depth=%p effect=%p\r\n",
-                 haveD3dx ? 1 : 0, vsMajor, psMajor, maxTexW, maxTexH, renderer->postProcessEnabled,
-                 renderer->hdrTexture, renderer->shadowSurface, renderer->shadowDepthSurface,
+                 1, vsMajor, psMajor, maxTexW, maxTexH, renderer->standardEffectAvailable,
+                 renderer->shadowMapTexture, renderer->shadowSurface, renderer->shadowDepthSurface,
                  renderer->effect);
     std::fclose(stream);
 }
 #else
 inline void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS&, const HRESULT*, int) {
 }
-inline void DumpEffectStatus(bool, int, int, int, int, D3DRenderer*) {
+inline void DumpEffectStatus(int, int, int, int, D3DRenderer*) {
 }
 #endif
 
-bool CreateRenderDevice(D3DRenderer& renderer) {
+void ConfigurePresentation(D3DRenderer& renderer, IDirect3D9& d3d) {
+    auto& pp = renderer.presentParameters;
+    pp = {};
+    renderer.backbufferFormat = D3DFMT_A8R8G8B8;
+    if (d3d.CheckDeviceType(RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
+                            TRUE) != D3D_OK)
+        renderer.backbufferFormat = D3DFMT_X8R8G8B8;
+
+    pp.BackBufferWidth = renderer.screenWidth;
+    pp.BackBufferHeight = renderer.screenHeight;
+    pp.BackBufferFormat = renderer.backbufferFormat;
+    pp.BackBufferCount = 1;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
+    pp.hDeviceWindow = renderer.hwnd;
+    pp.Windowed = TRUE;
+    pp.EnableAutoDepthStencil = TRUE;
+    // File > Render settings > Vertical sync
+    pp.PresentationInterval =
+        RenderBackendVSync() ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    const auto supportsDepth = [&](D3DFORMAT depth) {
+        return d3d.CheckDepthStencilMatch(RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
+                                          pp.BackBufferFormat, depth) == D3D_OK;
+    };
+    renderer.stencilAvailable = supportsDepth(D3DFMT_D24S8);
+    if (renderer.stencilAvailable)
+        pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+    else
+        pp.AutoDepthStencilFormat = supportsDepth(D3DFMT_D24X8) ? D3DFMT_D24X8 : D3DFMT_D16;
+
+    // File > Render settings > Anti-aliasing: highest sample count allowed (0 = off).
+    const unsigned msaaLimit = RenderBackendMsaaLimit();
+    for (auto samples : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
+                         D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_NONMASKABLE}) {
+        if (msaaLimit == 0)
+            break;
+        if (samples != D3DMULTISAMPLE_NONMASKABLE && static_cast<unsigned>(samples) > msaaLimit)
+            continue;
+        DWORD qualityLevels = 0;
+        const HRESULT color = d3d.CheckDeviceMultiSampleType(
+            RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, pp.BackBufferFormat, TRUE, samples, &qualityLevels);
+        const HRESULT depth = d3d.CheckDeviceMultiSampleType(RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL,
+                                                             pp.AutoDepthStencilFormat, TRUE,
+                                                             samples, &qualityLevels);
+        if (SUCCEEDED(color) && SUCCEEDED(depth) && qualityLevels > 0) {
+            pp.MultiSampleType = samples;
+            pp.MultiSampleQuality = qualityLevels - 1;
+            break;
+        }
+    }
+    renderer.multisampleAvailable = pp.MultiSampleType != D3DMULTISAMPLE_NONE;
+    if (!renderer.multisampleAvailable)
+        pp.SwapEffect = D3DSWAPEFFECT_COPY;
+}
+
+bool CreateRenderDevice(D3DRenderer& renderer, IDirect3D9& d3d) {
     auto& pp = renderer.presentParameters;
     HRESULT attempts[8];
     int attemptCount = 0;
     const auto tryDevice = [&](D3DDEVTYPE type, DWORD vertexProcessing) {
-        const HRESULT hr = renderer.d3d9->CreateDevice(mikudancestudio::RenderBackendD3D9Adapter(), type, renderer.hwnd,
-                                                       vertexProcessing, &pp, &renderer.device);
+        const HRESULT hr = d3d.CreateDevice(RenderBackendD3D9Adapter(), type, renderer.hwnd,
+                                            vertexProcessing, &pp, &renderer.device);
         attempts[attemptCount++] = hr;
         return SUCCEEDED(hr);
     };
@@ -144,25 +182,91 @@ bool CreateRenderDevice(D3DRenderer& renderer) {
     return false;
 }
 
+bool InitShadowEffect(D3DRenderer& renderer, HMODULE module, bool shaderModel3) {
+    if (!EnsureShadowTexture(renderer))
+        return false;
+
+    renderer.LoadPngResource(module, image::kFirstToon, renderer.shadowFallbackTexture);
+    if (!EnsureShadowSurfaces(renderer))
+        return false;
+
+    const auto effectResource = MAKEINTRESOURCEA(shaderModel3 ? 118 : 117);
+    if (d3dx::Api::createEffectFromResA(renderer.device, module, effectResource, nullptr, nullptr,
+                                        0, nullptr, &renderer.effect, nullptr) != D3D_OK)
+        return false;
+
+    renderer.shaderModel3 = shaderModel3;
+    if (!shaderModel3) {
+        D3DSURFACE_DESC description{};
+        renderer.shadowMapTexture->GetLevelDesc(0, &description);
+        const bool r32f = description.Format == D3DFMT_R32F;
+        renderer.effect->SetInt("SKII1", r32f ? 600 : 500);
+        renderer.shaderModel3 = r32f;
+    }
+    return true;
+}
+
 } // namespace
 
-bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
-    D3DRenderer* r = app->Renderer(); // 657092
-    if (r == nullptr)
+bool D3DRenderer::LoadPngResource(HMODULE module, int id, IDirect3DTexture9*& texture) const {
+    const auto info = FindResourceA(module, MAKEINTRESOURCEA(id), "PNG");
+    if (!info)
         return false;
-    // The required D3DX import is resolved by Windows before WinMain.
-    auto* d3dx = &d3dx::Get();
-    constexpr bool haveD3dx = true;
+    const auto resource = LoadResource(module, info);
+    const auto* data = resource ? LockResource(resource) : nullptr;
+    const auto size = SizeofResource(module, info);
+    if (!data || !size)
+        return false;
 
-    r->hwnd = hwnd;
-    EnumDisplayMonitors(nullptr, nullptr, EnumMonitorsMax, reinterpret_cast<LPARAM>(r));
+    constexpr UINT useDefault = UINT(-1);
+    return SUCCEEDED(d3dx::Api::fromMemEx(device, data, size, useDefault, useDefault, 1, 0,
+                                          D3DFMT_UNKNOWN, D3DPOOL_MANAGED, useDefault, useDefault,
+                                          0, nullptr, nullptr, &texture));
+}
 
-    // Original: Direct3DCreate9(D3D_SDK_VERSION /*0x20*/).  The selected
-    // backend may route the same D3D9 API onto Direct3D 12 (D3D9On12); plain
-    // DX9 still calls Direct3DCreate9 exactly as before.
-    IDirect3D9* d3d = CreateDirect3D9ForSelectedBackend();
-    r->d3d9 = d3d;
-    if (d3d == nullptr) {
+bool EnsureShadowTexture(D3DRenderer& renderer) {
+    if (renderer.shadowMapTexture)
+        return true;
+    return SUCCEEDED(d3dx::Api::createTexture(
+        renderer.device, renderer.renderTargetWidth, renderer.renderTargetHeight, 1,
+        D3DUSAGE_RENDERTARGET, D3DFMT_R32F, D3DPOOL_DEFAULT, &renderer.shadowMapTexture));
+}
+
+bool EnsureShadowSurfaces(D3DRenderer& renderer) {
+    if (!renderer.shadowSurface &&
+        FAILED(renderer.shadowMapTexture->GetSurfaceLevel(0, &renderer.shadowSurface)))
+        return false;
+    if (renderer.shadowDepthSurface)
+        return true;
+    return SUCCEEDED(renderer.device->CreateDepthStencilSurface(
+        renderer.renderTargetWidth, renderer.renderTargetHeight, D3DFMT_D24X8, D3DMULTISAMPLE_NONE,
+        0, FALSE, &renderer.shadowDepthSurface, nullptr));
+}
+
+void RendererInit(D3DRenderer* renderer) {
+    renderer->stencilAvailable = 1;
+    renderer->maxAnisotropy = 1;
+    renderer->anisotropicFiltering = 1;
+    renderer->localeTable[0] = _create_locale(LC_ALL, "");
+    renderer->localeTable[1] = _create_locale(LC_ALL, ".OCP");
+    renderer->localeTable[2] = _create_locale(LC_ALL, ".ACP");
+    renderer->localeTable[3] = _create_locale(LC_ALL, "JPN");
+    renderer->stereoEnabled = InitializeStereoDriver();
+}
+
+bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
+    auto* renderer = app->Renderer();
+    if (!renderer || renderer->d3d9 || renderer->device)
+        return false;
+
+    renderer->hwnd = hwnd;
+    EnumDisplayMonitors(nullptr, nullptr, EnumMonitorsMax, reinterpret_cast<LPARAM>(renderer));
+
+    Microsoft::WRL::ComPtr<IDirect3D9> d3d;
+    // Plain DX9 calls Direct3DCreate9(D3D_SDK_VERSION); the other backends route the
+    // same D3D9 API onto Direct3D 11 / 12.
+    d3d.Attach(CreateDirect3D9ForSelectedBackend());
+    if (!d3d) {
         MessageBoxA(hwnd,
                     english
                         ? "DirectX9 is not installed in your PC!!\nPlease install it if you want."
@@ -174,216 +278,56 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                           "\x58\x82\xF0\x83\x70\x83\x73\x83\x52\x83\x93"
                           "\x82\xC9\x83\x43\x83\x93\x83\x58\x83\x67\x81"
                           "\x5B\x83\x8B\x82\xB5\x82\xC4\x89\xBA\x82\xB3"
-                          "\x82\xA2", // x64 0x7FF7CB54A338
-
+                          "\x82\xA2",
                     "Direct3D::Init", MB_OK);
         return false;
     }
 
-    auto& pp = r->presentParameters;
-    pp = {};
-    r->backbufferFormat = D3DFMT_A8R8G8B8;
-    if (d3d->CheckDeviceType(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
-                             TRUE) != D3D_OK)
-        r->backbufferFormat = D3DFMT_X8R8G8B8;
-
-    pp.BackBufferWidth = r->screenWidth;
-    pp.BackBufferHeight = r->screenHeight;
-    pp.BackBufferFormat = r->backbufferFormat;
-    pp.BackBufferCount = 1;
-    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
-    pp.hDeviceWindow = hwnd;
-    pp.Windowed = TRUE;
-    pp.EnableAutoDepthStencil = TRUE;
-    // File > Render settings > Vertical sync
-    pp.PresentationInterval = mikudancestudio::RenderBackendVSync() ? D3DPRESENT_INTERVAL_ONE
-                                                                    : D3DPRESENT_INTERVAL_IMMEDIATE;
-    pp.AutoDepthStencilFormat = D3DFMT_D24S8;
-    if (d3d->CheckDepthStencilMatch(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
-                                    pp.BackBufferFormat, D3DFMT_D24S8) != D3D_OK) {
-        r->d3dInitialized = 0;
-        pp.AutoDepthStencilFormat = D3DFMT_D24X8;
-        if (d3d->CheckDepthStencilMatch(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
-                                        pp.BackBufferFormat, D3DFMT_D24X8) != D3D_OK)
-            pp.AutoDepthStencilFormat = D3DFMT_D16;
-    }
-
-    DWORD qualityLevels = 0;
-    // File > Render settings > Anti-aliasing: highest sample count allowed (0 = off).
-    const unsigned msaaLimit = mikudancestudio::RenderBackendMsaaLimit();
-    for (auto samples : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
-                         D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_NONMASKABLE}) {
-        if (msaaLimit == 0)
-            break;
-        if (samples != D3DMULTISAMPLE_NONMASKABLE && static_cast<unsigned>(samples) > msaaLimit)
-            continue;
-        const HRESULT color = d3d->CheckDeviceMultiSampleType(
-            mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL, pp.BackBufferFormat, TRUE, samples, &qualityLevels);
-        const HRESULT depth = d3d->CheckDeviceMultiSampleType(mikudancestudio::RenderBackendD3D9Adapter(), D3DDEVTYPE_HAL,
-                                                              pp.AutoDepthStencilFormat, TRUE,
-                                                              samples, &qualityLevels);
-        if (SUCCEEDED(color) && SUCCEEDED(depth)) {
-            pp.MultiSampleType = samples;
-            pp.MultiSampleQuality = qualityLevels - 1;
-            break;
-        }
-    }
-    r->multisampleAvailable = pp.MultiSampleType != D3DMULTISAMPLE_NONE;
-    if (!r->multisampleAvailable)
-        pp.SwapEffect = D3DSWAPEFFECT_COPY;
-
-    if (!CreateRenderDevice(*r)) {
+    ConfigurePresentation(*renderer, *d3d.Get());
+    if (!CreateRenderDevice(*renderer, *d3d.Get())) {
         MessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
-        d3d->Release();
         return false;
     }
-    IDirect3DDevice9* device = r->device;
-    mikudancestudio::RenderBackendSetDevice(device); // File > Render settings > information
+    renderer->d3d9 = d3d.Detach();
+    auto* device = renderer->device;
+    RenderBackendSetDevice(device); // File > Render settings > information
+    D3DCAPS9 caps{};
+    const HRESULT capsResult = device->GetDeviceCaps(&caps);
+    renderer->maxAnisotropy = SUCCEEDED(capsResult) ? static_cast<int>(caps.MaxAnisotropy) : 1;
+    renderer->maxTextureWidth = static_cast<int>(caps.MaxTextureWidth);
+    renderer->maxTextureHeight = static_cast<int>(caps.MaxTextureHeight);
 
-    // caps: raw dword reads at the original offsets (Ghidra split locals)
-    D3DCAPS9 caps;
-    device->GetDeviceCaps(&caps); // x64 RVA 0x80AB ignores the HRESULT.
-    // x64 0x7FF7CB4280E1: renderer+240048 mirrors caps+0x6C, which is
-    // D3DCAPS9::MaxAnisotropy (MaxTextureWidth/Height live at +0x58/+0x5C
-    // in this struct, pushing MaxAnisotropy to +0x6C; MaxStreams is the
-    // far later +0xBC).  render_states feeds this field to
-    // D3DSAMP_MAXANISOTROPY.  The old +0x70 read picked MaxVertexW (float
-    // bits) and delivered a garbage anisotropy cap.
-    r->shaderModelCaps = static_cast<std::int32_t>(caps.MaxAnisotropy);
-    // The original stack-local labels are displaced by one dword around
-    // GetDeviceCaps.  The actual fields consumed at 0x4084DA..0x408533 are
-    // MaxTextureWidth/Height and the VS/PS version dwords.  Reading the
-    // apparent Hex-Rays offsets (+5C/+60, +C8/+D0) instead selects
-    // MaxTextureHeight/MaxVolumeExtent and, critically,
-    // MaxVertexShaderConst/PixelShader1xMaxValue.  On modern hardware that
-    // produces the observed bogus gate values VS=1, PS=224 and disables the
-    // complete effect/reflection renderer.
-    const std::int32_t maxTexW = static_cast<std::int32_t>(caps.MaxTextureWidth);
-    const std::int32_t maxTexH = static_cast<std::int32_t>(caps.MaxTextureHeight);
-    r->maxTextureWidth = maxTexW;
-    r->maxTextureHeight = maxTexH;
-    // BYTE1 of caps dwords +0xC8/+0xD0 = VS/PS major version gates
-    const int vsMajor = (caps.VertexShaderVersion >> 8) & 0xFF;
-    const int psMajor = (caps.PixelShaderVersion >> 8) & 0xFF;
-
-    if (haveD3dx && vsMajor >= 2 && psMajor >= 2) {
-        r->postProcessEnabled = 1;
-        std::int32_t rtW = maxTexW, rtH = maxTexH;
-        if (rtW > 2048)
-            rtW = 2048;
-        if (rtH > 2048)
-            rtH = 2048;
-        r->renderTargetWidth = rtW;
-        r->renderTargetHeight = rtH;
-
-        if (d3dx->createTexture(device, rtW, rtH, 1, D3DUSAGE_RENDERTARGET /*1*/,
-                                static_cast<D3DFORMAT>(114) /*R32F*/, D3DPOOL_DEFAULT /*0*/,
-                                &r->hdrTexture) != D3D_OK) {
-            r->postProcessEnabled = 0;
-        } else {
-            // sprite texture from the embedded PNG (res 0x67)
-            HRSRC res = FindResourceA(hModule, MAKEINTRESOURCEA(0x67), "PNG");
-            DWORD size = SizeofResource(nullptr, res);
-            HGLOBAL glob = LoadResource(hModule, res);
-            void* data = LockResource(glob);
-            d3dx->fromMemEx(device, data, size, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
-                            D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, nullptr, nullptr,
-                            &r->spriteTexture);
-            IDirect3DSurface9** spriteSurf = &r->shadowSurface;
-            r->hdrTexture->GetSurfaceLevel(0, spriteSurf);
-
-            IDirect3DSurface9** shadowDepth = &r->shadowDepthSurface;
-            if (device->CreateDepthStencilSurface(rtW, rtH, static_cast<D3DFORMAT>(77) /*D24X8*/,
-                                                  D3DMULTISAMPLE_NONE, 0, FALSE, shadowDepth,
-                                                  nullptr) != D3D_OK) {
-                if (*spriteSurf) {
-                    (*spriteSurf)->Release();
-                    *spriteSurf = nullptr;
-                }
-                if (r->hdrTexture) {
-                    r->hdrTexture->Release();
-                    r->hdrTexture = nullptr;
-                }
-                r->postProcessEnabled = 0;
-            } else {
-                ID3DXEffect** effect = &r->effect;
-                HRESULT effectResult;
-                if (vsMajor >= 3 && psMajor >= 3) {
-                    effectResult =
-                        d3dx->createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(118), nullptr,
-                                                   nullptr, 0, nullptr, effect, nullptr);
-                    r->shaderModel3 = 1; // SM3
-                } else {
-                    effectResult =
-                        d3dx->createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(117), nullptr,
-                                                   nullptr, 0, nullptr, effect, nullptr);
-                    // Level-0 format of the HDR texture decides the integer
-                    // the effect receives under the name "SKII1": 114 ==
-                    // D3DFMT_R32F ('r') -> 600 plus the shader-model-3 flag,
-                    // anything else -> 500.  (In the original this is
-                    // IDirect3DTexture9::GetLevelDesc followed by
-                    // ID3DXBaseEffect::SetInt - x86 vtable bytes 0x44 on the
-                    // texture and 0x68 on the effect.)
-                    D3DSURFACE_DESC levelDesc{};
-                    r->hdrTexture->GetLevelDesc(0, &levelDesc);
-                    const bool r32fTarget = levelDesc.Format == D3DFMT_R32F;
-                    (*effect)->SetInt("SKII1", r32fTarget ? 600 : 500);
-                    r->shaderModel3 = static_cast<std::uint8_t>(r32fTarget);
-                }
-                // x64 RVA 0x8388 tests the HRESULT, not the effect pointer.
-                if (effectResult != D3D_OK) {
-                    if (*spriteSurf) {
-                        (*spriteSurf)->Release();
-                        *spriteSurf = nullptr;
-                    }
-                    if (r->hdrTexture) {
-                        r->hdrTexture->Release();
-                        r->hdrTexture = nullptr;
-                    }
-                    if (*shadowDepth) {
-                        (*shadowDepth)->Release();
-                        *shadowDepth = nullptr;
-                    }
-                    r->postProcessEnabled = 0;
-                }
-            }
+    const int vsMajor = D3DSHADER_VERSION_MAJOR(caps.VertexShaderVersion);
+    const int psMajor = D3DSHADER_VERSION_MAJOR(caps.PixelShaderVersion);
+    if (vsMajor >= 2 && psMajor >= 2) {
+        renderer->renderTargetWidth = std::min(renderer->maxTextureWidth, 2048);
+        renderer->renderTargetHeight = std::min(renderer->maxTextureHeight, 2048);
+        renderer->standardEffectAvailable =
+            InitShadowEffect(*renderer, hModule, vsMajor >= 3 && psMajor >= 3);
+        if (!renderer->standardEffectAvailable) {
+            ReleaseResource(renderer->effect);
+            ReleaseShadowResources(*renderer);
+            ReleaseResource(renderer->shadowFallbackTexture);
         }
     }
-    DumpEffectStatus(haveD3dx, vsMajor, psMajor, maxTexW, maxTexH, r);
+    DumpEffectStatus(vsMajor, psMajor, renderer->maxTextureWidth, renderer->maxTextureHeight,
+                     renderer);
 
-    // aspect + projection: PerspectiveFovLH(PI/4, aspect, 1.0f, 10000.0f)
-    const float aspect = static_cast<float>(static_cast<double>(r->screenWidth) /
-                                            static_cast<double>(r->screenHeight));
-    r->aspectRatio = aspect;
-    if (haveD3dx) {
-        d3dx::D3DXMATRIXF proj;
-        d3dx->perspectiveFovLH(&proj, 0.7853981852531433f /*PI/4, 0x529698*/, aspect, 1.0f,
-                               10000.0f /*0x529618*/);
-        device->SetTransform(D3DTS_PROJECTION /*3*/, reinterpret_cast<const D3DMATRIX*>(&proj));
-    }
+    renderer->aspectRatio =
+        static_cast<float>(static_cast<double>(renderer->screenWidth) / renderer->screenHeight);
+    D3DXMATRIX projection;
+    D3DXMatrixPerspectiveFovLH(&projection, 0.7853982f, renderer->aspectRatio, 1.0f, 10000.0f);
+    device->SetTransform(D3DTS_PROJECTION, &projection);
+    InitRenderStates(app);
+    renderer->viewScale = 1.0f;
+    capture::BackBuffer(*renderer);
+    device->GetDepthStencilSurface(&renderer->depthStencilSurface);
+    capture::PrepareTarget(*renderer);
 
-    InitRenderStates(app); // 0x406E90
-
-    r->viewScale = 1.0f;
-    device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &r->backbufferSurface);
-    device->GetDepthStencilSurface(&r->depthStencilSurface);
-
-    if (r->multisampleAvailable == 0 &&
-        device->CreateRenderTarget(r->screenWidth, r->screenHeight, r->backbufferFormat,
-                                   D3DMULTISAMPLE_NONE, 0, TRUE /*lockable*/, &r->captureSurface,
-                                   nullptr) != D3D_OK)
-        r->multisampleAvailable = 1;
-
-    // NVIDIA 3D Vision drives the native D3D9 driver only; it is not
-    // available through the D3D9On12 mapping layer.
     if (ActiveRenderBackend() != RenderBackend::D3D9)
-        r->stereoEnabled = 0;
-    if (r->stereoEnabled != 0 && ProbeStereo3D(device, &r->stereoHandle))
-        r->stereoEnabled = 0;
-
-    // Embedded MMEffect: the device and embedded standard effect are ready; register the host window/standard effect.
-    // Actual Initialize retains the original lazy timing (first BeginScene). InitD3D runs
-    // during WM_CREATE, before app->Hwnd() is assigned; pass the argument handle.
+        renderer->stereoEnabled = 0; // NVIDIA 3D Vision drives the D3D9 driver only
+    if (renderer->stereoEnabled)
+        renderer->stereoEnabled = CreateStereoHandle(*renderer);
     mme::OnDeviceCreated(app, hwnd);
     return true;
 }

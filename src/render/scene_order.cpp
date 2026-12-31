@@ -87,7 +87,7 @@ const mdl::AccessoryRecord* SelectedAccessory(MMDApp* app) {
 Kind KindOf(MMDApp* app, const mdl::ModelRecord* model) {
     scene_order::Traits traits;
     ReadEffect(model, &traits);
-    traits.particle = traits.particle || model->postLoadFlag2 != 0; // additive blending
+    traits.particle = traits.particle || model->additiveBlend != 0; // additive blending
     ReadName(FileName(model->path), &traits);
     traits.translucent = TranslucentShare(app->Renderer(), model);
     ExtentOf extent;

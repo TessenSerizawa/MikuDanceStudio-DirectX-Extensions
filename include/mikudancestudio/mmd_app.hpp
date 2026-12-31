@@ -56,15 +56,6 @@ enum class AccessoryRenderPass : std::int32_t {
     ModelEffect = 5,
 };
 
-enum class ViewportEditMode : std::int32_t {
-    Bone = 0,
-    BoneBox = 1,
-    None = 2,
-    Rotate = 3,
-    Move = 4,
-    ToolDrag = 5,
-};
-
 enum class GlobalTimelineTrack : std::uint8_t {
     Camera = 0,
     Light = 1,
@@ -94,16 +85,6 @@ enum class TimelineSelectionBand : std::uint8_t {
     ModelDisplay = 7,
 };
 
-enum class InterpolationControlPoint : std::uint8_t {
-    None = 0,
-    First = 1,
-    Second = 2,
-};
-
-struct TimelineSelectionRecord {
-    std::int32_t words[4];
-};
-
 enum class ScreenCaptureMode : std::int32_t {
     Disabled = 0,
     FullFrame = 1,
@@ -112,53 +93,6 @@ enum class ScreenCaptureMode : std::int32_t {
 };
 
 using DepthTextureProvider = OpenNiApi::DepthTexture;
-
-enum class ViewportDragMode : std::int32_t {
-    None = 0,
-    ViewAxisRotateX = 1,
-    ViewAxisRotateY = 2,
-    ViewAxisRotateZ = 3,
-    AxisRotateX = 4,
-    AxisRotateY = 5,
-    AxisRotateZ = 6,
-    BoneMoveHorizontal = 7,
-    BoneMoveVertical = 8,
-    BoneMoveScreenPlane = 9,
-    PhysicsAxisX = 10,
-    PhysicsAxisY = 11,
-    PhysicsAxisZ = 12,
-    CameraAdjustX = 13,
-    CameraAdjustY = 14,
-    CameraAdjustZ = 15,
-    AngleAdjustX = 16,
-    AngleAdjustY = 17,
-    AngleAdjustZ = 18,
-};
-
-enum class ViewportToolAction : std::int32_t {
-    None = 0,
-    CameraZoom = 1,
-    CameraPan = 2,
-    BoneRotateHorizontal = 3,
-    BoneRotateVertical = 4,
-    BoneRotateRing = 5,
-    BoneMoveHorizontalHandle = 6,
-    BoneMoveVerticalHandle = 7,
-    BoneMovePlaneHandle = 8,
-    TransformAxisX = 9,
-    TransformAxisY = 10,
-    TransformAxisZ = 11,
-    PhysicsAxisX = 12,
-    PhysicsAxisY = 13,
-    PhysicsAxisZ = 14,
-    CameraAdjustX = 15,
-    CameraAdjustY = 16,
-    CameraAdjustZ = 17,
-    AngleAdjustX = 18,
-    AngleAdjustY = 19,
-    AngleAdjustZ = 20,
-    CycleCoordinateSystem = 21,
-};
 
 enum class CameraAttachmentReference : std::uint8_t {
     None = 0,
@@ -186,10 +120,7 @@ public:
 
     HWND& EdgeThicknessDialog() { return m_runtime.dialogs.edgeThickness; }
     HWND& FrameCopyOrPhysicsDialog() { return m_runtime.dialogs.frameCopyOrPhysics; }
-    void*& RigidScratchArray() { return m_runtime.dialogs.rigidScratchArray; }
-    void*& JointScratchArray() { return m_runtime.dialogs.jointScratchArray; }
-    mdl::BoneOrderEntry*& SelectNavRecords() { return m_runtime.dialogs.selectNavRecords; }
-
+    PhysicsEditorState& PhysicsEditor() { return m_runtime.dialogs.physics; }
     // English-name editor dialog HWND (x86 blob slot 0xA0B50).
     HWND& EnglishNameDialog() { return m_runtime.dialogs.englishNames; }
 
@@ -199,8 +130,8 @@ public:
 
     // Ground-shadow-color modeless dialog (menu 248; x86 blob slot
     // 0xA0B14) and the saved wndproc of its value edit (0xA0B18).
-    HWND& GroundShadowColorDialog() { return m_runtime.dialogs.groundShadowColor; }
-    WNDPROC& GroundShadowColorEditProc() { return m_runtime.dialogs.groundShadowColorEdit; }
+    HWND& GroundShadowColorDialog() { return state.groundShadowColorDialog; }
+    WNDPROC& GroundShadowColorEditProc() { return state.groundShadowColorEditProc; }
 
     // Typed slot-index workspaces, with model and accessory ownership independent.
     DialogOrderArrays& DialogOrders() { return m_runtime.dialogs.orders; }
@@ -241,29 +172,29 @@ public:
     unsigned char* CameraFrameScratch() { return m_runtime.dialogs.cameraFrameScratch; }
     unsigned char* BoneFrameScratch() { return m_runtime.dialogs.boneFrameScratch; }
 
-    // Ground-shadow-color RGBA (menu 248): overlays the camera staging
-    // buffer at +112..+127 - the two dialogs are never open together,
-    // mirroring the original blob reuse.
-    float* GroundShadowColor() { return reinterpret_cast<float*>(CameraFrameScratch() + 112); }
-
-    // Bone indices shown by the display-group editor (former blob slot 0xA0B24).
-    // The accessory apply gate retains its separate original slot 0xA0664.
-    std::int32_t*& SelectableBoneIndices() { return m_runtime.dialogs.selectableBoneIndices; }
-    unsigned char& AccessoryApplyGate() { return m_runtime.dialogs.accessoryApplyGate; }
 
     // Render/screenshot save path (x86 blob slot 0x9F134).
-    wchar_t* CaptureSavePath() { return m_runtime.capture.savePath; }
+    auto& CaptureSavePath() { return m_runtime.capture.savePath; }
+    bool ImageCaptureActive() const {
+        return state.imageCaptureRequested || state.imageSavePending;
+    }
 
     PathResolutionWorkspace& PathWorkspace() { return m_runtime.paths; }
     const PathResolutionWorkspace& PathWorkspace() const { return m_runtime.paths; }
 
     mdl::AccessoryRecord*& AccessorySlot(int index) { return AccessorySlots()[index]; }
     mdl::AccessoryRecord* AccessorySlot(int index) const { return AccessorySlots()[index]; }
-    mdl::AccessoryRecord** AccessorySlots() { return state.objectSlots; }
-    mdl::AccessoryRecord* const* AccessorySlots() const { return state.objectSlots; }
-    // Legacy display-object spelling for the same accessory slots.
-    mdl::AccessoryRecord*& ObjectSlot(int index) { return AccessorySlot(index); }
-    const mdl::AccessoryRecord* ObjectSlot(int index) const { return AccessorySlot(index); }
+    mdl::AccessoryRecord** AccessorySlots() { return state.accessorySlots; }
+    mdl::AccessoryRecord* const* AccessorySlots() const { return state.accessorySlots; }
+    int AccessorySlotForOrder(int order) const {
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+            const auto* accessory = AccessorySlot(slot);
+            if (accessory && accessory->order == order)
+                return slot;
+        }
+        return -1;
+    }
+
     mdl::ModelRecord*& ModelSlot(int index) { return ModelSlots()[index]; }
     mdl::ModelRecord* ModelSlot(int index) const { return ModelSlots()[index]; }
     mdl::ModelRecord** ModelSlots() { return state.modelSlots; }
@@ -319,17 +250,17 @@ public:
         for (std::uint8_t index = 0; index < 4; ++index)
             state.globalTrackSelected[index] = 0;
     }
-    std::uint8_t& TimelineSelectionChanged() { return state.timelineSelectionChanged; }
-    std::uint8_t TimelineSelectionChanged() const { return state.timelineSelectionChanged; }
+    std::uint8_t& DraggingTimelineKeys() { return state.draggingTimelineKeys; }
+    std::uint8_t DraggingTimelineKeys() const { return state.draggingTimelineKeys; }
     std::uint8_t& SceneModified() { return state.sceneModified; }
     std::uint8_t SceneModified() const { return state.sceneModified; }
     InterpolationControlPoint& DraggedInterpolationPoint() {
-        return reinterpret_cast<InterpolationControlPoint&>(state.draggedInterpolationPoint);
+        return state.draggedInterpolationPoint;
     }
     InterpolationControlPoint DraggedInterpolationPoint() const {
-        return static_cast<InterpolationControlPoint>(state.draggedInterpolationPoint);
+        return state.draggedInterpolationPoint;
     }
-    std::uint8_t& SelectionBoxDragging() { return state.selectionBoxDragging; }
+    std::uint8_t& TimelineDragActive() { return state.timelineDragActive; }
     std::int32_t& MouseX() { return state.mouseX; }
     std::int32_t& MouseY() { return state.mouseY; }
     std::int32_t& PreviousMouseX() { return state.previousMouseX; }
@@ -337,15 +268,15 @@ public:
     std::uint8_t& ViewportInputActive() { return state.viewportInputActive; }
     std::int32_t& ShiftModifierState() { return state.shiftModifierState; }
     std::int32_t& CtrlModifierState() { return state.ctrlModifierState; }
-    bool ShiftModifierActive() const { return state.shiftModifierState == 3; }
-    bool CtrlModifierActive() const { return state.ctrlModifierState == 3; }
+    bool ShiftModifierActive() const { return state.shiftModifierState == key::Held; }
+    bool CtrlModifierActive() const { return state.ctrlModifierState == key::Held; }
     std::uint8_t& SidebarResizeDragging() { return state.sidebarResizeDragging; }
     std::int32_t& LeftMouseButtonState() { return state.leftMouseButtonState; }
     std::int32_t& RightMouseButtonState() { return state.rightMouseButtonState; }
     std::int32_t& MiddleMouseButtonState() { return state.middleMouseButtonState; }
-    bool LeftMouseButtonHeld() const { return state.leftMouseButtonState == 3; }
-    bool RightMouseButtonHeld() const { return state.rightMouseButtonState == 3; }
-    bool MiddleMouseButtonHeld() const { return state.middleMouseButtonState == 3; }
+    bool LeftMouseButtonHeld() const { return state.leftMouseButtonState == key::Held; }
+    bool RightMouseButtonHeld() const { return state.rightMouseButtonState == key::Held; }
+    bool MiddleMouseButtonHeld() const { return state.middleMouseButtonState == key::Held; }
     std::int32_t& SelectionBoxAnchorX() { return m_runtime.selection.boxAnchorX; }
     std::int32_t& SelectionBoxAnchorY() { return m_runtime.selection.boxAnchorY; }
     std::int32_t& TimelineRangeFirstColumn() { return m_runtime.selection.rangeFirstColumn; }
@@ -367,12 +298,8 @@ public:
         TimelineRangeLastRow() = 0;
         TimelineRangeApplyEnabled() = 0;
     }
-    // Each timeline band owns a native count/pointer pair on both architectures.
-    std::int32_t& TimelineSelectionCount(TimelineSelectionBand band) {
-        return m_runtime.selection.timeline[static_cast<std::size_t>(band)].count;
-    }
-    TimelineSelectionRecord*& TimelineSelectionRecords(TimelineSelectionBand band) {
-        return m_runtime.selection.timeline[static_cast<std::size_t>(band)].records;
+    std::vector<TimelineSelectionRecord>& TimelineSelectionRecords(TimelineSelectionBand band) {
+        return m_runtime.selection.timeline[static_cast<std::size_t>(band)];
     }
     void ReleaseTimelineSelectionRecords() noexcept;
     void ClearPanelRowFlags() noexcept;
@@ -387,6 +314,7 @@ public:
         return reinterpret_cast<std::int32_t&>(state.currentFrame);
     }
     HWND& MainWindow() { return state.hwnd; }
+    DeviceResetState& ResetState() { return m_runtime.render.resetState; }
     float* LightDirection() { return m_runtime.render.lightDirection; }
     // Original x64 app+0x9F070 and x86 app+0x9E1A4 are Ambient.rgb,
     // including PMM reads/writes. Keep one live value instead of synchronizing copies.
@@ -401,15 +329,8 @@ public:
     void ApplyTimelineLightState() {
         D3DLIGHT9& light = SceneLight();
         light.Type = D3DLIGHT_DIRECTIONAL;
-        light.Direction.x = LightDirection()[0];
-        light.Direction.y = LightDirection()[1];
-        light.Direction.z = LightDirection()[2];
-        light.Specular.r = LightColor()[0];
-        light.Specular.g = LightColor()[1];
-        light.Specular.b = LightColor()[2];
-        light.Ambient.r = LightColor()[0];
-        light.Ambient.g = LightColor()[1];
-        light.Ambient.b = LightColor()[2];
+        light.Direction = {LightDirection()[0], LightDirection()[1], LightDirection()[2]};
+        light.Specular = light.Ambient;
     }
     std::uint8_t& GroundShadowEnabled() { return state.groundShadowEnabled; }
     IDirect3DVertexBuffer9*& GroundGridVertices() {
@@ -418,27 +339,24 @@ public:
     IDirect3DIndexBuffer9*& GroundGridIndices() {
         return reinterpret_cast<IDirect3DIndexBuffer9*&>(state.groundGridIndices);
     }
-    ViewportEditMode& EditMode() { return reinterpret_cast<ViewportEditMode&>(state.editMode); }
-    const ViewportEditMode& EditMode() const {
-        return const_cast<const ViewportEditMode&>(
-            reinterpret_cast<const ViewportEditMode&>(state.editMode));
+    ViewportEditMode& EditMode() { return state.editMode; }
+    void CycleViewportCoordinates() {
+        auto& coordinates = state.coordinateSystem;
+        if (coordinates == ViewportCoordinates::Local)
+            coordinates = ViewportCoordinates::World;
+        else if (coordinates == ViewportCoordinates::World && CameraMode())
+            coordinates = ViewportCoordinates::Accessory;
+        else
+            coordinates = ViewportCoordinates::Local;
     }
-    bool UsesViewportTool() const {
-        return static_cast<std::int32_t>(EditMode()) >=
-               static_cast<std::int32_t>(ViewportEditMode::None);
-    }
+    ViewportEditMode EditMode() const { return state.editMode; }
+    bool UsesViewportTool() const { return EditMode() >= ViewportEditMode::None; }
     std::int32_t& ViewportToolCenterX() { return state.viewportToolCenterX; }
     std::int32_t& ViewportToolCenterY() { return state.viewportToolCenterY; }
     std::uint32_t& ViewportToolHovered() { return state.viewportToolHovered; }
-    ViewportToolAction& ViewportToolOperation() {
-        return reinterpret_cast<ViewportToolAction&>(state.viewportToolOperation);
-    }
-    ViewportToolAction& ViewToolDragOperation() {
-        return reinterpret_cast<ViewportToolAction&>(state.viewToolDragOperation);
-    }
-    ViewportDragMode& InteractionDragMode() {
-        return reinterpret_cast<ViewportDragMode&>(state.interactionDragMode);
-    }
+    ViewportToolAction& ViewportToolOperation() { return state.viewportToolOperation; }
+    ViewportToolAction& ViewToolDragOperation() { return state.viewToolDragOperation; }
+    ViewportDragMode& InteractionDragMode() { return state.interactionDragMode; }
     std::int32_t& ViewportToolDragOriginX() { return state.dragOriginX; }
     std::int32_t& ViewportToolDragOriginY() { return state.dragOriginY; }
     std::int32_t& BoneBoxStartX() { return state.boneBoxStartX; }
@@ -459,9 +377,10 @@ public:
     void*& AviStream() { return state.aviStream; }
     void*& AviFrameReader() { return state.aviFrameReader; }
     HWND& FloatingWindow() { return state.floatingWindow; }
+    HWND ViewportWindow() const { return state.floatingWindow ? state.floatingWindow : state.hwnd; }
     HWND& RecordingWindow() { return state.recordingWindow; }
     IDirect3DTexture9*& ToonTexture(int index) {
-        return reinterpret_cast<IDirect3DTexture9*&>(state.toonTextures[index]);
+        return state.toonTextures[index];
     }
     IDirect3DTexture9*& SceneFontTexture() {
         return reinterpret_cast<IDirect3DTexture9*&>(state.sceneFontTexture);
@@ -534,12 +453,6 @@ public:
         // 200 tree/header flags plus the joint view's four extra rows.
         return m_runtime.selection.panelRowFlags;
     }
-    std::uint32_t& GravityNoiseModeWord() {
-        // Dword view at +0xA0CD4: byte 0 is the promoted gravityNoiseEnabled noise-mode
-        // flag; the upper three bytes land in pad368 on both architectures
-        // (the original writes all four bytes from the gravity record).
-        return *reinterpret_cast<std::uint32_t*>(&state.gravityNoiseEnabled);
-    }
     std::uint8_t& RecordedFrameCountByte1() {
         // Byte view of recordedFrameCount+1: the original seeks poke this byte while
         // the recording catch-up reads the surrounding dword as a counter.
@@ -549,11 +462,8 @@ public:
         // Generated field is uint32_t; preserve the signed accessor view.
         return reinterpret_cast<std::int32_t&>(state.accessoryRenderSplitOrder);
     }
-    std::uint8_t& SelectedAccessorySlot() { return state.selectedObjectSlot; }
-    // The accessory and model-display lists share this historical selection
-    // byte.  Use this neutral name outside accessory-specific code.
-    std::uint8_t& SelectedObjectSlot() { return SelectedAccessorySlot(); }
-    std::uint8_t SelectedObjectSlot() const { return state.selectedObjectSlot; }
+    std::uint8_t& SelectedAccessorySlot() { return state.selectedAccessorySlot; }
+    std::uint8_t SelectedAccessorySlot() const { return state.selectedAccessorySlot; }
     std::int32_t& DisplayObjectListScrollPosition() {
         return state.displayObjectListScrollPosition;
     }
@@ -592,13 +502,8 @@ public:
     HBITMAP& PanelSpareBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpPanelSpare); }
     HBITMAP& TimelineBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpTimelineStrip); }
     HBITMAP& CurveBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpInterpCurve); }
-    HBRUSH UiBrush(int index) const {
-        // brush handles are kept in 32-bit slots, as in the original state
-        return reinterpret_cast<HBRUSH>(static_cast<std::uintptr_t>(state.brushes[index]));
-    }
-    void SetUiBrush(int index, HBRUSH brush) {
-        state.brushes[index] = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(brush));
-    }
+    HBRUSH UiBrush(int index) const { return state.brushes[index]; }
+    void SetUiBrush(int index, HBRUSH brush) { state.brushes[index] = brush; }
     COLORREF& ThemeColor(UiThemeColor color) {
         return reinterpret_cast<COLORREF&>(state.themeColors[static_cast<int>(color)]);
     }
@@ -763,7 +668,6 @@ public:
     }
     D3DMATRIX& ViewRotationTransform() { return m_runtime.render.viewRotation; }
     const D3DMATRIX& ViewRotationTransform() const { return m_runtime.render.viewRotation; }
-    std::int32_t& ShadowMode() { return state.selfShadowMode; }
     float& ShadowDistance() { return state.selfShadowDistance; }
     float* GravityDirection() { return &GravityX(); }
     std::int32_t& GravityNoise() { return reinterpret_cast<std::int32_t&>(state.gravityNoise); }
@@ -785,6 +689,8 @@ public:
 
     // Main window (0x0047A5B0)
     void*& Hwnd() { return reinterpret_cast<void*&>(state.hwnd); } // 657080
+    bool& ComInitialized() { return m_runtime.platform.comInitialized; }
+    bool& AviInitialized() { return m_runtime.platform.aviInitialized; }
     void*& HInstance() { return m_runtime.platform.instance; }
     // Kinect capture-stage byte (x64 0xA1E14 / x86 0xA0D68; verified to be
     // state.autoRepeat itself: menu 0x124/WM_COMMAND 292 sets it to 1; WM_TIMER 0x65

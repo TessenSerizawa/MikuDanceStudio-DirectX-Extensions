@@ -1,6 +1,5 @@
 #include "effect_engine.h"
-#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "pass_planner.h"
 #include "sas_exec.h"
@@ -8,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include "mikudancestudio/render_backend.hpp" // MIKUDANCESTUDIO_RENDERER selects the backend
 
 namespace {
 template<class T> struct Com {
@@ -20,31 +20,15 @@ struct Window {
         0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ~Window() { if (handle) DestroyWindow(handle); }
 };
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, true);
-    }
-    ~Runtime() {
-        mme::SasSetHostCallbacks({});
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) { mme::g_effectPool->Release(); mme::g_effectPool = nullptr; }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release(); mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
-    }
-};
 struct DrawStats {
     IDirect3DDevice9* device;
     int draws = 0;
     HRESULT firstFailure = S_OK;
     std::set<int> passes;
 };
-long DrawPass(void* opaque, mme::SasEffect* sas, int kind, int index) {
+long DrawPass(void* opaque, mme::SasEffect* sas, mme::SasDraw kind, int index) {
     auto& stats = *static_cast<DrawStats*>(opaque);
-    if (kind != 1) {
+    if (kind != mme::SasDraw::Buffer) {
         std::fprintf(stderr, "Unexpected Draw=Geometry in Ray screen script\n");
         stats.firstFailure = E_NOTIMPL;
         return E_NOTIMPL;
@@ -96,7 +80,7 @@ int main(int argc, char** argv) {
     }
 #define REQUIRE_HR(call) do { const HRESULT result = (call); if (FAILED(result)) { \
     std::fprintf(stderr, "%s failed: 0x%08lX\n", #call, static_cast<unsigned long>(result)); return 1; } } while (0)
-    Runtime runtime(device.p);
+    MmeTestRuntime runtime(device.p);
     std::printf("Compiling and parsing: %s\n", path);
     auto loaded = mme::MmeEngineLoadEffectFile(device.p, path);
     if (!loaded || !loaded->effect || !loaded->sas) {
@@ -128,15 +112,16 @@ int main(int argc, char** argv) {
         stats.passes.clear();
         const size_t logBefore = sas->log.size();
         REQUIRE_HR(device->BeginScene());
-        auto* state = mme::SasCreateRunState(device.p);
-        const bool suspended = mme::SasExecuteTechniqueStep(sas, &technique, device.p, state);
-        hr = sas->runFailed ? E_FAIL : mme::SasResumeTechnique(sas, &technique, device.p, state);
-        mme::SasDestroyRunState(state);
+        mme::SasRunState state(device.p);
+        hr = mme::SasRunTechnique(*sas, technique, device.p, state, mme::SasRunMode::ToExternal);
+        const bool suspended = state.suspended;
+        if (hr == S_OK)
+            hr = mme::SasRunTechnique(*sas, technique, device.p, state);
         REQUIRE_HR(device->EndScene());
         std::printf("Technique %s: suspended=%d, Buffer passes=%zu, hr=0x%08lX, runFailed=%d\n",
             technique.name.c_str(), suspended, stats.passes.size(), static_cast<unsigned long>(hr), sas->runFailed);
         std::fputs(sas->log.c_str() + logBefore, stdout);
-        if (FAILED(hr) || sas->runFailed || FAILED(stats.firstFailure)) return 1;
+        if (hr != S_OK || sas->runFailed || stats.firstFailure != S_OK) return 1;
         Com<IDirect3DSurface9> target, depth;
         REQUIRE_HR(device->GetRenderTarget(0, &target.p));
         REQUIRE_HR(device->GetDepthStencilSurface(&depth.p));

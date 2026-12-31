@@ -1,7 +1,8 @@
 #pragma once
 
 #include "scene_render_fixture.hpp"
-#include "../src/render/fx_slots.hpp"
+#include "mikudancestudio/d3dx_api.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "d3d9_device_fixture.hpp"
 #include "render_numeric_trace.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -33,7 +34,7 @@ struct StandardEffect {
                          static_cast<const char*>(errors->GetBufferPointer()));
         Hr(result, "compile standard effect");
         renderer.effect = effect.p;
-        renderer.postProcessEnabled = 1;
+        renderer.standardEffectAvailable = 1;
         renderer.shaderModel3 = 1;
         renderer.renderTargetWidth = renderer.renderTargetHeight = kSize;
         Hr(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, white.Out(),
@@ -43,7 +44,7 @@ struct StandardEffect {
         Hr(white->LockRect(0, &lock, nullptr, 0), "white lock");
         *static_cast<DWORD*>(lock.pBits) = 0xFFFFFFFF;
         Hr(white->UnlockRect(0), "white unlock");
-        renderer.spriteTexture = white.p;
+        renderer.shadowFallbackTexture = white.p;
         if (shaderModel == 2)
             Hr(effect->SetInt("SKII1", 600), "SM2 R32F constant");
     }
@@ -54,16 +55,16 @@ struct StandardEffect {
                 *slot = nullptr;
             }
         }
-        if (renderer.hdrTexture) {
-            renderer.hdrTexture->Release();
-            renderer.hdrTexture = nullptr;
+        if (renderer.shadowMapTexture) {
+            renderer.shadowMapTexture->Release();
+            renderer.shadowMapTexture = nullptr;
         }
         renderer.backbufferSurface = renderer.depthStencilSurface = nullptr;
     }
     ~StandardEffect() {
         ReleaseTargets();
         renderer.effect = nullptr;
-        renderer.spriteTexture = nullptr;
+        renderer.shadowFallbackTexture = nullptr;
     }
 };
 // The oracle executes the original application ABI. Only this fixture writes
@@ -76,12 +77,8 @@ class OriginalRenderApp {
     }
 
 public:
-    explicit OriginalRenderApp(MMDApp& source, OriginalModel& model) {
+    explicit OriginalRenderApp(MMDApp& source) {
         *state = source.state;
-        for (auto& slot : state->modelSlots)
-            slot = nullptr;
-        state->modelSlots[0] = source.ModelSlot(0) ? model.model.get() : nullptr;
-        state->renderer = model.renderer.get();
         static_assert(offsetof(MMDAppState, reservedLightDirection) ==
                           (sizeof(void*) == 8 ? 0x9F040 : 0x9E174),
                       "original PMM light direction");
@@ -103,23 +100,33 @@ public:
         Put(0xA0674, source.ViewRotationTransform());
 #endif
     }
+    OriginalRenderApp(MMDApp& source, OriginalModel& model) : OriginalRenderApp(source) {
+        for (auto& slot : state->modelSlots)
+            slot = nullptr;
+        state->modelSlots[0] = source.ModelSlot(0) ? model.model.get() : nullptr;
+        state->renderer = model.renderer.get();
+    }
     MMDAppState* State() { return state.get(); }
-    void Shadow(OriginalModel& model, const D3DXMATRIX& view, const D3DXMATRIX& world) {
+    bool UsesSelfShadow() const {
+        const bool active = (state->playbackActive & 1) || static_cast<int>(state->editMode) >= 2;
+        return active && state->selfShadowMode > 0 && (state->selfShadowEnabled & 1);
+    }
+    void Shadow(OriginalPhysicsModule& module, const D3DXMATRIX& view, const D3DXMATRIX& world) {
 #if defined(_M_X64)
         using Call = void (*)(MMDAppState*, const D3DXMATRIX*, const D3DXMATRIX*);
-        model.module.Function<Call>(0xA1030)(state.get(), &view, &world);
+        module.Function<Call>(0xA1030)(state.get(), &view, &world);
 #else
         using Call = void(__thiscall*)(MMDAppState*, D3DMATRIX, D3DMATRIX);
-        model.module.Function<Call>(0x26CD0)(state.get(), view, world);
+        module.Function<Call>(0x26CD0)(state.get(), view, world);
 #endif
     }
-    void Frame(OriginalModel& model, const D3DXMATRIX& world) {
+    void Frame(OriginalPhysicsModule& module, const D3DXMATRIX& world) {
 #if defined(_M_X64)
-        model.module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(0xA1E60)(state.get(),
-                                                                                  &world);
+        const auto draw = UsesSelfShadow() ? 0xA1E60 : 0x9FB20;
+        module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(draw)(state.get(), &world);
 #else
-        model.module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(0x277E0)(state.get(),
-                                                                                   world);
+        const auto draw = UsesSelfShadow() ? 0x277E0 : 0x25D20;
+        module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(draw)(state.get(), world);
 #endif
     }
     D3DMATRIX LightMatrix() const {
@@ -134,9 +141,12 @@ public:
 std::vector<DWORD> ShadowPixels(IDirect3DDevice9* device, IDirect3DSurface9* surface,
                                 const std::filesystem::path& output) {
     Check(surface != nullptr, "shadow surface created");
+    D3DSURFACE_DESC desc{};
+    Hr(surface->GetDesc(&desc), "shadow surface size");
+    Check(desc.Format == D3DFMT_R32F, "expected R32F shadow map");
     Com<IDirect3DSurface9> copy;
-    Hr(device->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_R32F, D3DPOOL_SYSTEMMEM, copy.Out(),
-                                           nullptr),
+    Hr(device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM,
+                                           copy.Out(), nullptr),
        "shadow readback surface");
     Hr(device->GetRenderTargetData(surface, copy.p), "read shadow map");
     if (!output.empty())
@@ -144,10 +154,10 @@ std::vector<DWORD> ShadowPixels(IDirect3DDevice9* device, IDirect3DSurface9* sur
            "save shadow map");
     D3DLOCKED_RECT lock{};
     Hr(copy->LockRect(&lock, nullptr, D3DLOCK_READONLY), "lock shadow map");
-    std::vector<DWORD> result(kSize * kSize);
-    for (UINT y = 0; y < kSize; ++y)
-        std::memcpy(result.data() + kSize * y,
-                    static_cast<const char*>(lock.pBits) + lock.Pitch * y, kSize * 4);
+    std::vector<DWORD> result(size_t(desc.Width) * desc.Height);
+    for (UINT y = 0; y < desc.Height; ++y)
+        std::memcpy(result.data() + size_t(desc.Width) * y,
+                    static_cast<const char*>(lock.pBits) + lock.Pitch * y, desc.Width * 4);
     Hr(copy->UnlockRect(), "unlock shadow map");
     return result;
 }
@@ -226,8 +236,11 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
     if (original) {
         if (!originalState)
             originalState = std::make_unique<OriginalRenderApp>(app, *original);
-        originalState->Shadow(*original, camera, world);
-        image.light = originalState->LightMatrix();
+        if (originalState->UsesSelfShadow())
+            originalState->Shadow(original->module, camera, world);
+        // Each native frame gets a fresh ABI copy. Carry the last light matrix over
+        // when a later key disables the depth pass.
+        image.light = app.LightViewProjection() = originalState->LightMatrix();
         // The native entry draws one turn; the original frame driver owns
         // the repeat loop and decrements the host counter before each call.
         auto* repeat =
@@ -237,17 +250,21 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
         while (*repeat > 0) {
             Check(++turns < 32, "native MME render pass convergence");
             --*repeat;
-            originalState->Frame(*original, world);
+            originalState->Frame(original->module, world);
         }
         Check(turns > 0, "native frame driver must execute at least one turn");
     } else {
-        RenderShadowMap(&app, &world._11);
+        if (UseEffectModelRenderer(&app))
+            RenderShadowMap(&app, {world, camera});
         image.light = app.LightViewProjection();
         unsigned passes = 0;
         while (app.state.renderPassCount > 0) {
             Check(++passes < 32, "MME render pass convergence");
             --app.state.renderPassCount;
-            RenderModelsEffect(&app, &world._11);
+            if (UseEffectModelRenderer(&app))
+                RenderModelsEffect(&app, world);
+            else
+                RenderModelsFixed(&app, world);
         }
     }
     Hr(mikudancestudio::mme::EndScene(&app, f.device), "effect end scene");
@@ -293,6 +310,7 @@ struct RecoveryDevice : SnapshotDeviceFixture {
     MMDApp& app;
     unsigned presents = 0, polls = 0, resets = 0;
     bool injectLoss = false;
+    bool failNextReset = false;
     HRESULT resetResult = E_PENDING;
     RecoveryDevice(Fixture& f) : SnapshotDeviceFixture(f.device), app(*f.app) {}
     HRESULT STDMETHODCALLTYPE Present(const RECT* source, const RECT* destination, HWND window,
@@ -310,8 +328,14 @@ struct RecoveryDevice : SnapshotDeviceFixture {
         Check(!app.CaptureTexture() && !app.AviBackgroundTexture() && !app.AviBackgroundSurface() &&
                   !app.CaptureRenderTarget() && !app.CaptureSystemSurface() && !r->captureSurface &&
                   !r->backbufferSurface && !r->depthStencilSurface && !r->shadowSurface &&
-                  !r->hdrTexture && !r->shadowDepthSurface,
+                  !r->shadowMapTexture && !r->shadowDepthSurface,
               "resources released before Reset");
+        if (failNextReset) {
+            failNextReset = false;
+            Check(!PostDeviceReset(&app), "ignore reentrant Reset during message dispatch");
+            parameters->BackBufferWidth = parameters->BackBufferHeight = 0;
+            return resetResult = D3DERR_DEVICELOST;
+        }
         resetResult = real->Reset(parameters);
         return resetResult;
     }
@@ -437,7 +461,7 @@ void AssignOffscreenEffect(Fixture& f) {
 
 std::vector<DWORD> CheckOffscreen(Fixture& f) {
     auto* model =
-        ::mme::MmeFindOrCreateModelEntry(reinterpret_cast<std::uintptr_t>(f.app->ModelSlot(0)));
+        ::mme::MmeGetContext()->findModel(reinterpret_cast<std::uintptr_t>(f.app->ModelSlot(0)));
     auto* binding = ::mme::MmeActiveModelBinding(model);
     Check(binding && binding->sas && !::mme::SasHadErrors(binding->sas), "offscreen binding");
     unsigned targets = 0;
@@ -451,7 +475,7 @@ std::vector<DWORD> CheckOffscreen(Fixture& f) {
         Hr(f.device->CreateOffscreenPlainSurface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
                                                  copy.Out(), nullptr),
            "offscreen readback");
-        Hr(f.device->GetRenderTargetData(resource.surface, copy.p), "offscreen copy");
+        Hr(f.device->GetRenderTargetData(resource.surface.Get(), copy.p), "offscreen copy");
         D3DLOCKED_RECT lock{};
         Hr(copy->LockRect(&lock, nullptr, D3DLOCK_READONLY), "offscreen lock");
         std::set<DWORD> colors;
@@ -522,7 +546,7 @@ void VerifyReset(Fixture& f, StandardEffect& effect, const D3DXMATRIX& view,
     Check(antialias == FALSE, "Reset restores unchecked antialiasing menu state");
     for (int i = 0; i < 3; ++i)
         Check(app.RecentFile(i)[0] == 0, "reset clears three recent paths");
-    Check(r.shadowSurface == nullptr && r.hdrTexture == nullptr, "shadow targets recreated lazily");
+    Check(r.shadowSurface == nullptr && r.shadowMapTexture == nullptr, "shadow targets recreated lazily");
     const auto after = Draw(f, effect, view, projection, world, output, prefix + "_after");
     if (requireIdentical)
         SameImage(before, after, "production Reset changed the effect frame");
@@ -539,6 +563,29 @@ void VerifyReset(Fixture& f, StandardEffect& effect, const D3DXMATRIX& view,
     Check(device.presents == 1 && device.polls == 3 && device.resets == resets + 1,
           "frame driver recovery sequence");
     Hr(device.resetResult, "frame driver real Reset");
+
+    device.failNextReset = true;
+    const auto requested = pp;
+    strcpy_s(app.RecentFile(0), 256, "pending");
+    Check(!PostDeviceReset(&app) && app.ResetState() == DeviceResetState::Pending &&
+              pp.BackBufferWidth == requested.BackBufferWidth &&
+              pp.BackBufferHeight == requested.BackBufferHeight && app.RecentFile(0)[0],
+          "failed Reset preserves the requested size and defers completion");
+    device.injectLoss = false;
+    device.polls = 0;
+    FrameDriver(&app);
+    FrameDriver(&app);
+    Check(device.polls == 2 && device.presents == 1 && device.resets == resets + 2 &&
+              !r.shadowMapTexture && !r.backbufferSurface,
+          "lost device skips drawing and Present while awaiting retry");
+    FrameDriver(&app);
+    Check(device.polls == 3 && device.presents == 2 && device.resets == resets + 3 &&
+              app.ResetState() == DeviceResetState::Ready && !app.RecentFile(0)[0],
+          "frame driver resumes after a successful retry");
+    Hr(device.resetResult, "retried production Reset");
+    // The resumed frame caches owned swap-chain references. Draw borrows its own targets.
+    ReleaseResource(r.backbufferSurface);
+    ReleaseResource(r.depthStencilSurface);
     app.PlaybackActive() = 1;
     const auto recovered = Draw(f, effect, view, projection, world, output, prefix + "_recovered");
     if (requireIdentical)

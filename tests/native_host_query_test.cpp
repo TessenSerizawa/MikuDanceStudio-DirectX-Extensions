@@ -97,6 +97,8 @@ void CompareQueries(MMDApp& app, NativeMmdQueries& native) {
             D3DMATERIAL9 n{};
             native.Call<D3DMATERIAL9*>("ExpGetPmdMaterial", &n, i, subset);
             Equal(p, n, "ExpGetPmdMaterial");
+            if (subset < 0)
+                continue;
             const auto a = ExpGetAcsMaterial(i, subset);
             native.Call<D3DMATERIAL9*>("ExpGetAcsMaterial", &n, i, subset);
             Equal(a, n, "ExpGetAcsMaterial");
@@ -136,6 +138,7 @@ int Run(const std::filesystem::path& original) {
 #endif
     NativeMmdQueries native(module);
     auto app = std::make_unique<MMDApp>();
+    app->state = {};
     auto renderer = std::make_unique<D3DRenderer>();
     app->Renderer() = renderer.get();
     g_Block = app.get();
@@ -144,7 +147,8 @@ int Run(const std::filesystem::path& original) {
     std::array<mdl::BoneRecord, 2> bones{};
     std::array<mdl::MorphRecord, 2> morphs{};
     std::array<mdl::ModelMaterialRecord, 3> materials{};
-    std::array<D3DMATERIAL9, 3> accessoryMaterials{};
+    // The native signed subset test also accepts -1. Keep that probe inside the fixture.
+    std::array<D3DMATERIAL9, 4> accessoryMaterials{};
     mdl::AccessoryRecord before{}, after{};
     for (auto* model : {first.get(), last.get()}) {
         model->boneTable = bones.data();
@@ -176,7 +180,7 @@ int Run(const std::filesystem::path& original) {
     wcscpy_s(first->path, L"C:\\models\\first.pmx");
     wcscpy_s(last->path, L"C:\\models\\\x65E5\x672C\x8A9E.pmd");
     for (auto* accessory : {&before, &after}) {
-        accessory->materials = accessoryMaterials.data();
+        accessory->materials = accessoryMaterials.data() + 1;
         accessory->materialCount = 2;
         accessory->parentModel = 3;
         accessory->parentBone = 1;
@@ -200,6 +204,11 @@ int Run(const std::filesystem::path& original) {
     app->AccessorySlot(254) = &after;
     app->state.currentFrame = 37;
     app->state.englishUI = 1;
+    native.Sync(*app);
+    D3DMATERIAL9 preceding{};
+    native.Call<D3DMATERIAL9*>("ExpGetAcsMaterial", &preceding, 0, -1);
+    Equal(preceding, accessoryMaterials.front(), "native negative subset");
+    Equal(ExpGetAcsMaterial(0, -1), D3DMATERIAL9{}, "guarded negative subset");
     // Keep active-pointer packing independent of pass/repeat values.
     for (int split : {0, 1, 2, 9}) {
         app->AccessoryRenderSplitOrder() = split;
@@ -212,6 +221,19 @@ int Run(const std::filesystem::path& original) {
             CompareQueries(*app, native);
         }
     }
+    std::swap(before.order, after.order);
+    app->AccessoryRenderSplitOrder() = 1;
+    for (auto* accessory : {&before, &after}) {
+        app->ActiveRenderObject() = accessory;
+        accessory->currentMaterial = 0;
+        CompareQueries(*app, native);
+    }
+    before.parentModel = -1;
+    after.parentModel = kModelSlotCount - 1;
+    after.scale = -.125f;
+    after.position[2] = 13.125f;
+    after.rotation[0] = -.03f;
+    CompareQueries(*app, native);
     app->state.playbackActive = 1;
     app->state.playbackCursorSeconds = 1.234567f;
     CompareQueries(*app, native);

@@ -93,7 +93,7 @@ void ForgetDeletedModels(MMDApp* app) {
 
 bool Sortable(const mdl::ModelRecord* model) {
     // Additive models look the same in any order.
-    return model->loadComplete != 0 && model->postLoadFlag2 == 0 && model->materials != nullptr &&
+    return model->loadComplete != 0 && model->additiveBlend == 0 && model->materials != nullptr &&
            model->indices != nullptr && model->boneTable != nullptr &&
            (model->physicsMode == 2 ? model->pmxVertices != nullptr : model->rawVertices != nullptr);
 }
@@ -104,10 +104,7 @@ bool SphereFile(const wchar_t* path) {
 }
 
 IDirect3DTexture9* CachedTexture(D3DRenderer* renderer, const wchar_t* path) {
-    for (int i = 0; i < 10000 && renderer->resourcePool[i].heapBuffer != nullptr; ++i)
-        if (wcscmp(static_cast<const wchar_t*>(renderer->resourcePool[i].heapBuffer), path) == 0)
-            return reinterpret_cast<IDirect3DTexture9*>(renderer->resourcePool[i].comObject);
-    return nullptr;
+    return renderer->FindTexture(path);
 }
 
 // Reads the texture where the material's triangles use it: an atlas holds

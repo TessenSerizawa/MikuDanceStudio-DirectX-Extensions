@@ -1,6 +1,9 @@
-#include "scene_fixture.hpp"
-#include "original_physics_module.hpp"
+#include <omp.h>
+#include "original_camera.hpp"
+#include "native_mmd_queries.hpp"
+#include "../src/model/accessory_transform.hpp"
 #include "physics_tolerance.hpp"
+#include "../src/window/window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/math_runtime.hpp"
 #include "btBulletDynamicsCommon.h"
@@ -9,6 +12,7 @@
 #include "BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolver.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <functional>
 #include <intrin.h>
@@ -25,13 +29,12 @@ extern bool matrixToEulerXYZ(const btMatrix3x3&, btVector3&);
 
 namespace mikudancestudio {
 extern float g_CatchupDtBudget;
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
 }
 namespace {
 constexpr float kStep = 1.0f / 60.0f;
 btVector3 FixtureGravity() {
     float direction[3] = {0, -1, 0};
-    d3dx::Get().vec3Normalize(direction, direction);
+    d3dx::Api::vec3Normalize(direction, direction);
     return btVector3((direction[0] * 9.8f) * 10.0f, (direction[1] * 9.8f) * 10.0f,
                      (direction[2] * 9.8f) * 10.0f);
 }
@@ -239,6 +242,27 @@ void SeedMotion(mdl::ModelRecord& model) {
     model.maxFrame = 120;
 }
 
+void CaptureBones(Sample& sample, const mdl::ModelRecord& model) {
+    for (unsigned i = 0; i < model.boneCount; ++i) {
+        sample.Section("bone[" + std::to_string(i) + "]");
+        const auto& bone = model.boneTable[i];
+        sample.ObserveBonePose("bone[" + std::to_string(i) + "]", bone.matInit);
+        sample.Floats(bone.matInit, 16);
+        sample.Floats(bone.matLocal, 16);
+        sample.Floats(bone.ikBackup, 7);
+        sample.flags.push_back(bone.physicsDisabled);
+    }
+}
+
+void WriteBoneFrame(std::ostream& output, int frame, const mdl::ModelRecord& model) {
+    for (unsigned i = 0; i < model.boneCount; ++i) {
+        output << frame << ',' << i;
+        for (float value : model.boneTable[i].matInit)
+            output << ',' << value;
+        output << '\n';
+    }
+}
+
 Sample Capture(mdl::ModelRecord& model, bool original = false) {
     Sample sample;
     for (unsigned i = 0; i < model.rigidCount; ++i) {
@@ -263,15 +287,7 @@ Sample Capture(mdl::ModelRecord& model, bool original = false) {
         sample.flags.insert(sample.flags.end(),
                             {rigid.mode, body.getCollisionFlags(), body.getActivationState()});
     }
-    for (unsigned i = 0; i < model.boneCount; ++i) {
-        sample.Section("bone[" + std::to_string(i) + "]");
-        const auto& bone = model.boneTable[i];
-        sample.ObserveBonePose("bone[" + std::to_string(i) + "]", bone.matInit);
-        sample.Floats(bone.matInit, 16);
-        sample.Floats(bone.matLocal, 16);
-        sample.Floats(bone.ikBackup, 7);
-        sample.flags.push_back(bone.physicsDisabled);
-    }
+    CaptureBones(sample, model);
     for (unsigned i = 0; i < model.jointCount; ++i) {
         sample.Section("jointStretch[" + std::to_string(i) + "]");
         const auto& joint = model.jointTable[i];
@@ -350,7 +366,7 @@ bool Compare(const Sample& a, const Sample& b, int frame, const char* stage, flo
         }
     }
     for (std::size_t i = 0; i < a.values.size(); ++i) {
-        if (std::fabs(a.values[i] - b.values[i]) > tolerance) {
+        if (!(std::fabs(a.values[i] - b.values[i]) <= tolerance)) {
             std::fprintf(
                 stderr,
                 "FIRST DIFFERENCE frame=%d stage=%s field=%s port=%.9g reference=%.9g delta=%.9g\n",
@@ -467,11 +483,12 @@ struct TrajectoryComparison {
         }
     }
     bool Passed() const { return !firstPoseOutsideTolerance && flagDifferences == 0; }
-    void Report(const std::filesystem::path& path, int frames) const {
+    void Report(const std::filesystem::path& path, int frames, bool fromFiles = false) const {
         std::ostringstream output;
         output
             << std::setprecision(9) << "{\n  \"frames\": " << frames
-            << ",\n  \"oracle_math\": \"original_vc90\",\n  \"pose_tolerance\": {\"position_units\":"
+            << ",\n  \"oracle_math\": \"" << (fromFiles ? "bone_files" : "original_vc90")
+            << "\",\n  \"pose_tolerance\": {\"position_units\":"
             << tolerance.position << ",\"rotation_degrees\":" << tolerance.rotationDegrees << "}"
             << ",\n  \"within_tolerance\": " << (Passed() ? "true" : "false")
             << ",\n  \"raw_absolute_tolerance\": " << rawTolerance
@@ -483,8 +500,8 @@ struct TrajectoryComparison {
                 return;
             }
             output << "{\"frame\":" << difference->frame << ",\"field\":\"" << difference->field
-                   << "\",\"port\":" << difference->port
-                   << ",\"original\":" << difference->reference << "}";
+                   << (fromFiles ? "\",\"left\":" : "\",\"port\":") << difference->port
+                   << (fromFiles ? ",\"right\":" : ",\"original\":") << difference->reference << "}";
         };
         writeFirst("first_difference", first);
         writeFirst("first_outside_raw_tolerance", firstOutsideTolerance);
@@ -536,6 +553,48 @@ struct TrajectoryComparison {
         }
     }
 };
+
+bool CompareBoneFiles(const std::filesystem::path& left, const std::filesystem::path& right) {
+    std::ifstream first(left), second(right);
+    Check(first.good() && second.good(), "open both bone trajectories");
+    TrajectoryComparison comparison;
+    std::string a, b;
+    int frame = -1, nextBone = 0;
+    const auto read = [](const std::string& line, int& frame, int& index) {
+        std::istringstream input(line);
+        char comma;
+        Check((input >> frame >> comma >> index) && comma == ',', "invalid frame or bone index");
+        float matrix[16];
+        for (float& value : matrix)
+            Check((input >> comma >> value) && comma == ',' && std::isfinite(value),
+                  "invalid bone matrix");
+        Check((input >> std::ws).eof(), "unexpected bone matrix fields");
+        Sample sample;
+        const auto field = "bone[" + std::to_string(index) + "]";
+        sample.Section(field);
+        sample.ObserveBonePose(field, matrix);
+        sample.Floats(matrix, 16);
+        return sample;
+    };
+    while (std::getline(first, a)) {
+        Check(bool(std::getline(second, b)), "second bone trajectory ends early");
+        int f, g, i, j;
+        const auto lhs = read(a, f, i);
+        const auto rhs = read(b, g, j);
+        Check(f == g && i == j, "mismatched frame or bone index");
+        if (f == frame + 1) {
+            ++frame;
+            nextBone = 0;
+        }
+        Check(frame >= 0 && f == frame && i == nextBone, "unordered trajectory");
+        ++nextBone;
+        comparison.Add(lhs, rhs, frame);
+    }
+    Check(frame >= 0 && first.eof() && !std::getline(second, b) && second.eof(),
+          "empty or mismatched bone trajectories");
+    comparison.Report({}, frame + 1, true);
+    return comparison.Passed();
+}
 
 #if defined(_M_X64)
 struct ContactResult : btDiscreteCollisionDetectorInterface::Result {
@@ -893,58 +952,50 @@ struct WorldStageProbe {
         active.erase(std::find(active.begin(), active.end(), this));
     }
 };
-struct ReferenceScene {
-    OriginalPhysicsModule& module;
-    PhysicsScene scene{};
-    std::unique_ptr<D3DRenderer> renderer = std::make_unique<D3DRenderer>();
-    std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
-    using ModelCall = void (*)(mdl::ModelRecord*);
-    using PoseCall = void (*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
-    using SeekCall = void (*)(mdl::ModelRecord*, std::uint32_t, int);
-    bool ready = false;
-    explicit ReferenceScene(OriginalPhysicsModule& binary, Fixture& port,
-                            const std::filesystem::path& path)
-        : module(binary) {
-        renderer->device = port.device;
-        renderer->postProcessEnabled = 1;
-        auto crt = GetModuleHandleW(L"msvcr90.dll");
-        const auto locale = reinterpret_cast<_locale_t (*)(int, const char*)>(
-            GetProcAddress(crt, "_create_locale"));
-        for (auto& value : renderer->localeTable)
-            value = locale(LC_ALL, "Japanese_Japan.932");
-        Check(
-            module.Function<bool (*)(PhysicsScene*, D3DRenderer*)>(0x27B0)(&scene, renderer.get()),
-            "construct original physics world");
-        module.Function<ModelCall>(0xA9610)(model.get());
-        std::array<wchar_t, 32768> paths{};
-        using LoadCall = bool (*)(mdl::ModelRecord*, HWND, const wchar_t*, D3DRenderer*,
-                                  unsigned char, unsigned char, PhysicsScene*, void*);
-        const auto cwd = std::filesystem::current_path();
-        ready = module.Function<LoadCall>(0xB2670)(model.get(), port.window, path.c_str(),
-                                                   renderer.get(), 0, 1, &scene, paths.data());
-        std::filesystem::current_path(cwd);
-        Check(ready, "load PMX with original parser");
-        std::printf("original PMX loaded: bones=%u rigids=%u joints=%u\n", model->boneCount,
-                    model->rigidCount, model->jointCount);
-        std::fflush(stdout);
-    }
-    ~ReferenceScene() {
-        // The original allocator owns all of these objects.
-        if (ready)
-            module.Function<ModelCall>(0xA8D50)(model.get());
-        module.Function<void (*)(PhysicsScene*)>(0x2580)(&scene);
-        const auto freeLocale = reinterpret_cast<void (*)(_locale_t)>(
-            GetProcAddress(GetModuleHandleW(L"msvcr90.dll"), "_free_locale"));
-        for (auto value : renderer->localeTable)
-            if (value)
-                freeLocale(value);
-    }
+#endif
+
+struct ReferenceScene : OriginalModel {
+    using ModelCall = void(__thiscall*)(mdl::ModelRecord*);
+    static constexpr bool x64 = sizeof(void*) == 8;
+
+    ReferenceScene(OriginalPhysicsModule& binary, Fixture& port, const std::filesystem::path& path)
+        : OriginalModel(binary, port, path, 1, true) {}
+
+    std::unique_ptr<OriginalModel> parent;
+
     void Seek(int frame, int mode) {
-        module.Function<SeekCall>(0xCBD90)(model.get(), static_cast<std::uint32_t>(frame), mode);
+        if (parent)
+            parent->Calls().Seek(frame, mode);
+        Calls().Seek(frame, mode);
     }
     void Mode(int mode) {
-        module.Function<void (*)(mdl::ModelRecord*, int)>(0xC2EE0)(model.get(), mode);
+        using SetMode = void(__thiscall*)(mdl::ModelRecord*, int);
+        module.Function<SetMode>(x64 ? 0xC2EE0 : 0xB2210)(model.get(), mode);
     }
+    void CompareFrame(TrajectoryComparison& comparison, mdl::ModelRecord& port, const Sample& sample,
+                      int frame) {
+#if defined(_M_X64)
+        comparison.Add(sample, Capture(*model, true), frame);
+#else
+        // The VC9 constraint layout differs. Compare the common rigid transforms and bone poses.
+        const auto poses = [](const mdl::ModelRecord& model) {
+            Sample result;
+            for (unsigned i = 0; i < model.rigidCount; ++i) {
+                const auto& rigid = model.rigidTable[i];
+                const auto& world = rigid.body->getWorldTransform();
+                const auto name = "rigid[" + std::to_string(i) + "]";
+                result.Section(name);
+                result.ObserveRigidPose(name, world);
+                result.Transform(world);
+                result.flags.push_back(rigid.mode);
+            }
+            CaptureBones(result, model);
+            return result;
+        };
+        comparison.Add(poses(port), poses(*model), frame);
+#endif
+    }
+#if defined(_M_X64)
     void CompareRows(mdl::ModelRecord& port, int frame) {
         for (unsigned index = 0; index < model->jointCount; ++index) {
             auto rows = [](btTypedConstraint* constraint, std::size_t size, bool original) {
@@ -1003,13 +1054,23 @@ struct ReferenceScene {
                     rows(scene.world->getConstraint(index), 1456, true), frame, stage.c_str(), 0);
         }
     }
+#endif
+    void Sync() { module.Function<ModelCall>(x64 ? 0xC31D0 : 0xB22F0)(model.get()); }
+    void Reseat() { module.Function<ModelCall>(x64 ? 0xC45D0 : 0xB3460)(model.get()); }
+    void Readback() { module.Function<ModelCall>(x64 ? 0xC3470 : 0xB25D0)(model.get()); }
     void Frame(int mode, bool settle, bool moved,
                const std::function<void(const char*)>& observe = {}) {
         mdl::ModelRecord* models[kModelSlotCount]{};
         models[0] = model.get();
+        if (parent)
+            models[7] = parent->model.get();
         auto pose = [&](int after, int source) {
-            module.Function<ModelCall>(0xBD780)(model.get());
-            module.Function<PoseCall>(0xB9F70)(model.get(), after, models, source);
+            if (parent) {
+                parent->Calls().Morph();
+                parent->Calls().Pose(after, models, source);
+            }
+            Calls().Morph();
+            Calls().Pose(after, models, source);
             if (observe)
                 observe(after ? "pose1" : "pose0");
         };
@@ -1018,7 +1079,7 @@ struct ReferenceScene {
         // deterministic gravity, and has no accessory/physics dialog open.
         if (mode >= 1 && mode <= 3) {
             scene.world->setGravity(FixtureGravity());
-            module.Function<ModelCall>(0xC31D0)(model.get());
+            Sync();
             if (observe)
                 observe("sync");
             scene.world->stepSimulation(kStep, 10, kStep);
@@ -1031,7 +1092,7 @@ struct ReferenceScene {
             }
             if (settle) {
                 for (int i = 0; i < 3; ++i) {
-                    module.Function<ModelCall>(0xC45D0)(model.get());
+                    Reseat();
                     if (observe)
                         observe("reseat");
                     scene.world->stepSimulation(kStep, 10, kStep);
@@ -1039,20 +1100,366 @@ struct ReferenceScene {
                         observe("settle step");
                 }
             }
-            module.Function<ModelCall>(0xC3470)(model.get());
+            Readback();
             if (observe)
                 observe("readback");
         }
         pose(1, mode);
     }
 };
-#endif
+
+void ConfigurePlayback(MMDApp& app) {
+    app.CameraMode() = 0;
+    app.PlaybackActive() = 1;
+    app.state.messageSeen = 1;
+    app.PhysicsResetPending() = 0;
+    app.GravityMagnitude() = 9.8f;
+    app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
+    app.GravityDirection()[1] = -1;
+}
+
+float CompareDeformedBuffer(const std::vector<unsigned char>& actual,
+                            const std::vector<unsigned char>& expected, std::size_t stride,
+                            std::size_t motionBytes) {
+    Check(!actual.empty() && actual.size() == expected.size() && actual.size() % stride == 0,
+          "skin buffer size");
+    float maximum = 0;
+    for (std::size_t vertex = 0; vertex < actual.size(); vertex += stride) {
+        const auto* a = actual.data() + vertex;
+        const auto* b = expected.data() + vertex;
+        for (std::size_t offset = 0; offset < motionBytes; offset += sizeof(float)) {
+            float x, y;
+            std::memcpy(&x, a + offset, sizeof(x));
+            std::memcpy(&y, b + offset, sizeof(y));
+            const float delta = std::abs(x - y);
+            Check(delta <= TrajectoryComparison::rawTolerance, "deformed position or normal");
+            maximum = std::max(maximum, delta);
+        }
+        Check(std::memcmp(a + motionBytes, b + motionBytes, stride - motionBytes) == 0,
+              "deformed UV or outline color");
+    }
+    return maximum;
+}
+
+void SeedParentMotion(mdl::ModelRecord& child, mdl::ModelRecord& parent) {
+    Check(child.boneOrderCount > 1 && child.ikChainCount == 1 && parent.boneCount == 2 &&
+              !parent.rigidCount,
+          "external parent fixture layout");
+    auto& base = parent.boneKeys[1];
+    auto& end = parent.boneKeys[parent.boneCount];
+    end = base;
+    end.allocated = 1;
+    end.previous = 1;
+    end.frame = parent.maxFrame = 48;
+    end.position[0] = .5f;
+    base.next = parent.boneCount;
+
+    auto* keys = child.displayKeys;
+    keys[0].next = 1;
+    keys[1].frame = 12;
+    keys[1].allocated = keys[1].visible = 1;
+    keys[1].next = 2;
+    mdl::SelectorStates(keys[1])[0] = {7, 1};
+    mdl::IkStates(keys[1])[0] = 1;
+    keys[2].previous = 1;
+    keys[2].frame = 49;
+    keys[2].allocated = keys[2].visible = 1;
+    mdl::SelectorStates(keys[2])[0] = {-1, 0};
+    mdl::IkStates(keys[2])[0] = 0;
+}
+
+void AttachCameraAndAccessory(Fixture& fixture) {
+    auto& app = *fixture.app;
+    auto& key = app.CameraKeys()[0];
+    key.parentModel = 0;
+    key.parentBone = 6;
+    key.eye[0] = .75f;
+    key.eye[2] = -45;
+    key.target[1] = .125f;
+    const auto path = fixture.directory / L"attached.x";
+    WriteAccessory(path);
+    auto& accessory = AddFixtureAccessory(fixture, 3, path, "attached");
+    accessory.parentModel = 0;
+    accessory.parentBone = 6;
+    accessory.position[1] = 1.25f;
+    accessory.rotation[2] = -.15f;
+    accessory.scale = .375f;
+    accessory.visible = 1;
+    app.SelectedAccessorySlot() = 3;
+    fixture.Pick(panel::kAccessoryCombo, 0);
+    RegisterAccessoryKey(&app, 0, 3);
+}
+
+// Give both cameras the same PMM inputs and independent poses from the two solvers.
+void CheckAttachedView(MMDApp& app, ReferenceScene& ref, NativeMmdQueries& queries) {
+    auto original = std::make_unique<MMDApp>();
+    original->state = app.state;
+    original->SceneLight() = app.SceneLight();
+    original->ModelSlot(0) = ref.model.get();
+    original->ModelSlot(7) = ref.parent->model.get();
+    std::memcpy(original->state.reservedLightDirection, app.LightDirection(), sizeof(float) * 3);
+    const auto frame = SetupFrameWorldTransform(&app);
+    ApplyOriginalCamera(ref.module, *original);
+    auto compare = [](const D3DMATRIX& actual, const D3DMATRIX& expected, const char* what) {
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 4; ++col)
+                Near(actual.m[row][col], expected.m[row][col], what);
+    };
+    D3DMATRIX world{}, view{}, placement{};
+    auto* device = original->Renderer()->device;
+    Hr(device->GetTransform(D3DTS_WORLD, &world), "read original attached world");
+    Hr(device->GetTransform(D3DTS_VIEW, &view), "read original attached view");
+    compare(frame.world, world, "camera after simulation");
+    compare(frame.view, view, "view after simulation");
+    queries.Sync(*original);
+    queries.Call<D3DMATRIX*>("ExpGetAcsWorldMat", &placement, 0);
+    compare(AccessoryWorldMatrix(app, *app.AccessorySlot(3)), placement,
+            "accessory after simulation");
+}
+
+void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
+    Fixture fixture(true);
+    Check(fixture.ready, "D3D9 fixture unavailable");
+    const auto path = fixture.directory / L"deformation.pmx";
+    WriteComplexModel(path, true, true);
+    auto& app = *fixture.app;
+    auto& child = fixture.LoadModelFile(path, 0, parented ? 1 : 0);
+    ReferenceScene ref(binary, fixture, path);
+    auto& native = *ref.model;
+    SeedMotion(child);
+    SeedMotion(native);
+    std::unique_ptr<NativeMmdQueries> queries;
+    if (parented) {
+        const auto parentPath = fixture.directory / L"parent.pmd";
+        WriteModel(parentPath);
+        auto& parent = fixture.LoadModelFile(parentPath, 7, 2);
+        child.comboSelIndex2 = 2;
+        parent.comboSelIndex2 = 1;
+        SeedParentMotion(child, parent);
+        ref.parent = std::make_unique<OriginalModel>(binary, fixture, parentPath, 1, true);
+        SeedParentMotion(native, *ref.parent->model);
+        fixture.Pick(panel::kMainComboModel, 1);
+        ApplyModelComboSelection(&app);
+        AttachCameraAndAccessory(fixture);
+        fixture.Save(L"parented.pmm");
+        fixture.Reload(L"parented.pmm");
+        Check(app.ModelSlot(0) && app.ModelSlot(7) && app.ModelSlot(0)->comboSelIndex == 1 &&
+                  app.ModelSlot(7)->comboSelIndex == 2 && app.ModelSlot(0)->comboSelIndex2 == 2 &&
+                  app.ModelSlot(7)->comboSelIndex2 == 1,
+              "PMM restores separate draw and calculation orders");
+        ReloadModels(&app);
+        ApplyAccessoryTrack(&app, 3);
+        const auto* accessory = app.AccessorySlot(3);
+        Check(app.CameraParentModel() == 0 && app.CameraParentBone() == 6 &&
+                  app.CameraPositionZ() == -45 && accessory && accessory->parentModel == 0 &&
+                  accessory->parentBone == 6 && accessory->scale == .375f &&
+                  accessory->position[1] == 1.25f && accessory->rotation[2] == -.15f,
+              "PMM restores camera and accessory on the simulated bone");
+        queries = std::make_unique<NativeMmdQueries>(binary);
+    }
+    auto& port = *app.ModelSlot(0);
+    ConfigurePlayback(app);
+    app.CameraMode() = parented;
+    app.CameraFov() = 30;
+    app.CameraDistance() = -45;
+    D3DXMATRIX world;
+    D3DXMatrixIdentity(&world);
+    omp_set_num_threads(1);
+
+    for (auto* model : {&port, &native}) {
+        Check(model->vertexCount == 3 && model->boneCount == 7 && model->morphCount == 4 &&
+                  model->pmxAdditionalUvCount == 1,
+              "deformation fixture layout");
+        // Keep the leg IK on two vertices and skin the morphed vertex to both dynamic bones.
+        auto& vertex = model->pmxVertices[1];
+        vertex.bone[0] = 5;
+        vertex.bone[1] = 6;
+    }
+    struct Frame {
+        int cursor;
+        int mode;
+        bool settle;
+        float group;
+        float uv;
+    };
+    constexpr Frame frames[] = {
+        {0, 0, false, 0.f, 0.f},      {24, 0, false, .625f, -.375f},
+        {48, 1, true, .75f, .5f},    {49, 1, false, -.375f, .25f},
+        {12, 1, true, .125f, -.5f},  {0, 0, false, 0.f, 0.f},
+    };
+    TrajectoryComparison comparison;
+    int previousMode = -1;
+    for (const auto& frame : frames) {
+        if (frame.mode != previousMode) {
+            CmdViewMenu(&app, fixture.window,
+                        frame.mode ? MDS_CMD_PHYSICS_ALWAYS : MDS_CMD_PHYSICS_DISABLED);
+            ref.Mode(frame.mode);
+            previousMode = frame.mode;
+        }
+        if (parented)
+            SeekModelFrame(*app.ModelSlot(7), frame.cursor, frame.mode);
+        SeekModelFrame(port, frame.cursor, frame.mode);
+        ref.Seek(frame.cursor, frame.mode);
+        if (parented) {
+            const auto& link = port.boneOrderTable[0];
+            const auto& expected = native.boneOrderTable[0];
+            const bool attached = frame.cursor >= 12 && frame.cursor < 49;
+            Check(link.linkedModel == (attached ? 7 : -1) &&
+                      link.linkedModel == expected.linkedModel &&
+                      link.linkedBone == expected.linkedBone &&
+                      link.windowStart == expected.windowStart &&
+                      link.windowEnd == expected.windowEnd &&
+                      port.ikChains[0].enabled == native.ikChains[0].enabled &&
+                      port.ikChains[0].enabled == (frame.cursor < 49),
+                  "PMM parent interval and IK after seek");
+        }
+        for (auto* model : {&port, &native}) {
+            model->morphs[2].value = frame.group;
+            model->morphs[3].value = frame.uv;
+        }
+        app.PhysicsResetPending() = frame.settle;
+        app.state.physicsBodiesMoved = 0;
+        g_CatchupDtBudget = kStep;
+        PhysicsFrame(&app, 0);
+        ref.Frame(frame.mode, frame.settle, false);
+        if (parented) {
+            SameRenderModel(*app.ModelSlot(7), *ref.parent->model);
+            if (frame.cursor == 48) {
+                const auto& root = port.boneTable[0];
+                Near(root.matInit[12], root.matLocal[12] + .5f, "parent motion reaches child root");
+            }
+        }
+
+        UpdateModelVertexBuffers(&app, &port, &world._11);
+        ref.Skin(app, world);
+        const auto main = Buffer(port.vertexBuffer);
+        const auto edges = Buffer(port.vertexBuffer2);
+        const auto nativeMain = Buffer(native.vertexBuffer);
+        const auto nativeEdges = Buffer(native.vertexBuffer2);
+        ref.CompareFrame(comparison, port, Capture(port), frame.cursor);
+        Check(comparison.Passed(), "deformation physics pose");
+        const float vertexDelta =
+            CompareDeformedBuffer(main, nativeMain, sizeof(mdl::SkinnedVertex<1>),
+                                  offsetof(mdl::SkinnedVertexBase, uv));
+        const float edgeDelta = CompareDeformedBuffer(edges, nativeEdges, sizeof(mdl::EdgeVertex),
+                                                       offsetof(mdl::EdgeVertex, diffuse));
+        if (frame.mode == 0) {
+            SameRenderModel(port, native);
+            Check(main == nativeMain && edges == nativeEdges, "deformation without physics");
+        } else {
+            // Replay just the skinning pass with identical bone matrices on both sides.
+            OriginalModelCalls{binary, &port, app.Renderer()}.Skin(app, world);
+            Check(main == Buffer(port.vertexBuffer) && edges == Buffer(port.vertexBuffer2),
+                  "skinning the same simulated pose");
+        }
+        if (parented)
+            CheckAttachedView(app, ref, *queries);
+        std::printf("deformation parented=%d frame=%d mode=%d reset=%d max vertex=%g outline=%g\n",
+                    parented, frame.cursor, frame.mode, frame.settle, vertexDelta, edgeDelta);
+    }
+}
+
+void CheckSynchronization(const std::filesystem::path& original) {
+    OriginalPhysicsModule binary(original);
+    CheckDeformationPipeline(binary, false);
+    CheckDeformationPipeline(binary, true);
+    Fixture fixture(true);
+    Check(fixture.ready, "D3D9 fixture unavailable");
+    const auto path = fixture.directory / L"sync.pmx";
+    WriteComplexModel(path, true);
+    auto& port = fixture.LoadModelFile(path, 0, 0);
+    ReferenceScene ref(binary, fixture, path);
+    auto& source = *ref.model;
+    Check(port.boneCount == source.boneCount && port.rigidCount == source.rigidCount,
+          "synchronization fixture layout");
+    const auto compareBodies = [&](int frame, bool kinematic, const char* stage) {
+        Sample a, b;
+        for (unsigned i = 0; i < port.rigidCount; ++i) {
+            Check(port.rigidTable[i].mode == source.rigidTable[i].mode, "rigid mode");
+            if ((port.rigidTable[i].mode == 0) != kinematic)
+                continue;
+
+            const auto capture = [&](Sample& sample, const btRigidBody& body) {
+                sample.Section("rigid[" + std::to_string(i) + "]");
+                sample.Transform(body.getWorldTransform());
+                if (!kinematic) {
+                    sample.Vector(body.getLinearVelocity());
+                    sample.Vector(body.getAngularVelocity());
+                    sample.Vector(body.getInterpolationLinearVelocity());
+                    sample.Vector(body.getInterpolationAngularVelocity());
+                }
+            };
+            capture(a, *port.rigidTable[i].body);
+            capture(b, *source.rigidTable[i].body);
+        }
+        Check(!a.values.empty(), "expected synchronized bodies");
+        Compare(a, b, frame, stage, 0);
+    };
+
+    for (int frame = 0; frame < 12; ++frame) {
+        // Both sides start each probe from the same pose, without accumulated solver drift.
+        for (unsigned i = 0; i < port.boneCount; ++i) {
+            D3DXMATRIX pose;
+            D3DXMatrixRotationY(&pose, (frame + i) * 0.03f);
+            pose._41 = frame * 0.125f;
+            pose._42 = i * 0.05f;
+            if (frame == 11 && i == 6)
+                pose._41 += 20;
+            d3dx::StoreMatrix(port.boneTable[i].matInit, pose);
+            d3dx::StoreMatrix(source.boneTable[i].matInit, pose);
+        }
+        ModelKinematicSync(&port);
+        ref.Sync();
+        fixture.physics->world->stepSimulation(kStep, 10, kStep);
+        ref.scene.world->stepSimulation(kStep, 10, kStep);
+        compareBodies(frame, true, "kinematic");
+        ModelDynamicReseat(&port);
+        ref.Reseat();
+        compareBodies(frame, false, "reseat");
+        const auto before = port.rigidTable[1].body->getWorldTransform().getOrigin();
+        if (frame == 11) {
+            for (auto* body : {port.rigidTable[1].body, source.rigidTable[1].body}) {
+                body->setLinearVelocity(btVector3(1, 2, 3));
+                body->setAngularVelocity(btVector3(4, 5, 6));
+                body->setInterpolationLinearVelocity(btVector3(7, 8, 9));
+                body->setInterpolationAngularVelocity(btVector3(10, 11, 12));
+            }
+        }
+        ModelPhysicsReadback(&port);
+        ref.Readback();
+        compareBodies(frame, false, "stretch correction");
+        if (frame == 11)
+            Check(!(port.rigidTable[1].body->getWorldTransform().getOrigin() == before),
+                  "stretched joint must move the second body");
+        Sample actual, expected;
+        CaptureBones(actual, port);
+        CaptureBones(expected, source);
+        Compare(actual, expected, frame, "readback", 0);
+    }
+}
 
 std::vector<Sample> Run(const std::filesystem::path& externalModel,
                         const std::filesystem::path& original, int frames, bool stages,
                         const std::filesystem::path& report = {}, bool* matched = nullptr,
                         bool referencePrefix = false,
-                        const physics_test::PoseTolerance& tolerance = {}) {
+                        const physics_test::PoseTolerance& tolerance = {},
+                        const std::filesystem::path& boneOutput = {},
+                        const std::filesystem::path& portOutput = {}) {
+    const auto openTrajectory = [](const std::filesystem::path& path) {
+        std::ofstream stream;
+        if (!path.empty()) {
+            stream.open(path);
+            Check(stream.good(), "open bone trajectory");
+            stream << std::setprecision(9);
+        }
+        return stream;
+    };
+    auto boneFrames = openTrajectory(boneOutput);
+    auto portFrames = openTrajectory(portOutput);
+    // The original x86 CRT sets up the FPU. Create the D3D device afterwards, as MMD does.
+    std::unique_ptr<OriginalPhysicsModule> binary;
+    if (!original.empty())
+        binary = std::make_unique<OriginalPhysicsModule>(original);
     Fixture f(true);
     Check(f.ready, "D3D9 fixture unavailable");
     const auto modelPath = externalModel.empty() ? f.directory / L"physics.pmx" : externalModel;
@@ -1065,32 +1472,20 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
     Check(model.rigidCount > 0 && model.jointCount > 0 && model.ikChainCount > 0,
           "physics PMX must contain rigid bodies, joints and IK");
     auto& app = *f.app;
-    app.CameraMode() = 0;
-    app.PlaybackActive() = 1;
-    app.state.messageSeen = 1;
-    app.PhysicsResetPending() = 0;
-    app.GravityMagnitude() = 9.8f;
-    app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
-    app.GravityDirection()[1] = -1;
+    ConfigurePlayback(app);
     SeedMotion(model);
     std::vector<Sample> trajectory;
     TrajectoryComparison comparison;
     comparison.tolerance = tolerance;
-#if defined(_M_X64)
-    std::unique_ptr<OriginalPhysicsModule> binary;
     std::unique_ptr<ReferenceScene> reference;
-    if (!original.empty()) {
-        binary = std::make_unique<OriginalPhysicsModule>(original);
+    if (binary) {
         reference = std::make_unique<ReferenceScene>(*binary, f, modelPath);
         SeedMotion(*reference->model);
         if (stages)
             Compare(Capture(model), Capture(*reference->model, true), -1, "load", 0);
         else
-            comparison.Add(Capture(model), Capture(*reference->model, true), -1);
+            reference->CompareFrame(comparison, model, Capture(model), -1);
     }
-#else
-    Check(original.empty(), "the x64 reference must be run by the x64 fixture");
-#endif
     for (int frame = 0; frame < frames; ++frame) {
         const int mode =
             frame < 5 || (frame >= 240 && frame < 245) ? 0 : (frame >= 360 && frame < 420 ? 3 : 1);
@@ -1099,8 +1494,7 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
         if (app.PlaybackPhysicsMode() != mode || frame == 0)
             CmdViewMenu(&app, f.window,
                         mode == 0 ? MDS_CMD_PHYSICS_DISABLED
-                                  : (mode == 3 ? MDS_CMD_PHYSICS_TRACE : MDS_CMD_PHYSICS_ALWAYS),
-                        0);
+                                  : (mode == 3 ? MDS_CMD_PHYSICS_TRACE : MDS_CMD_PHYSICS_ALWAYS));
         const int cursor = frame == 180 ? 48 : frame % 120;
         SeekModelFrame(model, cursor, mode);
         app.PhysicsResetPending() = settle;
@@ -1174,14 +1568,16 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
 #endif
             PhysicsFrame(&app, 0);
         trajectory.push_back(Capture(model));
-#if defined(_M_X64)
+        if (portFrames.is_open())
+            WriteBoneFrame(portFrames, frame, model);
         if (reference && !stages) {
             reference->Mode(mode);
             reference->Seek(cursor, mode);
             reference->Frame(mode, settle, moved);
-            comparison.Add(trajectory.back(), Capture(*reference->model, true), frame);
+            reference->CompareFrame(comparison, model, trajectory.back(), frame);
+            if (boneFrames.is_open())
+                WriteBoneFrame(boneFrames, frame, *reference->model);
         }
-#endif
         Check(app.PhysicsResetPending() == 0, "settle request was not consumed");
     }
     if (externalModel.empty() && frames >= 20) {
@@ -1203,13 +1599,15 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
           "trajectory changed the constraint count");
     std::printf("physics trajectory: %d frames, %zu values/frame\n", frames,
                 trajectory.back().values.size());
-#if defined(_M_X64)
+    if (boneFrames.is_open())
+        Check(boneFrames.flush().good(), "write original bone trajectory");
+    if (portFrames.is_open())
+        Check(portFrames.flush().good(), "write port bone trajectory");
     if (reference) {
         comparison.Report(report, frames);
         if (matched)
             *matched = comparison.Passed();
     }
-#endif
     return trajectory;
 }
 
@@ -1231,7 +1629,7 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     app.GravityMagnitude() = 9.8f;
     app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
     app.GravityDirection()[1] = -1;
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS);
     app.PhysicsResetPending() = 1;
     const auto step = [&] {
         g_CatchupDtBudget = kStep;
@@ -1282,7 +1680,7 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     step();
     Check(app.PhysicsResetPending() == 0, "stop settling was not consumed");
 
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_TRACE, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_TRACE);
     app.PhysicsResetPending() = 0;
     app.state.physicsBodiesMoved = 0;
     const auto idle = body->getWorldTransform();
@@ -1293,11 +1691,11 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     app.state.physicsBodiesMoved = 1;
     step();
     Check(app.state.physicsBodiesMoved == 0, "trace drag must consume the moved flag");
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_DISABLED, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_DISABLED);
     const auto disabled = body->getWorldTransform();
     step();
     Check(body->getWorldTransform() == disabled, "disabled physics must not advance bodies");
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS);
     SeekModelFrame(first, 12, 1);
     SeekModelFrame(second, 12, 1);
     app.PhysicsResetPending() = 1;
@@ -1346,12 +1744,14 @@ int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetEnvironmentVariableW(L"OMP_NUM_THREADS", L"1");
     SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
-    std::filesystem::path model, original, report;
+    std::filesystem::path model, original, report, boneOutput, portOutput;
     int frames = 600;
-    bool stages = false, kernels = false, referencePrefix = false;
+    bool stages = false, kernels = false, referencePrefix = false, sync = false;
     physics_test::PoseTolerance tolerance;
     std::string dispatch = "native";
     try {
+        if (argc == 4 && std::strcmp(argv[1], "--compare-bones") == 0)
+            return CompareBoneFiles(argv[2], argv[3]) ? 0 : 1;
         const auto number = [](const char* text) {
             std::size_t consumed = 0;
             const double value = std::stod(text, &consumed);
@@ -1366,6 +1766,12 @@ int main(int argc, char** argv) {
                 original = std::filesystem::absolute(argv[i + 1]);
             else if (std::strcmp(argv[i], "--report") == 0)
                 report = std::filesystem::absolute(argv[i + 1]);
+            else if (std::strcmp(argv[i], "--original-bones") == 0)
+                boneOutput = std::filesystem::absolute(argv[i + 1]);
+            else if (std::strcmp(argv[i], "--port-bones") == 0)
+                portOutput = std::filesystem::absolute(argv[i + 1]);
+            else if (std::strcmp(argv[i], "--sync") == 0)
+                sync = std::stoi(argv[i + 1]) != 0;
             else if (std::strcmp(argv[i], "--frames") == 0)
                 frames = std::stoi(argv[i + 1]);
             else if (std::strcmp(argv[i], "--kernels") == 0)
@@ -1394,15 +1800,25 @@ int main(int argc, char** argv) {
 #else
         Check(dispatch == "native", "D3DX dispatch oracle is x64 only");
         Check(!kernels, "collision oracle digest is x64 only");
+        Check(!stages, "solver stage comparison is x64 only");
 #endif
         Check(frames > 0, "frame count must be positive");
+        if (sync) {
+            Check(!original.empty(), "--sync requires --original");
+            CheckSynchronization(original);
+            return 0;
+        }
         Check(tolerance.Valid(),
               "position tolerance must be finite and nonnegative; rotation must be 0..180 degrees");
         Check(!stages || !original.empty(), "stage comparison requires --original");
         Check(report.empty() || !original.empty(), "comparison report requires --original");
+        Check(boneOutput.empty() || (!original.empty() && !stages),
+              "--original-bones requires a full original trajectory");
+        Check(portOutput.empty() || (!stages && portOutput != boneOutput),
+              "--port-bones requires a distinct output and a full trajectory");
         bool matched = true;
-        const auto first =
-            Run(model, original, frames, stages, report, &matched, referencePrefix, tolerance);
+        const auto first = Run(model, original, frames, stages, report, &matched, referencePrefix,
+                               tolerance, boneOutput, portOutput);
         const auto second = Run(model, {}, frames, false, {}, nullptr, referencePrefix, tolerance);
         for (int i = 0; i < frames; ++i)
             Compare(first[i], second[i], i, "fresh reload", 0);

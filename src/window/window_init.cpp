@@ -21,6 +21,7 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
@@ -29,15 +30,15 @@
 
 #include <cstdint>
 #include <cstring>
-#include <new>
 
 #include "mikudancestudio/accessory_layout.hpp"
+#include "mikudancestudio/charset_conv.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/panel_controls.hpp"
-#include "mikudancestudio/render_backend.hpp"
 #include "mikudancestudio/auto_save.hpp"
 #include "mikudancestudio/extras_menu.hpp"
+#include "mikudancestudio/render_backend.hpp"
+#include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -56,81 +57,45 @@ const COLORREF kDefaultThemeColors[] = {
     5401478,  4418967,  100,      9895830, 16750230, 4934475, 0,        6579455,
 };
 
-// Strip the trailing '\n' the way the original does: scan for L'\n' and
-// zero it (fgetws keeps it).
-void StripNewline(wchar_t* s) {
-    while (*s != L'\n')
-        ++s;
-    *s = L'\0';
+void ReadConfigPath(FILE* stream, wchar_t* path) {
+    if (fgetws(path, 1000, stream)) {
+        if (wchar_t* newline = wcschr(path, L'\n'))
+            *newline = L'\0';
+    }
 }
 
-// JP caption shared by every window-creation failure box of the init path
-// (x64 0x7FF7CB54B0E8 = create main window).
-constexpr const char kJpCaptionCreateMainWindow[] =
-    "\x83\x81\x83\x43\x83\x93\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45"
-    "\x8d\xec\x90\xac";
+void ShowRegistrationError(MMDApp& app, const char* english, const wchar_t* japanese) {
+    if (app.EnglishUI()) {
+        MessageBoxA(nullptr, english, "create main window", MB_OK);
+        return;
+    }
 
-// JP box text for the RecWindow RegisterClassA failure (x64 0x7FF7CB54B128
-// = failed to register recording window, selected at 0x7FF7CB42EBD9).
-constexpr const char kJpRecWindowRegFailed[] =
-    "\x98\x5e\x89\xe6\x97\x70\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45"
-    "\x93\x6f\x98\x5e\x8e\xb8\x94\x73";
-
-// JP box text for the MicWindow RegisterClassA failure (x64 0x7FF7CB54B170
-// = failed to register separate window, selected at 0x7FF7CB42EC45).
-constexpr const char kJpMicWindowRegFailed[] = "\x95\xca\x91\x8b\x93\x6f\x98\x5e\x8e\xb8\x94\x73";
+    char caption[64]{};
+    char message[64]{};
+    WideToSjis(app.Renderer(), caption, L"メインウィンドウ作成", sizeof caption);
+    WideToSjis(app.Renderer(), message, japanese, sizeof message);
+    MessageBoxA(nullptr, message, caption, MB_OK);
+}
 
 } // namespace
 
-// VA 0x00408EA0 - InitDShowRecorder: zeroing initializer of the 0x6C AVI-codec
-// subsystem object behind app+0xA06C0.  The original zeroes dwords 0..24
-// and 26, skipping dword 25 (bytes 100..103) - a VC9-unrolled quirk kept
-// verbatim.  The +0x68 capture-interface pointer stays null until the
-// AVI-dump dialog fills it; the 0x9EDD4 step-flag byte is allocated by
-// CreateUIControls 0x467336 (see ui_init.cpp) and must never be null -
-// 0x46E8F5/0x46F08C/0x464A28 dereference it unconditionally.
-void InitDShowRecorder(DShowRecorder* recorder) {
-    const std::int32_t selectedCodec = recorder->selectedCodec;
-    std::memset(recorder, 0, sizeof(*recorder));
-    recorder->selectedCodec = selectedCodec;
-}
-
-bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
+WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     (void)nShowCmd;
     auto& s = *app;
 
-    // ---- phase 1: subsystem allocations (ctor chains are no-ops) -------
-    // 0x47A5F2: allocation size follows the restored D3DRenderer layout
-    // (x86 0x1D574 / x64 0x3AA88, pinned by static_assert).
-    auto* renderer = static_cast<D3DRenderer*>(operator new(sizeof(D3DRenderer), std::nothrow));
-    s.Renderer() = renderer;
-    std::memset(renderer, 0, sizeof(D3DRenderer));
-    RendererInit(renderer); // 0x406D40
+    s.Renderer() = new D3DRenderer{};
+    RendererInit(s.Renderer());
 
-    auto* audioContext = static_cast<WaveAudioContext*>(operator new(sizeof(WaveAudioContext),
-                                                                     std::nothrow)); // 0x47A648
-    s.Audio() = audioContext;
-    std::memset(audioContext, 0, sizeof(WaveAudioContext));
-    InitAudioContext(audioContext); // 0x4C2450
+    s.Audio() = new WaveAudioContext{};
+    InitAudioContext(s.Audio());
 
-    auto* recorder =
-        static_cast<DShowRecorder*>(operator new(sizeof(DShowRecorder), std::nothrow)); // 0x47A698
-    s.Recorder() = recorder;
-    recorder->compressor = nullptr;
-    InitDShowRecorder(recorder); // 0x408EA0
+    s.Recorder() = new DShowRecorder{};
 
-    auto* axisMesh = static_cast<mdl::AccessoryRecord*>(operator new(sizeof(mdl::AccessoryRecord),
-                                                                     std::nothrow)); // 0x47A6E1
-    s.AxisMeshObject() = axisMesh;
-    axisMesh->mesh = nullptr;
-    InitAccessoryRecord(axisMesh); // 0x4C4760
+    s.AxisMeshObject() = new mdl::AccessoryRecord;
+    InitAccessoryRecord(s.AxisMeshObject());
 
-    // 0x47A727: allocation size follows the restored PhysicsScene layout
-    // (x86 0x48 / x64 0x90, pinned by static_assert).
-    auto* physics = static_cast<PhysicsScene*>(operator new(sizeof(PhysicsScene), std::nothrow));
-    s.Physics() = physics;
-    std::memset(physics, 0, sizeof(PhysicsScene));
-    PhysicsSceneInit(physics); // 0x401360
+    s.Physics() = new PhysicsScene{};
+    PhysicsSceneInit(s.Physics());
 
     // ---- phase 2: exe dir + locale + UserFile defaults ------------------
     wchar_t exePath[MAX_PATH]; // 0x47A785
@@ -139,16 +104,10 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     _wsplitpath_s(exePath, drive, 3, dir, 0x100, fname, 0x100, ext, 0x100);
     swprintf_s(app->ExeDir(), 0x100, L"%s%s", drive, dir);
     SetCurrentDirectoryW(app->ExeDir());
-    FontSubInit(app, app->ExeDir()); // 0x408E70
+    InitializeProjectPaths(*app);
     _wsetlocale(0, L"japanese");     // LC_ALL
 
-    wcscpy_s(app->DirModel(), 0x3E8, L"UserFile\\Model"); // 0x47A822
-    wcscpy_s(app->DirAccs(), 0x3E8, L"UserFile\\Accessory");
-    wcscpy_s(app->DirBg(), 0x3E8, L"UserFile\\BackGround");
-    wcscpy_s(app->DirWave(), 0x3E8, L"UserFile\\Wave");
-    wcscpy_s(app->DirPose(), 0x3E8, L"UserFile\\Pose");
-    wcscpy_s(app->DirMotion(), 0x3E8, L"UserFile\\Motion");
-    wcscpy_s(app->DirUser(), 0x3E8, L"UserFile");
+    files::InitializeFolders(*app);
 
     // ---- phase 3: UI colour defaults, then Data\color.txt override ------
     s.UiTextRed() = 0xFF;
@@ -201,7 +160,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     int screenW = GetSystemMetrics(0); // 0x47B59A
     int screenH = GetSystemMetrics(1);
     RECT rect = {100, 100, 870, 580};
-    int runFlagSubsystem = 0; // -> sub_461E00 at the end
+    int openSeparateWindow = 0;
     char checkMenu119 = 0;    // -> CheckMenuItem 0x119
     AdjustWindowRect(
         &rect, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
@@ -213,7 +172,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     s.SeparateWindowWidth() = winR - winL;
     s.SeparateWindowHeight() = rect.bottom - winT;
     char checkMenu12D = 1;     // -> CheckMenuItem 0x12D
-    int checkPhysicsFrame = 1; // -> auto-click dlg item 530
+    bool autoInterpolation = true;
     int startMaximized = 0;    // maximized
 
     int X = 0, Y = 0, nWidth = 0, nHeight = 0;
@@ -247,7 +206,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
         } else {
             if (tmp == 0)
                 s.EnglishUI() = 0;
-            if (fscanf_s(stream, "%d\n", &runFlagSubsystem) != -1) {
+            if (fscanf_s(stream, "%d\n", &openSeparateWindow) != -1) {
                 int maximized = 0;
                 fscanf_s(stream, "%d\n", &maximized);
                 s.SeparateWindowMaximized() = static_cast<std::uint8_t>(maximized);
@@ -257,20 +216,14 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
                 fscanf_s(stream, "%d\n", &s.SeparateWindowHeight());
                 if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                     if (tmp == 0)
-                        checkPhysicsFrame = 0;
+                        autoInterpolation = false;
                     if (fscanf_s(stream, "%d\n", &tmp) != -1) {
-                        fgetws(app->DirModel(), 1000, stream); // 0x47B8A3
-                        StripNewline(app->DirModel());
-                        fgetws(app->DirAccs(), 1000, stream);
-                        StripNewline(app->DirAccs());
-                        fgetws(app->DirWave(), 1000, stream);
-                        StripNewline(app->DirWave());
-                        fgetws(app->DirPose(), 1000, stream);
-                        StripNewline(app->DirPose());
-                        fgetws(app->DirMotion(), 1000, stream);
-                        StripNewline(app->DirMotion());
-                        fgetws(app->DirUser(), 1000, stream);
-                        StripNewline(app->DirUser());
+                        ReadConfigPath(stream, app->DirModel());
+                        ReadConfigPath(stream, app->DirAccs());
+                        ReadConfigPath(stream, app->DirWave());
+                        ReadConfigPath(stream, app->DirPose());
+                        ReadConfigPath(stream, app->DirMotion());
+                        ReadConfigPath(stream, app->DirUser());
                         if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                             fscanf_s(stream, "%d\n", &tmp);
                             s.FrameVolumeControlEnabled() = (tmp != 0);
@@ -278,8 +231,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
                             if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                                 fscanf_s(stream, "%f\n", &s.SidebarRatio());
                                 if (fscanf_s(stream, "%d\n", &tmp) != -1) {
-                                    fgetws(app->DirBg(), 1000, stream);
-                                    StripNewline(app->DirBg());
+                                    ReadConfigPath(stream, app->DirBg());
                                     if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                                         fscanf_s(stream, "%d\n", &tmp);
                                         if (tmp == 1)
@@ -318,110 +270,64 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     InitCommonControls();      // 0x47BB90
     s.HInstance() = hInstance; // this+0
 
-    WNDCLASSA wc; // 0x47BBA2
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;                // CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS
-    wc.lpfnWndProc = MainWndProc; // 0x4C3A10
-    wc.cbClsExtra = 0;
-    wc.cbWndExtra = 4;
-    wc.hInstance = hInstance;
-    wc.hIcon = LoadIconA(hInstance, MAKEINTRESOURCEA(0x64));
-    wc.hCursor = LoadCursorA(nullptr, MAKEINTRESOURCEA(0x7F00)); // IDC_ARROW
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(4));   // BLACK_BRUSH
-    wc.lpszClassName = "Polygon Movie Maker";
-    wc.lpszMenuName = s.EnglishUI() ? "SAMPLE02E" : "SAMPLE02";
-
-    if (!RegisterClassA(&wc)) { // 0x47BC14
-        // Original swaps only the caption on JP UI (text stays English):
-        // x64 0x7FF7CB54B0E8 = "Create main window".
-        MessageBoxA(nullptr, "RegisterClass failed",
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
-        return false;
+    constexpr UINT classStyle = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    WNDCLASSA mainClass{};
+    mainClass.style = classStyle;
+    mainClass.lpfnWndProc = MainWndProc;
+    mainClass.cbWndExtra = 4;
+    mainClass.hInstance = hInstance;
+    mainClass.hIcon = LoadIconA(hInstance, MAKEINTRESOURCEA(100));
+    mainClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    mainClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    mainClass.lpszClassName = "Polygon Movie Maker";
+    mainClass.lpszMenuName = s.EnglishUI() ? "SAMPLE02E" : "SAMPLE02";
+    if (!RegisterClassA(&mainClass)) {
+        ShowRegistrationError(s, "RegisterClass failed", L"RegisterClass failed");
+        return WindowStartup::WindowFailed;
     }
 
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;
-    wc.lpfnWndProc = RecWndProc; // 0x479DA0
-    wc.hInstance = hInstance;
-    wc.lpszClassName = "RecWindow";
-    if (!RegisterClassA(&wc)) {
-        // x64 0x7FF7CB42EBAF: EN keeps "RecWindow failed"/"create main
-        // window"; JP swaps both text and caption (0x7FF7CB42EBD2).
-        MessageBoxA(nullptr, s.EnglishUI() ? "RecWindow failed" : kJpRecWindowRegFailed,
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
-        return false;
+    WNDCLASSA auxiliary = mainClass;
+    auxiliary.lpszMenuName = nullptr;
+    auxiliary.lpfnWndProc = RecWndProc;
+    auxiliary.lpszClassName = "RecWindow";
+    if (!RegisterClassA(&auxiliary)) {
+        ShowRegistrationError(s, "RecWindow failed", L"録画用ウィンドウ登録失敗");
+        return WindowStartup::WindowFailed;
     }
 
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;
-    wc.lpfnWndProc = MicWndProc; // 0x466A10
-    wc.hInstance = hInstance;
-    wc.lpszClassName = "MicWindow";
-    if (!RegisterClassA(&wc)) {
-        // x64 0x7FF7CB42EC1B: EN keeps "MicWindow failed"/"create main
-        // window"; JP swaps both text and caption (0x7FF7CB42EC3E).
-        MessageBoxA(nullptr, s.EnglishUI() ? "MicWindow failed" : kJpMicWindowRegFailed,
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
-        return false;
+    auxiliary.lpfnWndProc = MicWndProc;
+    auxiliary.lpszClassName = "MicWindow";
+    if (!RegisterClassA(&auxiliary)) {
+        ShowRegistrationError(s, "MicWindow failed", L"別窓登録失敗");
+        return WindowStartup::WindowFailed;
     }
 
-    char windowName[52]; // 0x47BD16
-    sprintf_s(windowName, 0x32, "%ls", AppTitleName());
-    HWND hwnd = CreateWindowExA( // 0x47BD4B
-        0, "Polygon Movie Maker", windowName, 0xCF0000u /*WS_OVERLAPPEDWINDOW*/, X, Y, nWidth,
-        nHeight, nullptr, nullptr, hInstance, nullptr);
-    s.Hwnd() = hwnd;
-    if (!hwnd) {
-        MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
-        return false;
+    auto startup = WindowStartup::WindowFailed;
+    char windowName[52];
+    sprintf_s(windowName, "%ls", AppTitleName());
+    s.MainWindow() = CreateWindowExA(0, mainClass.lpszClassName, windowName,
+                                   WS_OVERLAPPEDWINDOW, X, Y, nWidth, nHeight, nullptr, nullptr,
+                                   hInstance, &startup);
+    if (!s.MainWindow()) {
+        if (startup == WindowStartup::WindowFailed)
+            MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
+        return startup;
     }
+
     // InitD3D ran during WM_CREATE; show a non-DX9 backend in the title.
-    ApplyRenderBackendTitle(hwnd);
-    InstallRenderBackendMenu(hwnd); // File > renderer (DX9 / DX11 / DX12)
-    InstallAutoSaveMenu(hwnd, app->EnglishUI() != 0);
-    InstallExtrasMenu(hwnd, app->EnglishUI() != 0);
+    ApplyRenderBackendTitle(s.MainWindow());
+    InstallRenderBackendMenu(s.MainWindow()); // File > renderer (DX9 / DX11 / DX12)
+    InstallAutoSaveMenu(s.MainWindow(), app->EnglishUI() != 0);
+    InstallExtrasMenu(s.MainWindow(), app->EnglishUI() != 0);
 
     // ---- phase 7: UI language pass + startup file dispatch + placement --
     LocalizeUI(app); // 0x441AD0
 
-    if (app->EnvFileName()[0] != L'\0') { // 0x47BD66
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t destination[1000]; // original stack-local reuse, see
-                                   // ExtractDirFromPath deviation note
-        wcscpy_s(destination, 0x100, app->EnvFileName());
-        if (app->EnvFileName()[0] == 34 /* L'"' */) {
-            wchar_t* close = wcsstr(app->EnvFileName() + 1, L"\"");
-            if (close)
-                *close = L'\0';
-            wcscpy_s(destination, 0x100, app->EnvFileName() + 1);
-        }
-        // TODO(port): verify aP_7/aP_8/aP_9 (Shift-JIS) are the upper-case
-        // extensions ".PMM"/".PMD"/".PMX"; assumed from context.
-        // The original passes a separate 256-wchar stack local as
-        // ExtractDirFromPath's output (its +512 offset lands in an adjacent
-        // local); `destination` keeps the full path.  Port fix found by
-        // desktop runtime testing: use a dedicated dir buffer instead of
-        // truncating `destination` in place (docs/ARCHITECTURE.md §8).
-        wchar_t dirBuf[1000];
-        if (wcsstr(destination, L".pmm") || wcsstr(destination, L".PMM")) {
-            wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            wcscpy_s(app->EnvFileName(), 0x100, destination);
-            LoadSceneFile(); // 0x458F80
-        } else if (wcsstr(destination, L".pmd") || wcsstr(destination, L".PMD") ||
-                   wcsstr(destination, L".pmx") || wcsstr(destination, L".PMX")) {
-            wcscpy_s(app->DirModel(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            LoadModelFile(app, destination); // 0x460430
-        } else if (wcsstr(destination, L".x") || wcsstr(destination, L".X")) {
-            wcscpy_s(app->DirAccs(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            LoadAccessoryFile(destination); // 0x460B30
-        }
-    }
+    files::OpenStartupFile(*app);
 
-    WINDOWPLACEMENT wndpl; // 0x47BF79
-    std::memset(&wndpl, 0, sizeof(wndpl));
-    wndpl.length = 44;
-    wndpl.flags = 2;                        // WPF_SETMINPOSITION? original: 2
-    wndpl.showCmd = 2 * startMaximized + 1; // SW_SHOWNORMAL / SW_SHOWMAXIMIZED
+    WINDOWPLACEMENT wndpl{sizeof(WINDOWPLACEMENT)};
+    wndpl.flags = WPF_RESTORETOMAXIMIZED;
+    wndpl.showCmd = startMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
     wndpl.rcNormalPosition.left = X;
     wndpl.rcNormalPosition.top = Y;
     wndpl.rcNormalPosition.right = X + nWidth;
@@ -433,18 +339,18 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, MDS_CMD_TOGGLE_ALWAYS_ON_TOP, MF_CHECKED);
     }
-    if (runFlagSubsystem)
-        InitFlagSubsystem(app); // 0x461E00
+    if (openSeparateWindow)
+        OpenSeparateWindow(app);
     if (checkMenu12D) {         // 0x47C01C
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);
     }
-    if (checkPhysicsFrame == 1) { // 0x47C036
-        HWND item = GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPhysicsFrameCheckbox);
+    if (autoInterpolation) {
+        HWND item = GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kAutoInterpolationCheckbox);
         SendMessageA(item, BM_SETCHECK, 1, 0);
     }
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
-    return true;
+    return WindowStartup::Ready;
 }
 
 } // namespace mikudancestudio

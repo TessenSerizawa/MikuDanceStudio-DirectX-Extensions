@@ -8,6 +8,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/model/model_slot.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 
 #include <commctrl.h>
@@ -40,6 +41,9 @@ LRESULT CALLBACK CloseUnexpectedDialog(int code, WPARAM window, LPARAM data) {
             char text[256]{};
             GetWindowTextA(reinterpret_cast<HWND>(window), text, sizeof text);
             std::fprintf(stderr, "unexpected dialog: %s\n", text);
+            char detail[1024]{};
+            if (GetDlgItemTextA(reinterpret_cast<HWND>(window), 0xffff, detail, sizeof detail))
+                std::fprintf(stderr, "%s\n", detail);
             ++dialogs;
             SendMessageA(reinterpret_cast<HWND>(window), WM_COMMAND, IDOK, 0);
         }
@@ -83,7 +87,8 @@ struct Bytes {
 };
 // Independent disk fixture: a triangle, a root/child pair, and one vertex morph.
 // No runtime structure size determines a file field width.
-void WriteModel(const std::filesystem::path& path, const char* childBoneName = "child") {
+void WriteModel(const std::filesystem::path& path, const char* childBoneName = "child",
+                const char* toon = "") {
     Bytes b;
     b.Text("Pmd", 3);
     b.F(1);
@@ -113,7 +118,7 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
         b.F(1);
     for (int i = 0; i < 7; ++i)
         b.F(0);
-    b.U(255, 1);
+    b.U(*toon ? 0 : 255, 1);
     b.U(0, 1);
     b.U(3);
     b.Text("", 20);
@@ -149,7 +154,7 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
     b.U(1, 2);
     b.U(1, 1);
     b.U(0, 1); // no English extension
-    b.Text("", 1000);
+    b.Text(toon, 1000);
     b.U(0);
     b.U(0); // Toon names, rigid bodies, joints
     b.Save(path);
@@ -158,7 +163,8 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
 // Independent PMX 2.0 fixture: a bent two-link leg, an IK controller,
 // fixed/local axes, append rotation/translation, and a group morph.
 void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = false,
-                       bool renderFeatures = false, unsigned uvMorphType = 4) {
+                       bool renderFeatures = false, unsigned uvMorphType = 4,
+                       bool repeatMorphTargets = false) {
     Bytes b;
     const auto text = [&](const wchar_t* value) {
         b.U(static_cast<unsigned>(wcslen(value) * 2));
@@ -173,7 +179,8 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
     b.Text("PMX ", 4);
     b.F(2);
     b.U(8, 1);
-    for (int value : {0, renderFeatures ? 1 : 0, 1, 1, 1, 1, 1, 1})
+    const int additionalUvs = renderFeatures ? (uvMorphType > 4 ? int(uvMorphType) - 3 : 1) : 0;
+    for (int value : {0, additionalUvs, 1, 1, 1, 1, 1, 1})
         b.U(value, 1); // UTF-16, optional extra UV, one-byte indices
     text(L"complex");
     text(L"complex");
@@ -189,8 +196,10 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
         b.F(0);
         b.F(0);
         if (renderFeatures) {
-            vector(.25f * i, .5f, .75f);
-            b.F(1);    // additional UV1
+            for (int uv = 0; uv < additionalUvs; ++uv) {
+                vector(.25f * i, .5f + uv, .75f - uv);
+                b.F(1);
+            }
             b.U(3, 1); // SDEF, two bones and weight
             b.U(1, 1);
             b.U(2, 1);
@@ -263,22 +272,25 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
             b.U(0, 1);
         }
     }
-    b.U(renderFeatures ? 4 : 3); // vertex, bone, group and optional UV morph
-    for (int i = 0; i < (renderFeatures ? 4 : 3); ++i) {
+    const int morphTypes = renderFeatures ? 4 : 3;
+    b.U(morphTypes + (repeatMorphTargets ? 1 : 0));
+    for (int i = 0; i < morphTypes; ++i) {
         const wchar_t* name = i == 0 ? L"vertex" : (i == 1 ? L"bone" : L"group");
         text(name);
         text(name);
         b.U(4, 1);
         b.U(i == 3 ? uvMorphType : i == 0 ? 1 : (i == 1 ? 2 : 0), 1);
-        b.U(i == 2 ? 2 : 1);
+        b.U(i == 2 || (i == 1 && repeatMorphTargets) ? 2 : 1);
         if (i == 0) {
             b.U(1, 1);
             vector(.25f, .5f, 0);
         } else if (i == 1) {
-            b.U(5, 1);
-            vector(.5f, .25f, -.125f);
-            vector(0, .2f, 0);
-            b.F(std::sqrt(.96f));
+            for (int target = 0; target < (repeatMorphTargets ? 2 : 1); ++target) {
+                b.U(5, 1);
+                vector(.5f, .25f, -.125f);
+                vector(0, .2f, 0);
+                b.F(std::sqrt(.96f));
+            }
         } else if (i == 2) {
             b.U(0, 1);
             b.F(.75f);
@@ -288,6 +300,19 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
             b.U(1, 1);
             vector(.125f, -.25f, .5f);
             b.F(.75f);
+        }
+    }
+    if (repeatMorphTargets) {
+        text(L"second");
+        text(L"second");
+        b.U(4, 1);
+        b.U(2, 1);
+        b.U(2);
+        for (int bone : {5, 2}) {
+            b.U(bone, 1);
+            vector(1, 0, 0);
+            vector(0, 0, 0);
+            b.F(1);
         }
     }
     b.U(2); // display groups
@@ -351,6 +376,7 @@ void WriteAccessory(const std::filesystem::path& path) {
     Check(out.good(), "write accessory fixture");
 }
 enum class BrokenLegacyChain { None, Display, Bone };
+enum class LegacyTail { None, Extended, InvalidCameraParent };
 
 struct LegacyAccessory {
     std::filesystem::path path;
@@ -360,7 +386,8 @@ struct LegacyAccessory {
 
 void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::path& modelPath,
                       BrokenLegacyChain broken = BrokenLegacyChain::None,
-                      const LegacyAccessory* accessory = nullptr) {
+                      const LegacyAccessory* accessory = nullptr, LegacyTail tail = LegacyTail::None) {
+    const bool extended = tail != LegacyTail::None;
     Bytes b;
     b.Text("Polygon Movie maker 0001", 30);
     b.U(640);
@@ -462,22 +489,29 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     }
     b.F(0);
     b.F(.625f);
-    b.U(0);
-    b.U(0);
-    b.U(0);
-    b.F(-45);
-    for (int i = 0; i < 6; ++i)
-        b.F(i == 1 ? 10.0f : 0.0f);
-    for (int i = 0; i < 6; ++i) {
-        b.U(20, 1);
-        b.U(20, 1);
-        b.U(107, 1);
-        b.U(107, 1);
+    const auto camera = [&](int frame, int next) {
+        b.U(frame);
+        b.U(0);
+        b.U(next);
+        b.F(-45);
+        for (int i = 0; i < 6; ++i)
+            b.F(i == 1 ? 10.0f : 0.0f);
+        for (int i = 0; i < 6; ++i) {
+            b.U(20, 1);
+            b.U(20, 1);
+            b.U(107, 1);
+            b.U(107, 1);
+        }
+        b.U(0, 1);
+        b.U(30);
+        b.U(0, 1);
+    };
+    camera(0, extended ? 5 : 0);
+    b.U(extended ? 1 : 0);
+    if (extended) {
+        b.U(5);
+        camera(24, 0);
     }
-    b.U(0, 1);
-    b.U(30);
-    b.U(0, 1);
-    b.U(0);
     for (int i = 0; i < 9; ++i)
         b.F(i == 1 ? 10 : (i == 5 ? -45 : 0));
     b.U(0, 1);
@@ -542,7 +576,61 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     b.U(1, 1);
     b.F(60);
     b.U(0);
-    // The earliest v1 files end here; every later section is read-gated.
+    // The earliest v1 files end here. Later releases append flag-delimited sections.
+    if (extended) {
+        b.U(1);                 // accessory render split
+        b.F(.375f);             // projected shadow intensity
+        b.U(1, 1);              // model additive blend
+        if (accessory)
+            b.U(1, 1);
+        b.F(.75f);              // global edge thickness
+        b.U(1, 1);              // transparent shadows
+        b.U(1, 1);
+        b.F(1.375f);            // per-model edge thickness
+        b.U(1, 1);
+        b.U(2, 1);              // playback physics
+        b.F(7.5f);
+        b.U(17);
+        for (float value : {.25f, -1.f, .5f})
+            b.F(value);
+        b.U(1, 1);
+        b.U(1, 1);              // self-shadow settings
+        b.U(2, 1);
+        b.F(.0125f);
+        b.U(1, 1);              // model shadow
+        b.U(1, 1);              // self-shadow track
+        b.U(0);
+        b.U(0);
+        b.U(0);
+        b.U(2, 1);
+        b.F(.0125f);
+        b.U(1, 1);
+        b.U(0);
+        b.U(1, 1);              // outline color
+        b.U(0);
+        b.U(0);
+        b.U(0);
+        b.U(1, 1);
+        b.U(1, 1);              // black background
+        b.U(1, 1);              // camera parents
+        b.U(tail == LegacyTail::InvalidCameraParent ? -2 : -1);
+        b.U(0);
+        b.U(1);
+        b.U(5);                 // slot 5 at frame 24 follows the child bone
+        b.U(0);
+        b.U(1);
+        b.U(0);                 // live camera
+        b.U(1);
+        b.U(1, 1);
+        for (int i = 0; i < 16; ++i)
+            b.F(i % 5 == 0 ? 1.f : (i == 13 ? 3.25f : 0.f));
+        b.U(1, 1);              // follow camera
+        b.U(1, 1);              // suppress attachment transform
+        b.U(1, 1);
+        b.U(1, 1);              // floor
+        b.U(1, 1);
+        b.U(1, 1);              // display order
+    }
     b.Save(path);
 }
 template <class T> T* Track() {
@@ -559,6 +647,7 @@ struct Fixture {
     IDirect3DDevice9* device = nullptr;
     std::filesystem::path directory;
     bool ready = false;
+    SceneMemoryDevice* memoryDevice = nullptr;
     explicit Fixture(bool allowMemoryDevice = false,
                      DWORD vertexProcessing = D3DCREATE_SOFTWARE_VERTEXPROCESSING) {
         app->state = {};
@@ -587,19 +676,22 @@ struct Fixture {
             d3d->CreateDevice(0, D3DDEVTYPE_HAL, window, vertexProcessing, &pp, &device);
         if (FAILED(created)) {
             const HRESULT halResult = created;
-            // This test checks scene state and resource lifetime, not pixels.
-            created = d3d->CreateDevice(0, D3DDEVTYPE_REF, window,
-                                        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
-            if (FAILED(created))
-                created = d3d->CreateDevice(0, D3DDEVTYPE_NULLREF, window,
+            // With no display adapter NULLREF can still start, but D3DX cannot
+            // create meshes on it. Use CPU buffers for state-only cases.
+            if (!allowMemoryDevice || d3d->GetAdapterCount()) {
+                created = d3d->CreateDevice(0, D3DDEVTYPE_REF, window,
                                             D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
+                if (FAILED(created))
+                    created = d3d->CreateDevice(0, D3DDEVTYPE_NULLREF, window,
+                                                D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
+            }
             if (FAILED(created)) {
-                std::printf("D3D9 device unavailable: HAL=%08lX NULLREF=%08lX\n",
+                std::printf("D3D9 device unavailable: HAL=%08lX last attempt=%08lX\n",
                             static_cast<unsigned long>(halResult),
                             static_cast<unsigned long>(created));
                 if (!allowMemoryDevice)
                     return;
-                device = new SceneMemoryDevice();
+                device = memoryDevice = new SceneMemoryDevice(d3d);
                 std::puts("physics fixture uses CPU buffers; textures/rendering are not tested");
 #if defined(_M_IX86)
                 // A real D3D9 device without FPU_PRESERVE selects 24-bit
@@ -625,7 +717,7 @@ struct Fixture {
         renderer->device = device;
         renderer->screenWidth = renderer->screenHeight = 900;
         renderer->aspectRatio = 1;
-        renderer->postProcessEnabled = 1;
+        renderer->standardEffectAvailable = 1;
         g_Block = app.get();
         Check(SceneConstruct(physics.get(), renderer.get()), "construct physics world");
         for (int id = 400; id < 700; ++id) {
@@ -637,8 +729,18 @@ struct Fixture {
                                (id >= panel::kMorphCombo0 && id <= panel::kMorphCombo3);
             const bool button = id == panel::kRegisterFrameButton || id == panel::kUndoButton ||
                                 id == panel::kRedoButton || id == panel::kDeleteFramesButton;
-            Check(CreateWindowExA(0, combo ? "COMBOBOX" : (button ? "BUTTON" : "EDIT"), "0",
-                                  WS_CHILD | (combo ? CBS_DROPDOWNLIST : 0), 0, 0, 80, 80, window,
+            const bool checkbox = id == panel::kPerspectiveCheckbox ||
+                                  id == panel::kPlayButton ||
+                                  id == panel::kPlaybackLoopCheckbox ||
+                                  id == panel::kPlaybackReturnCheckbox ||
+                                  id == panel::kPlaybackFromCurrentCheckbox ||
+                                  id == panel::kAutoInterpolationCheckbox ||
+                                  id == panel::kCameraRefModelCheckbox ||
+                                  id == panel::kCameraRefBoneCheckbox ||
+                                  id == panel::kFollowCameraCheckbox;
+            const char* type = combo ? "COMBOBOX" : (button || checkbox ? "BUTTON" : "EDIT");
+            const DWORD style = combo ? CBS_DROPDOWNLIST : (checkbox ? BS_CHECKBOX : 0);
+            Check(CreateWindowExA(0, type, "0", WS_CHILD | style, 0, 0, 80, 80, window,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                   GetModuleHandleW(nullptr), nullptr) != nullptr,
                   "create scene control");
@@ -667,7 +769,6 @@ struct Fixture {
         ReleaseAccessoriesAndTracks(*app);
         ReleaseGlobalTimelineTracks(*app);
         app->ReleaseTimelineSelectionRecords();
-        delete[] app->SelectNavRecords();
         if (physics->world)
             DisposePhysicsWorld(physics.get());
         if (device)
@@ -695,13 +796,10 @@ struct Fixture {
         return LoadModelFile(path, slot, order);
     }
     mdl::ModelRecord& LoadModelFile(const std::filesystem::path& path, int slot, int order) {
-        auto* model = static_cast<mdl::ModelRecord*>(::operator new(sizeof(mdl::ModelRecord)));
-        std::memset(model, 0, sizeof(*model));
-        ModelInitDefaults(model);
-        app->ModelSlot(slot) = model;
-        Check(ModelLoadPMD(model, window, path.c_str(), renderer.get(), 1, 0, 1, physics.get(),
-                           app->PathWorkspace()),
-              "load fixture PMD");
+        auto& model = app->ModelSlot(slot);
+        PendingModel pending(model);
+        Check(pending.Load(*app, path.c_str()), "load fixture model");
+        pending.Commit();
         model->comboSelIndex = model->comboSelIndex2 = static_cast<unsigned char>(order);
         for (int id : {panel::kMainComboModel, panel::kMainComboGround, panel::kMainComboNormal})
             Add(id, model->name);
@@ -709,14 +807,28 @@ struct Fixture {
     }
     void Save(const wchar_t* name) {
         wcscpy_s(app->EnvFileName(), 256, (directory / name).c_str());
-        SaveSceneFile(app.get());
+        SaveSceneFile(*app);
         Check(std::filesystem::file_size(directory / name) > 1000, "saved full PMM");
     }
     void Reload(const wchar_t* name) {
         wcscpy_s(app->EnvFileName(), 256, (directory / name).c_str());
-        LoadSceneFile();
+        LoadSceneFile(*app);
         Check(app->state.windowLayoutReady == 1, "PMM load completed");
     }
 };
+
+mdl::AccessoryRecord& AddFixtureAccessory(Fixture& f, int slot, const std::filesystem::path& path,
+                                          const char* name) {
+    auto* accessory = new mdl::AccessoryRecord{};
+    f.app->AccessorySlot(slot) = accessory;
+    InitAccessoryRecord(accessory);
+    Check(LoadAccessoryObject(f.app.get(), accessory, path.c_str()), "load fixture accessory");
+    strcpy_s(accessory->name, name);
+    const auto order = SendDlgItemMessageA(f.window, panel::kAccessoryCombo, CB_ADDSTRING, 0,
+                                           reinterpret_cast<LPARAM>(name));
+    Check(order >= 0, "add accessory to combo");
+    accessory->order = static_cast<unsigned char>(order);
+    return *accessory;
+}
 
 } // namespace

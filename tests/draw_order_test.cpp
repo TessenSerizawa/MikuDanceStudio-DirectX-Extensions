@@ -195,7 +195,7 @@ void TestPlan() {
 
     a.materials[2].diffuse[3] = 0.98000002f;
     Check(scene.Plan() == Steps{{pb, -1}, {pa, 2}, {pa, 3}, {pa, 1}, {pa, 0}}, "alpha 0.98 is MMD's opaque");
-    a.record.postLoadFlag2 = 1;
+    a.record.additiveBlend = 1;
     Check(scene.Plan() == Steps{{pb, -1}, {pa, -1}}, "additive models stay as they are");
 }
 
@@ -207,8 +207,8 @@ void TestTexture() {
     table[20] = reinterpret_cast<void*>(&UnlockRect);
     Texture texture{table, {0, 0, 0, 128, 0, 0, 0, 255}};
     wchar_t name[] = L"atlas.png";
-    scene.renderer->resourcePool[0].heapBuffer = name;
-    scene.renderer->resourcePool[0].comObject = reinterpret_cast<IUnknown*>(&texture);
+    scene.renderer->resourcePool[0].path = name;
+    scene.renderer->resourcePool[0].texture = reinterpret_cast<IDirect3DTexture9*>(&texture);
     Model model({0, 1}, 1, L"draw_order_t.pmx");
     for (auto& material : model.materials)
         wcscpy_s(material.texturePath, name);

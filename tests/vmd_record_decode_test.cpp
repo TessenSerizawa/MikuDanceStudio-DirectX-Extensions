@@ -1,4 +1,5 @@
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include <array>
@@ -18,6 +19,8 @@ mdl::BoneClipboardRecord bone{};
 mdl::MorphClipboardRecord morph{};
 mdl::IkClipboardState ik{};
 int displayVisible = -1;
+const wchar_t* inputPath = nullptr;
+int repaints = 0;
 void Check(bool ok, const char* message) {
     if (!ok) {
         std::fprintf(stderr, "%s\n", message);
@@ -40,9 +43,9 @@ struct FileBytes {
         std::memcpy(&bits, &value, 4);
         U32(bits);
     }
-    void Text(const char* text, int count) {
+    void Text(const char* text, std::size_t count) {
         const auto length = std::strlen(text);
-        for (int i = 0; i < count; ++i)
+        for (std::size_t i = 0; i < count; ++i)
             Byte(i < length ? text[i] : 0);
     }
     void Save(const wchar_t* path) {
@@ -61,8 +64,7 @@ namespace mikudancestudio {
 MMDApp::MMDApp() : state{} {
 }
 MMDApp* g_Block = nullptr;
-int LoadVmdMotion(MMDApp*, const wchar_t*);
-int RegisterCameraKey(MMDApp*, const mdl::CameraClipboardRecord& record, int) {
+int RegisterCameraKey(MMDApp*, const mdl::CameraClipboardRecord& record) {
     cameras.push_back(record);
     return 1;
 }
@@ -90,6 +92,9 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord*, int, unsigned char visible,
         ik = states[0];
     return count == 1;
 }
+void BeginBoneKeyInsertionUndo(mdl::ModelRecord&, int, std::size_t count) {
+    Check(count == 1, "undo uses the number of input bone records");
+}
 void ResetBoneKeyCursor(mdl::ModelRecord*) {
 }
 int ResetMorphKeyCursor(mdl::ModelRecord*) {
@@ -101,6 +106,11 @@ int SeekModelFrame(mdl::ModelRecord&, int, int) {
     return 42;
 }
 void PanelPaint(MMDApp*) {
+    ++repaints;
+    HANDLE file = CreateFileW(inputPath, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    Check(file != INVALID_HANDLE_VALUE, "motion input is closed before the panel refresh");
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
 }
 void SelectionReeval(MMDApp*) {
 }
@@ -118,6 +128,7 @@ int main() {
     wchar_t temp[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"vmd", 0, path))
         return 1;
+    inputPath = path;
     app->CameraMode() = 1;
     for (int version : {1, 2}) {
         cameras.clear();
@@ -151,7 +162,7 @@ int main() {
             file.Float(.0125f);
         }
         file.Save(path);
-        mds::LoadVmdMotion(app.get(), path);
+        mds::LoadVmdMotion(*app, path);
         Check(cameras.size() == 2, "decode both camera records");
         if (cameras.size() != 2)
             continue;
@@ -175,6 +186,44 @@ int main() {
         if (version == 2)
             Check(shadow.frame == 41 && shadow.mode == 2 && shadow.distance == .0125f,
                   "shadow's packed nine disk bytes decode independently of native padding");
+        const auto header = version == 1 ? 40u : 50u;
+        const auto cameraEnd = header + 12 + 2 * (version == 1 ? 36u : 61u);
+        const auto lightEnd = cameraEnd + 4 + 28;
+        const auto complete = file.data;
+        const int before = repaints;
+        for (auto cut : {header - 1, header + 3, header + 7, header + 11, cameraEnd - 1,
+                         cameraEnd + 3, lightEnd - 1, lightEnd + 3, lightEnd + 12}) {
+            if (cut >= complete.size())
+                continue;
+            file.data.assign(complete.begin(), complete.begin() + cut);
+            file.Save(path);
+            cameras.clear();
+            light.frame = shadow.frame = 0;
+            mds::LoadVmdMotion(*app, path);
+            Check(cameras.empty() && !light.frame && !shadow.frame && repaints == before,
+                  "truncated VMD leaves the scene and panel untouched");
+        }
+        file.data.assign(complete.begin(), complete.begin() + header + 8);
+        file.U32(0xffffffffu);
+        file.Save(path);
+        mds::LoadVmdMotion(*app, path);
+        Check(cameras.empty() && repaints == before, "invalid count rejected before allocation");
+        file.data.assign(complete.begin(), complete.begin() + cameraEnd);
+        file.Save(path);
+        mds::LoadVmdMotion(*app, path);
+        Check(cameras.size() == 2 && !light.frame && !shadow.frame && repaints == before + 1,
+              "camera-only motion can be loaded immediately after a failed read");
+        file.data.resize(header);
+        file.U32(1);
+        file.data.resize(file.data.size() + 111, 0x55);
+        file.U32(1);
+        file.data.resize(file.data.size() + 23, 0x77);
+        file.data.insert(file.data.end(), complete.begin() + header + 8, complete.begin() + lightEnd);
+        file.Save(path);
+        cameras.clear();
+        mds::LoadVmdMotion(*app, path);
+        Check(cameras.size() == 2 && cameras[1].frame == 12 && light.frame == 31 && !shadow.frame,
+              "skip model records and accept an omitted self-shadow track");
     }
     auto model = std::make_unique<mdl::ModelRecord>();
     auto boneKeys = std::make_unique<mdl::BoneKey[]>(mdl::kBoneKeyCapacity);
@@ -203,6 +252,7 @@ int main() {
         for (int column = 1; column < 4; ++column)
             file.U32(20 + channel + column * 10);
     }
+    const auto morphStart = file.data.size();
     file.U32(1);
     file.Text("smile", 15);
     file.U32(7);
@@ -217,7 +267,7 @@ int main() {
     file.Text("legIK", 20);
     file.Byte(0);
     file.Save(path);
-    Check(mds::LoadVmdMotion(app.get(), path) == 42, "model load reaches frame evaluation");
+    Check(mds::LoadVmdMotion(*app, path) == 42, "model load reaches frame evaluation");
     Check(bone.frame == 5 && bone.position[0] == .5f && bone.rotation[0] == 3.5f &&
               bone.physicsDisabled == 1 && bone.interpolation[0] == 20 &&
               bone.interpolation[15] == 53,
@@ -226,11 +276,30 @@ int main() {
           "decode morph record");
     Check(displayVisible == 0 && std::strcmp(ik.boneName, "legIK") == 0 && ik.enabled == 0,
           "zero display/IK bytes stay zero after the 3939 physics marker");
-    for (auto& ring : model->undoRings)
-        for (auto& slot : ring.slots) {
-            ::operator delete(slot.bonePose);
-            ::operator delete(slot.keySnapshots);
-        }
+    // In model mode the importer reads three words and uses the fourth as the
+    // display count. With a camera present this is the first eye component.
+    file.data.resize(morphStart);
+    file.U32(1);
+    file.Text("123456789abcdeF", 15);
+    file.U32(8);
+    file.U32(0x7fc00000u);
+    file.U32(1);
+    file.U32(12);
+    file.Float(-40);
+    file.Float(0);
+    file.data.resize(file.data.size() + 49);
+    file.U32(0);
+    file.U32(0);
+    file.U32(1);
+    file.U32(15);
+    file.Byte(1);
+    file.U32(0);
+    file.Save(path);
+    displayVisible = -1;
+    Check(mds::LoadVmdMotion(*app, path) == 42 && displayVisible == -1,
+          "model import preserves MMD's mixed-track read order");
+    Check(std::strcmp(morph.name, "123456789abcdeF") == 0 && morph.frame == 8 && morph.value == 0,
+          "full-width morph name and nonfinite weight");
     DeleteFileW(path);
     return failures ? 1 : 0;
 }

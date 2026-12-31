@@ -9,6 +9,7 @@
 #include <memory>
 
 extern "C" {
+float ExpGetFrameTime();
 int ExpGetPmdNum();
 int ExpGetPmdOrder(int);
 int ExpGetPmdMatNum(int);
@@ -22,6 +23,7 @@ float ExpGetPmdMorphValue(int, int);
 int ExpGetPmdDisp(int);
 void* ExpGetPmdID(int);
 int ExpGetAcsOrder(int);
+float* ExpGetAcsMaterial(float*, int, int);
 float* ExpGetAcsWorldMat(float*, int);
 int ExpGetCurrentObject();
 int ExpGetCurrentMaterial();
@@ -50,6 +52,16 @@ int main() {
     auto last = std::make_unique<mdl::ModelRecord>();
     std::memset(&app->state, 0, sizeof app->state);
     g_Block = app.get();
+
+    app->state.currentFrame = 16777219;
+    Check(ExpGetFrameTime() == (sizeof(void*) == 8 ? 559240.6875f : 559240.625f),
+          "edit frame conversion preserves the host's precision");
+    app->state.playbackActive = 1;
+    app->state.playbackCursorSeconds = 1.125f;
+    Check(ExpGetFrameTime() == 1.125f, "playback supplies the continuous cursor");
+    app->state.playbackActive = 0;
+    app->state.playbackCursorSeconds = 0;
+    app->state.currentFrame = 0;
     app->ModelSlot(3) = first.get();
     app->ModelSlot(kModelSlotCount - 1) = last.get();
     first->comboSelIndex = 2;
@@ -133,6 +145,24 @@ int main() {
     ExpGetAcsWorldMat(world, 1);
     Check(world[12] == 4 && world[13] == 14 && world[14] == 5,
           "accessory query resolves its parent by actual model slot before composing matrices");
+
+    after.parentModel = 0;
+    after.parentBone = 8;
+    ExpGetAcsWorldMat(world, 1);
+    Check(world[12] == 1 && world[13] == 0 && world[14] == 0,
+          "an unavailable parent leaves the local accessory pose intact");
+    after.parentModel = kModelSlotCount - 1;
+    after.parentBone = 1;
+
+    std::array<D3DMATERIAL9, 2> accessoryMaterials{};
+    accessoryMaterials[0].Diffuse.r = 7;
+    accessoryMaterials[1].Diffuse.r = 11;
+    after.materials = &accessoryMaterials[1];
+    after.materialCount = 1;
+    ExpGetAcsMaterial(material, 1, -1);
+    Check(std::memcmp(material, zero, sizeof zero) == 0, "idle accessory has no current material");
+    ExpGetAcsMaterial(material, 1, 0);
+    Check(material[0] == 11, "accessory material follows its own table");
 
     first->currentMaterial = 4;
     last->currentMaterial = 7;

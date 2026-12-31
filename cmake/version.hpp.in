@@ -5,5 +5,5 @@
 namespace mikudancestudio {
 inline constexpr char kVersion[] = MIKUDANCESTUDIO_VERSION;
 // The upstream MikuDanceStudio version this fork was last merged with.
-inline constexpr char kUpstreamVersion[] = "10.19";
+inline constexpr char kUpstreamVersion[] = "10.20";
 }
