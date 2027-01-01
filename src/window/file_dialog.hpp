@@ -53,6 +53,15 @@ void SavePose(MMDApp& app);
 void SaveMotion(MMDApp& app);
 
 bool ConfirmOpenProject(MMDApp& app, bool topmost);
+
+// Extension: opens a file as if it was dropped, without the question about
+// unsaved changes.  Unknown: the file is missing or of no known kind.
+enum class OpenResult {
+    Opened,
+    Unknown,
+    Unsaved // a project, and the current one has changes (`discard` is false)
+};
+OpenResult OpenPath(MMDApp& app, const wchar_t* path, bool discard);
 void Open(MMDApp& app, Type type);
 void OpenStartupFile(MMDApp& app);
 } // namespace files

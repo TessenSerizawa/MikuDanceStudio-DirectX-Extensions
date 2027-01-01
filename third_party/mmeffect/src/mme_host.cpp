@@ -11,6 +11,7 @@
 #include "mmhack_state.h"
 #include "mme_abi.h"
 #include "mmeffect/mme_ui.h"
+#include "mmeffect/mme_log.h"
 #include "mmeffect/mme_util.h"
 #include "mmeffect/mme_context.h"
 #include "mmeffect/model_data.h"
@@ -78,7 +79,12 @@ std::vector<mme::HostObjectSource> SceneObjects()
 }
 
 // Effect files dropped on the main window, applied once their model is registered.
-std::vector<std::pair<unsigned long long, std::wstring>> g_pendingEffects;
+struct PendingEffect {
+    unsigned long long object;
+    std::wstring path;
+    int material; // -1: the whole object
+};
+std::vector<PendingEffect> g_pendingEffects;
 
 using mikudancestudio::ParticlePoint;
 
@@ -125,19 +131,19 @@ int AccessoryParticleShape(const mikudancestudio::mdl::AccessoryRecord* accessor
 void ApplyPendingEffects() {
     if (g_pendingEffects.empty())
         return;
-    std::vector<std::pair<unsigned long long, std::wstring>> pending;
+    std::vector<PendingEffect> pending;
     pending.swap(g_pendingEffects);
     for (const auto& item : pending) {
         auto* const context = mme::MmeGetContext();
-        mme::ModelData* const model = context ? context->findModel(item.first) : nullptr;
+        mme::ModelData* const model = context ? context->findModel(item.object) : nullptr;
         if (model == nullptr)
             continue; // the model is gone
-        const std::string path = mme::MmeWideToAnsi(item.second.c_str());
+        const std::string path = mme::MmeWideToAnsi(item.path.c_str());
         const size_t dot = path.find_last_of('.');
-        if (dot != std::string::npos && _stricmp(path.c_str() + dot, ".emd") == 0) {
+        if (item.material < 0 && dot != std::string::npos && _stricmp(path.c_str() + dot, ".emd") == 0) {
             mme::MmeEmdLoad(path.c_str(), std::vector<mme::ModelData*>(1, model));
         } else {
-            mme::MmeAssignEffect(item.first, -1, path);
+            mme::MmeAssignEffect(item.object, item.material, path);
         }
     }
     mme::MmeDlgRefreshAssignments(true);
@@ -280,7 +286,42 @@ void __cdecl MmeHostRecordTextureFile(const wchar_t* path, IDirect3DBaseTexture9
 void __cdecl MmeHostAssignEffectFile(unsigned long long object_id, const wchar_t* path)
 {
     if (path != nullptr && path[0] != L'\0')
-        g_pendingEffects.emplace_back(object_id, path);
+        g_pendingEffects.push_back({object_id, path, -1});
+}
+
+void __cdecl MmeHostAssignMaterialEffect(unsigned long long object_id, int material, const wchar_t* path)
+{
+    g_pendingEffects.push_back({object_id, path != nullptr ? path : L"", material < 0 ? -1 : material});
+}
+
+int __cdecl MmeHostEffectState(unsigned long long object_id, int material, wchar_t* path, int capacity)
+{
+    auto* const context = mme::MmeGetContext();
+    mme::ModelData* const model = context ? context->findModel(object_id) : nullptr;
+    if (model == nullptr || path == nullptr || capacity <= 0)
+        return -1;
+    std::string file;
+    if (material < 0) {
+        file = model->effectFile();
+    } else {
+        const auto found = model->subsetEffects().find(material);
+        if (found != model->subsetEffects().end())
+            file = found->second;
+    }
+    wcsncpy_s(path, static_cast<size_t>(capacity), mme::MmeAnsiToWide(file.c_str()).c_str(), _TRUNCATE);
+    const mme::MaterialBinding* const binding =
+        file.empty() ? nullptr : context->effects.find({0, model, material < 0 ? -1 : material});
+    return binding != nullptr && binding->effect != nullptr ? 1 : 0;
+}
+
+void __cdecl MmeHostReloadEffects(void)
+{
+    mme::MmeUiReloadAllEffects();
+}
+
+const char* __cdecl MmeHostLogText(void)
+{
+    return mme::MmeGetLogDialogText();
 }
 
 int __cdecl MmeHostMaterialEdge(unsigned long long object_id, int material, float* colour, float* info)

@@ -138,6 +138,18 @@ void __cdecl MmeHostSetParticleGuard(int enabled);
 //   particle:     1 for the body of a particle effect
 int __cdecl MmeHostObjectEffect(unsigned long long object_id, int* scene_effect, int* particle);
 
+// MikuDanceStudio extension, for plug-ins.
+// Assigns an effect to one material (-1: the whole object) like
+// MmeHostAssignEffectFile; an empty path removes the effect.
+void __cdecl MmeHostAssignMaterialEffect(unsigned long long object_id, int material, const wchar_t* path);
+// Assigned file of the object / the material ("" for none).  Returns 1 when it
+// is compiled and in use, 0 when not (yet), -1 for an unknown object.
+int __cdecl MmeHostEffectState(unsigned long long object_id, int material, wchar_t* path, int capacity);
+// The MMEffect menu's "update all".
+void __cdecl MmeHostReloadEffects(void);
+// Everything the error log window shows, in the system code page.
+const char* __cdecl MmeHostLogText(void);
+
 #ifdef __cplusplus
 }
 #endif

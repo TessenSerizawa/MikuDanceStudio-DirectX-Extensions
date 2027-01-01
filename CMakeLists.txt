@@ -184,6 +184,7 @@ add_library(mikudancestudio_core STATIC
     src/window/shortcuts.cpp
     src/window/simple_form.cpp
     src/window/timeline_view.cpp
+    src/plugin/plugin_files.cpp
     src/plugin/plugin_host.cpp
     src/plugin/plugin_scene.cpp
     src/app/media_export.cpp

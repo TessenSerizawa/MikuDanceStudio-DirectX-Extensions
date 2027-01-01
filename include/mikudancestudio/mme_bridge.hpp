@@ -58,6 +58,13 @@ void NotifyPmmCopied(const wchar_t* path);
 // effect assignment dialog does; takes effect with the next frame.
 void AssignEffectFile(mdl::ModelRecord* model, const wchar_t* path);
 
+// For plug-ins: a model or an accessory record, and one of its materials or -1.
+// SetEffect is false while effects are off.  EffectState: see MmeHostEffectState.
+bool SetEffect(const void* object, int material, const wchar_t* path);
+int EffectState(const void* object, int material, wchar_t* path, int capacity);
+void ReloadEffects();
+const char* EffectLog();
+
 // Record each file attempt before embedded fallback. Only shared toon slots
 // remain valid for deferred lookup until device teardown.
 void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture,

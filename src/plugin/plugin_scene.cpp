@@ -705,7 +705,10 @@ void StartScenePlugins(MMDApp* app) {
     setup.renderer = backend == RenderBackend::D3D11 ? 11 : backend == RenderBackend::D3D12 ? 12 : 9;
     const std::string version = kVersion;
     setup.version.assign(version.begin(), version.end());
-    setup.fillScene = FillPluginSceneApi;
+    setup.fillScene = [](MdsHost* host) {
+        FillPluginSceneApi(host);
+        FillPluginFileApi(host);
+    };
     StartPlugins(setup);
 }
 
@@ -735,6 +738,7 @@ void PluginsTick(MMDApp* app) {
         if (now.frame != before.frame)
             PluginsEvent(MDS_EVENT_FRAME_CHANGED, now.frame);
     }
+    PluginFilesTick(app);
     PluginsIdle(app->DeltaTime(), app->EnglishUI() != 0);
 }
 

@@ -3,6 +3,7 @@
 MikuDanceStudio 専用のプラグイン（DLL）を読み込む仕組みです。DX9 / DX11 / DX12 のどれでも動作します。
 
 * 開発者向けドキュメント：[mds_plugin.h](../include/mikudancestudio/plugin/mds_plugin.h)
+* 付属のソース：[ダークモード化](../plugins/mm_jd/README.md)、[MCP](../plugins/mds_mcp/README.md)（どちらも別にビルドします）
 
 ## 使い方
 
@@ -100,9 +101,13 @@ cmake --build build --config Release
 | ポーズ | `bone_pose` `bone_matrix` `set_bone_poses` `set_morph_value` |
 | キー | ボーン・モーフ・カメラの読み書きと削除（`bone_keys` `set_bone_keys` `delete_bone_keys` など） |
 | 描画 | `render` に `IDirect3DDevice9*` が渡る |
+| ファイル（API 2） | `open_file` `new_project` `modified` |
+| エフェクト（API 2） | `set_effect` `effect_info` `reload_effects` `effect_log` |
+| 再生・視点・画像（API 2） | `play` `view` `set_view` `save_picture` `saving_picture` |
+| アクセサリー（API 2） | `accessories` `accessory_info` |
 | 通知 | `event`：フレームの変更、再生の開始と停止、モデルの増減、選択の変更、言語の変更 |
 
-照明・セルフ影・重力・アクセサリー・表示 / IK のキーと、モデルやモーションのファイルの読み込みは、まだ呼び出せません（解析中）。
+照明・セルフ影・重力・アクセサリー・表示 / IK のキーは、まだ呼び出せません（解析中）。
 
 ### キーの編集
 

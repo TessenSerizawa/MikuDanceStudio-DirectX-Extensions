@@ -4,6 +4,7 @@
 #include "mikudancestudio/skinning_options.hpp"
 
 #include <Windows.h>
+#include <cstdint>
 #include <cstring>
 #include <wrl/client.h>
 
@@ -230,6 +231,24 @@ void AssignEffectFile(mdl::ModelRecord* model, const wchar_t* path) {
     if (session.active && model != nullptr && path != nullptr)
         MmeHostAssignEffectFile(reinterpret_cast<unsigned long long>(model), path);
 }
+
+bool SetEffect(const void* object, int material, const wchar_t* path) {
+    if (!session.active || MmeHostEffectsActive() == 0)
+        return false;
+    MmeHostAssignMaterialEffect(reinterpret_cast<std::uintptr_t>(object), material, path);
+    return true;
+}
+
+int EffectState(const void* object, int material, wchar_t* path, int capacity) {
+    return session.active ? MmeHostEffectState(reinterpret_cast<std::uintptr_t>(object), material, path, capacity) : -1;
+}
+
+void ReloadEffects() {
+    if (session.active)
+        MmeHostReloadEffects();
+}
+
+const char* EffectLog() { return session.active ? MmeHostLogText() : ""; }
 
 void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture,
                    IDirect3DTexture9* const* toonSlots) {

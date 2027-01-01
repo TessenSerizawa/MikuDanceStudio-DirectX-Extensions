@@ -165,7 +165,7 @@ void Load(MMDApp& app, Type type, const wchar_t* path, Source source,
         app.PhysicsResetPending() = 1;
 }
 
-bool AcceptDrop(MMDApp& app, const wchar_t* path) {
+bool AcceptDrop(MMDApp& app, const wchar_t* path, bool confirm = true) {
     if (DropEffectFile(app, path))
         return true;
     const auto* pattern = Identify(path, Source::Drop);
@@ -179,7 +179,7 @@ bool AcceptDrop(MMDApp& app, const wchar_t* path) {
     if (type != Type::Pose && type != Type::Motion && type != Type::LipSync &&
         std::wcslen(path) >= std::extent_v<Path>)
         return true;
-    if (type == Type::Project && !ConfirmOpenProject(app, false))
+    if (type == Type::Project && confirm && !ConfirmOpenProject(app, false))
         return false;
     if (app.CameraMode()) {
         switch (type) {
@@ -217,6 +217,22 @@ void Open(MMDApp& app, Type type) {
     Path path;
     if (ChooseInput(app, type, path))
         Load(app, type, path, Source::Dialog);
+}
+
+OpenResult OpenPath(MMDApp& app, const wchar_t* path, bool discard) {
+    const DWORD attributes = GetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return OpenResult::Unknown;
+    const std::wstring usable = ShortenPath(path);
+    const auto* media = IdentifyMedia(usable.c_str());
+    const auto* pattern = media ? media : Identify(usable, Source::Drop);
+    if (!pattern || usable.size() >= std::extent_v<Path>)
+        return OpenResult::Unknown;
+    if (pattern->type == Type::Project && app.SceneModified() && !discard)
+        return OpenResult::Unsaved;
+    AcceptDrop(app, usable.c_str(), false);
+    app.MessageSeen() = 1;
+    return OpenResult::Opened;
 }
 
 void OpenStartupFile(MMDApp& app) {

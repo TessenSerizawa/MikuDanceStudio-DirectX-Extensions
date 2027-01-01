@@ -48,6 +48,10 @@ int LoadedPluginCount();
 
 // ---- plugin_scene.cpp -------------------------------------------------------
 void FillPluginSceneApi(MdsHost* host);
+// ---- plugin_files.cpp -------------------------------------------------------
+void FillPluginFileApi(MdsHost* host);
+void PluginFilesTick(MMDApp* app); // gives the output size back after a picture
+
 // StartPlugins with the application's settings; once the window exists.
 void StartScenePlugins(MMDApp* app);
 // After every pass of the frame driver: scene events, then PluginsIdle.

@@ -217,6 +217,9 @@ bool Accepts(const Semantic& semantic, const D3DXPARAMETER_DESC& desc)
     case kSasMiddleMouseDown:
     case kSasRightMouseDown:
         return MatchesShape(Shape::Vector, desc, 0);
+    case kSasRenderColorTarget: // a cube map is drawn face by face
+        return MatchesShape(Shape::Texture, desc, 0) ||
+               (desc.Class == D3DXPC_OBJECT && desc.Type == D3DXPT_TEXTURECUBE);
     default:
         return MatchesShape(semantic.shape, desc, semantic.components) ||
                (semantic.shape == Shape::Float && MatchesShape(Shape::Vector, desc, 1));

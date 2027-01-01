@@ -45,6 +45,8 @@ void StartPlugins(const PluginHostSetup&) {}
 void PluginsIdle(float, bool) {}
 void PluginsEvent(int, int) {}
 int LoadedPluginCount() { return 0; }
+void FillPluginFileApi(MdsHost*) {}
+void PluginFilesTick(MMDApp*) {}
 } // namespace mikudancestudio
 
 int main() {

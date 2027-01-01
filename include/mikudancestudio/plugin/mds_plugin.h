@@ -18,6 +18,7 @@
  *   - Functions return a value >= 0 on success and MDS_E_* on failure.
  *   - `host` stays valid until unload() returns.  Stop your threads there.
  *   - The structures only grow at the end; MDS_PLUGIN_API counts up with them.
+ *     Check MdsHost::api before using what a later version added.
  * =========================================================================== */
 #ifndef MIKUDANCESTUDIO_MDS_PLUGIN_H
 #define MIKUDANCESTUDIO_MDS_PLUGIN_H
@@ -25,7 +26,7 @@
 #include <stdint.h>
 #include <wchar.h>
 
-#define MDS_PLUGIN_API 1
+#define MDS_PLUGIN_API 2
 #define MDS_CALL __cdecl
 
 #ifdef __cplusplus
@@ -42,6 +43,7 @@ extern "C" {
 #define MDS_E_BUSY (-3)      /* playing or recording: try again later */
 #define MDS_E_THREAD (-4)    /* not on the main thread */
 #define MDS_E_FULL (-5)      /* no room for that many keys: nothing was changed */
+#define MDS_E_UNSAVED (-6)   /* the project has changes that would be lost */
 
 /* ---- drawing ------------------------------------------------------------ */
 typedef struct MdsRender {
@@ -145,6 +147,35 @@ typedef struct MdsCameraKey {
     int32_t selected; /* read only */
 } MdsCameraKey;
 
+/* Something an effect can be assigned to. */
+#define MDS_OBJECT_MODEL 0
+#define MDS_OBJECT_ACCESSORY 1
+
+typedef struct MdsAccessoryInfo {
+    uint32_t size; /* set before the call */
+    int32_t slot;
+    wchar_t name[104];
+    wchar_t path[260];
+    int32_t visible;
+    int32_t material_count;
+} MdsAccessoryInfo;
+
+typedef struct MdsEffectInfo {
+    uint32_t size; /* set before the call */
+    int32_t loaded;    /* 1: compiled and in use.  0: none, not drawn yet, or broken */
+    wchar_t path[260]; /* empty: no effect */
+} MdsEffectInfo;
+
+/* The view that is on screen; no key frame.  Units as in MdsCameraKey. */
+typedef struct MdsView {
+    uint32_t size; /* set before the call */
+    float center[3];
+    float rotation[3];
+    float distance;
+    float fov; /* degrees */
+    int32_t perspective;
+} MdsView;
+
 /* ---- what the host offers ----------------------------------------------- */
 typedef struct MdsHost MdsHost;
 struct MdsHost {
@@ -220,6 +251,39 @@ struct MdsHost {
     int32_t(MDS_CALL* camera_keys)(const MdsHost* host, MdsCameraKey* keys, int32_t capacity);
     int32_t(MDS_CALL* set_camera_keys)(const MdsHost* host, const MdsCameraKey* keys, int32_t count);
     int32_t(MDS_CALL* delete_camera_keys)(const MdsHost* host, int32_t first_frame, int32_t last_frame);
+
+    /* -- files, effects and pictures (MDS_PLUGIN_API 2) --
+     * While a file is being read the application may show its usual messages;
+     * the call then returns after they were closed.  MDS_E_BUSY during
+     * playback, recording and while a picture is being saved. */
+    /* 1 when the project has changes that were not saved. */
+    int32_t(MDS_CALL* modified)(const MdsHost* host);
+    /* As if the file was dropped on the window (project, model, accessory,
+     * motion, pose, sound, picture, video).  A project replaces the current
+     * one: MDS_E_UNSAVED unless `discard` is 1 when that has changes. */
+    int32_t(MDS_CALL* open_file)(const MdsHost* host, const wchar_t* path, int32_t discard);
+    int32_t(MDS_CALL* new_project)(const MdsHost* host, int32_t discard);
+    /* 1 starts and 0 stops the playback, as the play button does. */
+    int32_t(MDS_CALL* play)(const MdsHost* host, int32_t start);
+    int32_t(MDS_CALL* view)(const MdsHost* host, MdsView* view);
+    int32_t(MDS_CALL* set_view)(const MdsHost* host, const MdsView* view);
+    int32_t(MDS_CALL* accessories)(const MdsHost* host, int32_t* slots, int32_t capacity);
+    int32_t(MDS_CALL* accessory_info)(const MdsHost* host, int32_t slot, MdsAccessoryInfo* info);
+    /* material: -1 for the whole object.  path: .fx / .fxsub, or .emd for the
+     * whole object; null or empty for none.  Takes effect with the next frame. */
+    int32_t(MDS_CALL* set_effect)(const MdsHost* host, int32_t object, int32_t slot, int32_t material,
+                                  const wchar_t* path);
+    int32_t(MDS_CALL* effect_info)(const MdsHost* host, int32_t object, int32_t slot, int32_t material,
+                                   MdsEffectInfo* info);
+    int32_t(MDS_CALL* reload_effects)(const MdsHost* host);
+    /* The effect log (MMEffect > error log) from character `from` on: writes up
+     * to `capacity` characters with a final zero, returns the whole length. */
+    int32_t(MDS_CALL* effect_log)(const MdsHost* host, int32_t from, wchar_t* text, int32_t capacity);
+    /* File > save as picture: .png, .bmp, .jpg ...  A size of 0 x 0 is the one
+     * that is set in the application.  The file is there a few frames later,
+     * when saving_picture() is 0 again. */
+    int32_t(MDS_CALL* save_picture)(const MdsHost* host, const wchar_t* path, int32_t width, int32_t height);
+    int32_t(MDS_CALL* saving_picture)(const MdsHost* host);
 };
 
 typedef int(MDS_CALL* MdsPluginMainFunction)(const MdsHost* host, MdsPlugin* plugin);
