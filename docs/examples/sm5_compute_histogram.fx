@@ -66,16 +66,26 @@ void PeakCS() {
     Peak[0] = (float)highest;
 }
 
-float4 VS(float4 pos : POSITION) : SV_Position {
-    return pos;
+// The picture does not start at pixel 0 of the window when there are black bars
+// beside it, so the pixel comes from the position in the picture, not SV_Position.
+struct SCREEN {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+SCREEN VS(float4 pos : POSITION) {
+    SCREEN o;
+    o.pos = pos;
+    o.uv = pos.xy * float2(0.5, -0.5) + 0.5;
+    return o;
 }
 
-float4 PS(float4 pos : SV_Position) : SV_Target {
-    float3 color = ScnMap.Load(int3(pos.xy, 0)).rgb;
+float4 PS(SCREEN In) : SV_Target {
     uint width, height;
     ScnMap.GetDimensions(width, height);
+    const float2 pixel = In.uv * float2(width, height);
+    float3 color = ScnMap.Load(int3(pixel, 0)).rgb;
     const float2 size = float2(256, 120);
-    const float2 p = pos.xy - float2(16, height - 16 - size.y);
+    const float2 p = pixel - float2(16, height - 16 - size.y);
     if (all(p >= 0) && all(p < size)) {
         const uint bin = (uint)(p.x / size.x * BINS);
         const float value = HistogramRead.Load(bin * 4) / PeakRead[0];

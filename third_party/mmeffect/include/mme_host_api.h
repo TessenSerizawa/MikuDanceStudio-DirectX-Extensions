@@ -145,6 +145,28 @@ void __cdecl MmeHostAssignMaterialEffect(unsigned long long object_id, int mater
 // Assigned file of the object / the material ("" for none).  Returns 1 when it
 // is compiled and in use, 0 when not (yet), -1 for an unknown object.
 int __cdecl MmeHostEffectState(unsigned long long object_id, int material, wchar_t* path, int capacity);
+// The tabs of the assignment dialog; 0 is the main scene.  Returns their number;
+// the texts are optional.  owner: id of the object whose effect has the target.
+int __cdecl MmeHostEffectTab(int tab, unsigned long long* owner, wchar_t* name, int name_capacity,
+                             wchar_t* description, int description_capacity, wchar_t* defaults,
+                             int defaults_capacity);
+// Like MmeHostEffectState for one tab, with the effect that is really used there.
+int __cdecl MmeHostTabEffect(int tab, unsigned long long object_id, int material, int* shown,
+                             wchar_t* path, int capacity);
+// action 0: assign (empty: none), 1: show, 2: hide, 3: back to the default.
+// Returns 1, 0 without such a tab or object, -1 for a pre- / post-effect, -2
+// for a broken file.
+int __cdecl MmeHostSetTabEffect(int tab, unsigned long long object_id, int material, int action,
+                                const wchar_t* path);
+// JSON with the techniques and the parameters (values as of the last draw) of
+// the effect that the object uses in the tab.  Returns the length, 0 for none.
+int __cdecl MmeHostDescribeEffect(int tab, unsigned long long object_id, int material, wchar_t* text, int capacity);
+// Compiles a file without assigning it: the same JSON, or {"errors"}.
+int __cdecl MmeHostCheckEffect(const wchar_t* path, int* compiled, wchar_t* text, int capacity);
+// The pixels of a texture parameter as RGBA floats, rows from the top; null asks
+// for the size only.  Returns 1, 0 when there is none, -1 when it cannot be read.
+int __cdecl MmeHostReadTexture(int tab, unsigned long long object_id, int material, const wchar_t* name, int level,
+                               int face, int* width, int* height, wchar_t (*format)[32], float* rgba, int capacity);
 // The MMEffect menu's "update all".
 void __cdecl MmeHostReloadEffects(void);
 // Everything the error log window shows, in the system code page.

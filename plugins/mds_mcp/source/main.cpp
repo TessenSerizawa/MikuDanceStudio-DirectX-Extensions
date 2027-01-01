@@ -317,6 +317,92 @@ std::string ScalePicture(const Arguments& a) { // from, to, limit
     return PictureReply(hr, width, height);
 }
 
+HRESULT LoadPicture(IWICImagingFactory* factory, const std::wstring& path, std::vector<uint8_t>& bgra, UINT* width,
+                    UINT* height) {
+    Com<IWICBitmapDecoder> decoder;
+    Com<IWICBitmapFrameDecode> frame;
+    Com<IWICFormatConverter> converted;
+    HRESULT hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                                    &decoder.p);
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = decoder->GetFrame(0, &frame.p)) &&
+        SUCCEEDED(hr = factory->CreateFormatConverter(&converted.p)) &&
+        SUCCEEDED(hr = converted->Initialize(frame.p, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr,
+                                             0.0, WICBitmapPaletteTypeCustom)) &&
+        SUCCEEDED(hr = converted->GetSize(width, height))) {
+        bgra.resize(static_cast<size_t>(*width) * *height * 4);
+        hr = converted->CopyPixels(nullptr, *width * 4, static_cast<UINT>(bgra.size()), bgra.data());
+    }
+    return hr;
+}
+
+HRESULT WritePixels(std::vector<uint8_t>& bgra, UINT w, UINT h, const std::wstring& path, UINT limit, UINT* width,
+                    UINT* height) {
+    Com<IWICImagingFactory> factory;
+    Com<IWICBitmap> bitmap;
+    HRESULT hr = Factory(factory);
+    if (SUCCEEDED(hr) && SUCCEEDED(hr = factory->CreateBitmapFromMemory(w, h, GUID_WICPixelFormat32bppBGR, w * 4,
+                                                                        static_cast<UINT>(bgra.size()), bgra.data(),
+                                                                        &bitmap.p)))
+        hr = WritePng(factory.p, bitmap.p, path, limit, width, height);
+    return hr;
+}
+
+std::string ComparePictures(const Arguments& a) { // one, other, picture of the difference, limit, threshold
+    std::vector<uint8_t> one, other;
+    UINT w = 0, h = 0, w2 = 0, h2 = 0, width = 0, height = 0;
+    {
+        Com<IWICImagingFactory> factory;
+        HRESULT hr = Factory(factory);
+        if (SUCCEEDED(hr))
+            hr = LoadPicture(factory.p, Argument(a, 1), one, &w, &h);
+        if (SUCCEEDED(hr))
+            hr = LoadPicture(factory.p, Argument(a, 2), other, &w2, &h2);
+        if (FAILED(hr))
+            return Error(L"a picture cannot be read");
+    }
+    if (w != w2 || h != h2)
+        return Error(L"the pictures have different sizes: " + std::to_wstring(w) + L"x" + std::to_wstring(h) + L" and " +
+                     std::to_wstring(w2) + L"x" + std::to_wstring(h2));
+    const int threshold = Integer(a, 5);
+    unsigned long long different = 0, sum = 0;
+    int most = 0, most_x = 0, most_y = 0;
+    UINT left = w, top = h, right = 0, bottom = 0;
+    for (size_t i = 0; i < one.size(); i += 4) {
+        int largest = 0;
+        for (size_t c = 0; c < 3; ++c) {
+            const int d = std::abs(one[i + c] - other[i + c]);
+            one[i + c] = static_cast<uint8_t>(d);
+            sum += static_cast<unsigned>(d);
+            largest = (std::max)(largest, d);
+        }
+        if (largest <= threshold)
+            continue;
+        const UINT x = static_cast<UINT>(i / 4 % w), y = static_cast<UINT>(i / 4 / w);
+        ++different;
+        left = (std::min)(left, x), right = (std::max)(right, x);
+        top = (std::min)(top, y), bottom = (std::max)(bottom, y);
+        if (largest > most)
+            most = largest, most_x = static_cast<int>(x), most_y = static_cast<int>(y);
+    }
+    const int gain = most > 0 ? (std::max)(1, 255 / most) : 1;
+    for (auto& value : one)
+        value = static_cast<uint8_t>((std::min)(255, value * gain));
+    const HRESULT hr = WritePixels(one, w, h, Argument(a, 3), static_cast<UINT>(Integer(a, 4)), &width, &height);
+    if (FAILED(hr))
+        return PictureReply(hr, 0, 0);
+    const double pixels = static_cast<double>(w) * h;
+    std::string out = "{\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(h) +
+                      ",\"different_pixels\":" + std::to_string(different) +
+                      ",\"different_percent\":" + Number(100.0 * static_cast<double>(different) / pixels) +
+                      ",\"mean_difference\":" + Number(static_cast<double>(sum) / pixels / 3) +
+                      ",\"largest_difference\":" + std::to_string(most);
+    if (different != 0)
+        out += ",\"largest_at\":[" + std::to_string(most_x) + "," + std::to_string(most_y) + "],\"area\":[" +
+               std::to_string(left) + "," + std::to_string(top) + "," + std::to_string(right) + "," +
+               std::to_string(bottom) + "]";
+    return out + ",\"brightened\":" + std::to_string(gain) + "}";
+}
+
 std::string CaptureWindow(const Arguments& a) { // window, to, limit, screen: 1 copies it from the screen
     HWND window = Target(a);
     RECT bounds{};
@@ -365,6 +451,9 @@ std::string EffectJson(int32_t object, int32_t slot) {
     return "{\"path\":" + Quote(info.path) + ",\"loaded\":" + (info.loaded ? "true}" : "false}");
 }
 
+std::string LightJson();
+std::string AccessoryJson(int32_t slot);
+
 std::string Status() {
     const auto* h = g_host;
     std::string out = "{\"version\":" + Quote(h->app_version) + ",\"renderer\":\"dx" + std::to_string(h->renderer) + "\"";
@@ -379,6 +468,7 @@ std::string Status() {
     if (h->view(h, &view) == MDS_OK)
         out += ",\"view\":{\"center\":" + Numbers(view.center, 3) + ",\"rotation\":" + Numbers(view.rotation, 3) +
                ",\"distance\":" + Number(view.distance) + ",\"fov\":" + Number(view.fov) + "}";
+    out += LightJson();
     int32_t slots[256];
     std::string list;
     int32_t count = (std::min)(h->models(h, slots, 256), 256);
@@ -401,7 +491,7 @@ std::string Status() {
             continue;
         list += (list.empty() ? "" : ",") + ("{\"slot\":" + std::to_string(slots[i])) + ",\"name\":" + Quote(info.name) +
                 ",\"path\":" + Quote(info.path) + ",\"visible\":" + (info.visible ? "true" : "false") +
-                ",\"materials\":" + std::to_string(info.material_count) +
+                ",\"materials\":" + std::to_string(info.material_count) + AccessoryJson(slots[i]) +
                 ",\"effect\":" + EffectJson(MDS_OBJECT_ACCESSORY, slots[i]) + "}";
     }
     return out + ",\"accessories\":[" + list + "]}";
@@ -470,6 +560,237 @@ std::string Log(const Arguments& a) { // from: the effect log, its newest 60000 
     return "{\"length\":" + std::to_string(length) + ",\"text\":" + Quote(text.data()) + "}";
 }
 
+// The tabs of the effect assignment with their rows: every model and accessory,
+// and the materials that differ from their object.
+std::string TabRows(int32_t tab, int32_t object, int32_t slot, const std::wstring& name) {
+    MdsTabEffect whole{};
+    whole.size = sizeof(whole);
+    if (g_host->tab_effect(g_host, tab, object, slot, -1, &whole) != MDS_OK)
+        return {};
+    const auto fields = [](const MdsTabEffect& e) {
+        return std::string("\"shown\":") + (e.shown ? "true" : "false") + ",\"path\":" + Quote(e.path) +
+               ",\"loaded\":" + (e.loaded ? "true" : "false");
+    };
+    std::string different;
+    for (int32_t i = 0;; ++i) {
+        MdsTabEffect one{};
+        one.size = sizeof(one);
+        if (g_host->tab_effect(g_host, tab, object, slot, i, &one) != MDS_OK)
+            break; // after the last material
+        if (one.shown != whole.shown || std::wcscmp(one.path, whole.path) != 0)
+            different += (different.empty() ? "" : ",") + ("{\"material\":" + std::to_string(i)) + "," + fields(one) + "}";
+    }
+    return std::string("{\"object\":") + (object == MDS_OBJECT_MODEL ? "\"model\"" : "\"accessory\"") +
+           ",\"slot\":" + std::to_string(slot) + ",\"name\":" + Quote(name) + "," + fields(whole) +
+           (different.empty() ? "}" : ",\"materials\":[" + different + "]}");
+}
+
+std::string Tabs() {
+    const auto* h = g_host;
+    const int32_t count = h->effect_tab(h, 0, nullptr);
+    if (count < 0)
+        return Result(count);
+    std::string out;
+    for (int32_t tab = 0; tab < count; ++tab) {
+        MdsEffectTab info{};
+        info.size = sizeof(info);
+        if (h->effect_tab(h, tab, &info) < 0)
+            continue;
+        out += (out.empty() ? "" : ",") + ("{\"tab\":" + std::to_string(tab)) + ",\"name\":" + Quote(info.name) +
+               ",\"description\":" + Quote(info.description) + ",\"defaults\":" + Quote(info.defaults);
+        if (info.owner >= 0)
+            out += std::string(",\"owner\":{\"object\":") +
+                   (info.owner == MDS_OBJECT_MODEL ? "\"model\"" : "\"accessory\"") +
+                   ",\"slot\":" + std::to_string(info.owner_slot) + "}";
+        std::string rows;
+        const auto add = [&rows](const std::string& row) {
+            if (!row.empty())
+                rows += (rows.empty() ? "" : ",") + row;
+        };
+        int32_t slots[256];
+        int32_t objects = (std::min)(h->models(h, slots, 256), 256);
+        for (int32_t i = 0; i < objects; ++i) {
+            MdsModelInfo model{};
+            model.size = sizeof(model);
+            if (h->model_info(h, slots[i], &model) == MDS_OK)
+                add(TabRows(tab, MDS_OBJECT_MODEL, slots[i], model.name));
+        }
+        objects = (std::min)(h->accessories(h, slots, 256), 256);
+        for (int32_t i = 0; i < objects; ++i) {
+            MdsAccessoryInfo accessory{};
+            accessory.size = sizeof(accessory);
+            if (h->accessory_info(h, slots[i], &accessory) == MDS_OK)
+                add(TabRows(tab, MDS_OBJECT_ACCESSORY, slots[i], accessory.name));
+        }
+        out += ",\"objects\":[" + rows + "]}";
+    }
+    return "{\"tabs\":[" + out + "]}";
+}
+
+std::string SetTab(const Arguments& a) { // tab, object, slot, material, action, path
+    const int32_t code = g_host->set_tab_effect(g_host, Integer(a, 1), Integer(a, 2), Integer(a, 3), Integer(a, 4, -1),
+                                                Integer(a, 5), Argument(a, 6).c_str());
+    if (code == MDS_E_ARGUMENT)
+        return Error(L"pre- and post-effects (and objects with one) cannot be assigned in this tab, and .emd is for whole objects");
+    if (code == MDS_E_FAILED)
+        return "{\"failed\":true}";
+    return Result(code);
+}
+
+// Values as the camera, light and accessory panels show them.
+constexpr float kDegree = 180.0f / 3.14159265f;
+
+std::string AccessoryJson(int32_t slot) {
+    MdsAccessoryState s{};
+    s.size = sizeof(s);
+    if (g_host->size < sizeof(MdsHost) || g_host->accessory_state(g_host, slot, &s) != MDS_OK)
+        return {};
+    for (float& angle : s.rotation)
+        angle *= kDegree;
+    return ",\"position\":" + Numbers(s.position, 3) + ",\"rotation\":" + Numbers(s.rotation, 3) +
+           ",\"si\":" + Number(s.scale) + ",\"tr\":" + Number(s.opacity) + ",\"shadow\":" + (s.shadow ? "true" : "false");
+}
+
+std::string SetAccessory(const Arguments& a) { // slot, position[3], rotation[3], si, tr, visible, shadow
+    MdsAccessoryState s{};
+    s.size = sizeof(s);
+    const int32_t slot = Integer(a, 1);
+    if (const int32_t code = g_host->accessory_state(g_host, slot, &s); code != MDS_OK)
+        return Result(code);
+    float* const fields[] = {&s.position[0], &s.position[1], &s.position[2], &s.rotation[0],
+                             &s.rotation[1], &s.rotation[2], &s.scale,       &s.opacity};
+    for (size_t i = 0; i < 8; ++i)
+        if (!Argument(a, i + 2).empty())
+            *fields[i] = Float(a, i + 2) / (i >= 3 && i < 6 ? kDegree : 1.0f);
+    s.visible = Integer(a, 10, s.visible);
+    s.shadow = Integer(a, 11, s.shadow);
+    return Result(g_host->set_accessory_state(g_host, slot, &s));
+}
+
+std::string LightJson() {
+    MdsLight light{};
+    light.size = sizeof(light);
+    if (g_host->size < sizeof(MdsHost) || g_host->light(g_host, &light) != MDS_OK)
+        return {};
+    for (float& c : light.color)
+        c *= 256.0f;
+    return ",\"light\":{\"color\":" + Numbers(light.color, 3) + ",\"direction\":" + Numbers(light.direction, 3) + "}";
+}
+
+std::string SetLight(const Arguments& a) { // color[3], direction[3]
+    MdsLight light{};
+    light.size = sizeof(light);
+    if (const int32_t code = g_host->light(g_host, &light); code != MDS_OK)
+        return Result(code);
+    for (size_t i = 0; i < 3; ++i) {
+        if (!Argument(a, i + 1).empty())
+            light.color[i] = Float(a, i + 1) / 256.0f;
+        if (!Argument(a, i + 4).empty())
+            light.direction[i] = Float(a, i + 4);
+    }
+    return Result(g_host->set_light(g_host, &light));
+}
+
+std::string Describe(const Arguments& a) { // tab, object, slot, material
+    std::vector<wchar_t> text(1, L'\0');
+    for (;;) {
+        const int32_t length = g_host->describe_effect(g_host, Integer(a, 1), Integer(a, 2), Integer(a, 3),
+                                                       Integer(a, 4, -1), text.data(), static_cast<int32_t>(text.size()));
+        if (length == MDS_E_NOT_FOUND)
+            return Error(L"no effect is in use there");
+        if (length < 0)
+            return Result(length);
+        if (static_cast<size_t>(length) < text.size())
+            return Utf8(text.data());
+        text.assign(static_cast<size_t>(length) + 64, L'\0');
+    }
+}
+
+std::string Check(const Arguments& a) { // path
+    std::vector<wchar_t> text(1, L'\0');
+    for (;;) {
+        int32_t compiled = 0;
+        const int32_t length =
+            g_host->check_effect(g_host, Argument(a, 1).c_str(), &compiled, text.data(), static_cast<int32_t>(text.size()));
+        if (length < 0)
+            return Result(length);
+        if (static_cast<size_t>(length) < text.size())
+            return std::string("{\"compiled\":") + (compiled ? "true" : "false") + ",\"effect\":" + Utf8(text.data()) + "}";
+        text.assign(static_cast<size_t>(length) + 64, L'\0');
+    }
+}
+
+// tab, object, slot, material, name, level, face, to, limit, low, high, channel, points "x,y;..."
+std::string Texture(const Arguments& a) {
+    MdsTexture info{};
+    info.size = sizeof(info);
+    std::vector<float> pixels;
+    for (int step = 0; step < 2; ++step) { // the size, then the pixels
+        const int32_t code = g_host->read_texture(
+            g_host, Integer(a, 1), Integer(a, 2), Integer(a, 3), Integer(a, 4, -1), Argument(a, 5).c_str(), Integer(a, 6),
+            Integer(a, 7), &info, step != 0 ? pixels.data() : nullptr, static_cast<int32_t>(pixels.size()));
+        if (code == MDS_E_FAILED)
+            return Error(L"textures of the format " + std::wstring(info.format) + L" cannot be read");
+        if (code == MDS_E_NOT_FOUND)
+            return Error(L"no such texture, mipmap level or face; see effect_details");
+        if (code != MDS_OK)
+            return Result(code);
+        if (step == 0)
+            pixels.resize(static_cast<size_t>(info.width) * static_cast<size_t>(info.height) * 4);
+    }
+    float low[4], high[4];
+    double sum[4] = {};
+    unsigned long long count[4] = {}, invalid = 0;
+    std::fill(low, low + 4, INFINITY);
+    std::fill(high, high + 4, -INFINITY);
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        const float value = pixels[i];
+        if (!std::isfinite(value)) {
+            ++invalid;
+            continue;
+        }
+        low[i % 4] = (std::min)(low[i % 4], value);
+        high[i % 4] = (std::max)(high[i % 4], value);
+        sum[i % 4] += value;
+        ++count[i % 4];
+    }
+    float mean[4];
+    for (int c = 0; c < 4; ++c)
+        mean[c] = count[c] != 0 ? static_cast<float>(sum[c] / static_cast<double>(count[c])) : NAN;
+    std::string out = "{\"width\":" + std::to_string(info.width) + ",\"height\":" + std::to_string(info.height) +
+                      ",\"format\":" + Quote(info.format) + ",\"minimum\":" + Numbers(low, 4) +
+                      ",\"maximum\":" + Numbers(high, 4) + ",\"mean\":" + Numbers(mean, 4) +
+                      ",\"not_finite\":" + std::to_string(invalid);
+    std::string values;
+    const wchar_t* at = Argument(a, 13).c_str();
+    while (*at != L'\0') {
+        wchar_t* end = nullptr;
+        const long x = std::wcstol(at, &end, 10);
+        const long y = *end == L',' ? std::wcstol(end + 1, &end, 10) : -1;
+        if (x >= 0 && y >= 0 && x < info.width && y < info.height)
+            values += (values.empty() ? "" : ",") +
+                      Numbers(&pixels[(static_cast<size_t>(y) * static_cast<size_t>(info.width) + static_cast<size_t>(x)) * 4], 4);
+        else
+            values += values.empty() ? "null" : ",null";
+        at = *end != L'\0' ? end + 1 : end;
+    }
+    if (!values.empty())
+        out += ",\"values\":[" + values + "]";
+
+    const float from = Argument(a, 10).empty() ? 0.0f : Float(a, 10), to = Argument(a, 11).empty() ? 1.0f : Float(a, 11);
+    const int channel = Integer(a, 12, -1); // -1: RGB
+    std::vector<uint8_t> bgra(pixels.size());
+    for (size_t i = 0; i < pixels.size(); i += 4)
+        for (size_t c = 0; c < 3; ++c) {
+            const float value = (pixels[i + (channel < 0 ? c : static_cast<size_t>(channel))] - from) / (to - from);
+            bgra[i + 2 - c] = static_cast<uint8_t>(value > 0.0f ? (std::min)(value, 1.0f) * 255.0f + 0.5f : 0.0f);
+        }
+    UINT width = 0, height = 0;
+    const HRESULT hr = WritePixels(bgra, static_cast<UINT>(info.width), static_cast<UINT>(info.height), Argument(a, 8),
+                                   static_cast<UINT>(Integer(a, 9)), &width, &height);
+    return FAILED(hr) ? PictureReply(hr, 0, 0) : out + "}";
+}
+
 std::string OnMainThread(const Arguments& a) {
     const std::wstring& command = a[0];
     const auto* h = g_host;
@@ -494,6 +815,21 @@ std::string OnMainThread(const Arguments& a) {
         return code != MDS_OK ? Result(code)
                               : "{\"path\":" + Quote(info.path) + ",\"loaded\":" + (info.loaded ? "true}" : "false}");
     }
+    static const struct {
+        const wchar_t* name;
+        std::string (*run)(const Arguments&);
+    } inspection[] = {{L"tabs", [](const Arguments&) { return Tabs(); }},
+                      {L"tab", SetTab},
+                      {L"describe", Describe},
+                      {L"redraw", [](const Arguments&) { return Result(g_host->redraw(g_host)); }},
+                      {L"check", Check},
+                      {L"texture", Texture},
+                      {L"accessory", SetAccessory},
+                      {L"light", SetLight}};
+    for (const auto& entry : inspection)
+        if (command == entry.name)
+            return h->size < sizeof(MdsHost) ? Error(L"the application is older than this plug-in; build it again")
+                                             : entry.run(a);
     if (command == L"reload")
         return Result(h->reload_effects(h));
     if (command == L"log")
@@ -614,6 +950,8 @@ std::string Execute(const Arguments& a) {
     }
     if (command == L"capture")
         return CaptureWindow(a);
+    if (command == L"compare")
+        return ComparePictures(a);
     if (command == L"scale")
         return ScalePicture(a);
     return OnMain(a);

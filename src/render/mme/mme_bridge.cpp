@@ -243,6 +243,41 @@ int EffectState(const void* object, int material, wchar_t* path, int capacity) {
     return session.active ? MmeHostEffectState(reinterpret_cast<std::uintptr_t>(object), material, path, capacity) : -1;
 }
 
+int EffectTab(int tab, const void** owner, wchar_t (&name)[128], wchar_t (&description)[260],
+              wchar_t (&defaults)[520]) {
+    unsigned long long id = 0;
+    const int count = session.active ? MmeHostEffectTab(tab, &id, name, 128, description, 260, defaults, 520) : 0;
+    *owner = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(id));
+    return count;
+}
+
+int TabEffect(int tab, const void* object, int material, int* shown, wchar_t (&path)[260]) {
+    return session.active ? MmeHostTabEffect(tab, reinterpret_cast<std::uintptr_t>(object), material, shown, path, 260)
+                          : -1;
+}
+
+int SetTabEffect(int tab, const void* object, int material, int action, const wchar_t* path) {
+    return session.active ? MmeHostSetTabEffect(tab, reinterpret_cast<std::uintptr_t>(object), material, action, path)
+                          : 0;
+}
+
+int DescribeEffect(int tab, const void* object, int material, wchar_t* text, int capacity) {
+    return session.active
+               ? MmeHostDescribeEffect(tab, reinterpret_cast<std::uintptr_t>(object), material, text, capacity)
+               : 0;
+}
+
+int CheckEffect(const wchar_t* path, int* compiled, wchar_t* text, int capacity) {
+    return session.active ? MmeHostCheckEffect(path, compiled, text, capacity) : 0;
+}
+
+int ReadTexture(int tab, const void* object, int material, const wchar_t* name, int level, int face, int* width,
+                int* height, wchar_t (*format)[32], float* rgba, int capacity) {
+    return session.active ? MmeHostReadTexture(tab, reinterpret_cast<std::uintptr_t>(object), material, name, level,
+                                               face, width, height, format, rgba, capacity)
+                          : 0;
+}
+
 void ReloadEffects() {
     if (session.active)
         MmeHostReloadEffects();

@@ -44,6 +44,7 @@ extern "C" {
 #define MDS_E_THREAD (-4)    /* not on the main thread */
 #define MDS_E_FULL (-5)      /* no room for that many keys: nothing was changed */
 #define MDS_E_UNSAVED (-6)   /* the project has changes that would be lost */
+#define MDS_E_FAILED (-7)    /* the file could not be used */
 
 /* ---- drawing ------------------------------------------------------------ */
 typedef struct MdsRender {
@@ -166,6 +167,55 @@ typedef struct MdsEffectInfo {
     wchar_t path[260]; /* empty: no effect */
 } MdsEffectInfo;
 
+/* A tab of the window "effect assignment": 0 is "Main", the others are the
+ * off-screen render targets of the effects in use, e.g. ObjectLuminousMap.
+ * They come and go with the effects: look them up by name before each use. */
+typedef struct MdsEffectTab {
+    uint32_t size;       /* set before the call */
+    int32_t owner;       /* MDS_OBJECT_* whose effect has the target, -1 for Main */
+    int32_t owner_slot;  /* -1 for Main */
+    wchar_t name[128];
+    wchar_t description[260];
+    wchar_t defaults[520]; /* the effect's own rules, e.g. "self=hide; *=none; " */
+} MdsEffectTab;
+
+typedef struct MdsTabEffect {
+    uint32_t size; /* set before the call */
+    int32_t shown;     /* the object / material is drawn into this target */
+    int32_t loaded;    /* as in MdsEffectInfo */
+    wchar_t path[260]; /* the effect used there, also when it is the default one; empty: none */
+} MdsTabEffect;
+
+/* A texture of an effect, e.g. one of its render targets, as of the last frame. */
+typedef struct MdsTexture {
+    uint32_t size; /* set before the call */
+    int32_t width;
+    int32_t height;
+    wchar_t format[32]; /* "A16B16G16R16F" ... */
+} MdsTexture;
+
+/* What the accessory panel shows; no key frame. */
+typedef struct MdsAccessoryState {
+    uint32_t size; /* set before the call */
+    float position[3];
+    float rotation[3]; /* radians */
+    float scale;       /* "Si" */
+    float opacity;     /* "Tr", 0..1 */
+    int32_t visible;
+    int32_t shadow;
+} MdsAccessoryState;
+
+typedef struct MdsLight {
+    uint32_t size; /* set before the call */
+    float color[3]; /* 0..1; the panel shows 256 times this */
+    float direction[3];
+} MdsLight;
+
+#define MDS_EFFECT_ASSIGN 0  /* `path`, or no effect when that is null or empty; also shows the object */
+#define MDS_EFFECT_SHOW 1    /* the check box of the row */
+#define MDS_EFFECT_HIDE 2
+#define MDS_EFFECT_DEFAULT 3 /* drops the assignment made in this tab */
+
 /* The view that is on screen; no key frame.  Units as in MdsCameraKey. */
 typedef struct MdsView {
     uint32_t size; /* set before the call */
@@ -284,6 +334,40 @@ struct MdsHost {
      * when saving_picture() is 0 again. */
     int32_t(MDS_CALL* save_picture)(const MdsHost* host, const wchar_t* path, int32_t width, int32_t height);
     int32_t(MDS_CALL* saving_picture)(const MdsHost* host);
+    /* The tabs of the effect assignment.  Known after the effects and objects
+     * were drawn once.  effect_tab() returns the number of tabs; `info` may be
+     * null.  set_tab_effect(): path as in set_effect(); pre- and post-effects
+     * cannot be used in the tabs after Main (MDS_E_ARGUMENT).  MDS_E_FAILED:
+     * the effect does not compile, see effect_log(). */
+    int32_t(MDS_CALL* effect_tab)(const MdsHost* host, int32_t tab, MdsEffectTab* info);
+    int32_t(MDS_CALL* tab_effect)(const MdsHost* host, int32_t tab, int32_t object, int32_t slot,
+                                  int32_t material, MdsTabEffect* info);
+    int32_t(MDS_CALL* set_tab_effect)(const MdsHost* host, int32_t tab, int32_t object, int32_t slot,
+                                      int32_t material, int32_t action, const wchar_t* path);
+    /* For checking effects.  Texts are JSON, written up to `capacity` characters
+     * with a final zero; the whole length is returned.
+     * describe_effect(): techniques and parameters with their values, of the
+     * effect that is used in the tab.  check_effect(): the same for a file that
+     * is compiled but not assigned; `compiled` is 0 and the text has "errors"
+     * when it is broken. */
+    int32_t(MDS_CALL* describe_effect)(const MdsHost* host, int32_t tab, int32_t object, int32_t slot,
+                                       int32_t material, wchar_t* text, int32_t capacity);
+    int32_t(MDS_CALL* check_effect)(const MdsHost* host, const wchar_t* path, int32_t* compiled, wchar_t* text,
+                                    int32_t capacity);
+    /* The pixels of a texture parameter as 4 floats (RGBA; 0 where the format
+     * has no such channel), rows from the top.  `capacity` counts floats; null
+     * fills only `info`.  face: 0..5 of a cube map.  MDS_E_FAILED: the format
+     * cannot be read (compressed, depth). */
+    int32_t(MDS_CALL* read_texture)(const MdsHost* host, int32_t tab, int32_t object, int32_t slot, int32_t material,
+                                    const wchar_t* name, int32_t level, int32_t face, MdsTexture* info, float* rgba,
+                                    int32_t capacity);
+    /* Asks for a new frame; without changes the last one stays on screen. */
+    int32_t(MDS_CALL* redraw)(const MdsHost* host);
+    /* Without registering keys: a change of the frame brings back the values of the keys. */
+    int32_t(MDS_CALL* accessory_state)(const MdsHost* host, int32_t slot, MdsAccessoryState* state);
+    int32_t(MDS_CALL* set_accessory_state)(const MdsHost* host, int32_t slot, const MdsAccessoryState* state);
+    int32_t(MDS_CALL* light)(const MdsHost* host, MdsLight* light);
+    int32_t(MDS_CALL* set_light)(const MdsHost* host, const MdsLight* light);
 };
 
 typedef int(MDS_CALL* MdsPluginMainFunction)(const MdsHost* host, MdsPlugin* plugin);

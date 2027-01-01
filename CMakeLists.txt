@@ -455,6 +455,7 @@ target_link_libraries(mikudancestudio_core PUBLIC D3DXRuntime)
 add_library(MMEffect STATIC
     src/render/mme/mme_bridge.cpp
     third_party/mmeffect/src/mme_host.cpp
+    third_party/mmeffect/src/mme_inspect.cpp
     third_party/mmeffect/src/mmhack/mmhack_registry.cpp
     third_party/mmeffect/src/mmhack/mmhack_material.cpp
     third_party/mmeffect/src/mmhack/mmhack_material_table.cpp
@@ -586,6 +587,12 @@ if(BUILD_TESTING)
     target_link_options(scene_order_test PRIVATE /OPT:REF)
     target_link_libraries(scene_order_test PRIVATE user32 gdi32 BULLET275::BULLET275 D3DXRuntime)
     add_test(NAME scene_order COMMAND scene_order_test)
+    if(TARGET mikudancestudio_math)
+        # x86: model_skinning.cpp uses the VC9 arithmetic of this library.
+        foreach(_test vertex_frames_test draw_order_test scene_order_test)
+            target_link_libraries(${_test} PRIVATE mikudancestudio_math)
+        endforeach()
+    endif()
     option(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY
         "Register historical MMD bitwise physics checks for the upstream Bullet build" OFF)
     add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/io/vmd_load.cpp)

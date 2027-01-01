@@ -19,6 +19,7 @@
 #include "mmeffect/host_object_cache.h"
 #include "mmeffect/emm_manager.h"
 #include "mmeffect/material_bind.h"
+#include "mmeffect/effect_engine.h"
 #include "mmeffect/mme_dlg.h"
 #include "mikudancestudio/particle_shape.hpp"
 #include "mikudancestudio/subrecord_layout.hpp"
@@ -312,6 +313,120 @@ int __cdecl MmeHostEffectState(unsigned long long object_id, int material, wchar
     const mme::MaterialBinding* const binding =
         file.empty() ? nullptr : context->effects.find({0, model, material < 0 ? -1 : material});
     return binding != nullptr && binding->effect != nullptr ? 1 : 0;
+}
+
+namespace {
+
+struct EffectTab {
+    unsigned turn = 0;
+    mme::MmeAssignmentTarget target;
+};
+
+// In the order of the dialog's tabs.
+std::vector<EffectTab> EffectTabs()
+{
+    std::vector<EffectTab> tabs;
+    if (const auto* const context = mme::MmeGetContext()) {
+        tabs.emplace_back();
+        for (const auto& pass : context->renderPassList)
+            if (pass.offscreen)
+                tabs.push_back({pass.turnId, {pass.carrier, pass.offscreen}});
+    }
+    return tabs;
+}
+
+void CopyText(const std::string& text, wchar_t* out, int capacity)
+{
+    if (out != nullptr && capacity > 0)
+        wcsncpy_s(out, static_cast<size_t>(capacity), mme::MmeAnsiToWide(text.c_str()).c_str(), _TRUNCATE);
+}
+
+} // namespace
+
+int __cdecl MmeHostEffectTab(int tab, unsigned long long* owner, wchar_t* name, int name_capacity,
+                             wchar_t* description, int description_capacity, wchar_t* defaults,
+                             int defaults_capacity)
+{
+    const auto tabs = EffectTabs();
+    if (tab >= 0 && static_cast<size_t>(tab) < tabs.size()) {
+        const auto& target = tabs[static_cast<size_t>(tab)].target;
+        if (owner != nullptr)
+            *owner = target.owner != nullptr ? target.owner->objectId() : 0;
+        CopyText(target.resource ? target.resource->name : "Main", name, name_capacity);
+        CopyText(target.resource ? target.resource->description : "Main Render Target", description,
+                 description_capacity);
+        std::string rules;
+        if (target.resource)
+            for (const auto& rule : target.resource->defaultEffectMap)
+                rules += rule.first + "=" + rule.second + "; ";
+        else
+            rules = mme::MmeEmmDefaultEffect();
+        CopyText(rules, defaults, defaults_capacity);
+    }
+    return static_cast<int>(tabs.size());
+}
+
+int __cdecl MmeHostTabEffect(int tab, unsigned long long object_id, int material, int* shown,
+                             wchar_t* path, int capacity)
+{
+    const auto tabs = EffectTabs();
+    auto* const context = mme::MmeGetContext();
+    mme::ModelData* const model = context ? context->findModel(object_id) : nullptr;
+    if (model == nullptr || tab < 0 || static_cast<size_t>(tab) >= tabs.size())
+        return -1;
+    const auto& [turn, target] = tabs[static_cast<size_t>(tab)];
+    const int subset = material < 0 ? -1 : material;
+    const std::string& file = target.effectPath(model, subset);
+    *shown = target.shown(model, subset) ? 1 : 0;
+    CopyText(file, path, capacity);
+    const mme::MaterialBinding* const binding =
+        file.empty() ? nullptr : context->effects.find({turn, model, subset}, true);
+    return binding != nullptr && binding->effect != nullptr ? 1 : 0;
+}
+
+int __cdecl MmeHostSetTabEffect(int tab, unsigned long long object_id, int material, int action,
+                                const wchar_t* path)
+{
+    const auto tabs = EffectTabs();
+    auto* const context = mme::MmeGetContext();
+    mme::ModelData* const model = context ? context->findModel(object_id) : nullptr;
+    if (model == nullptr || tab < 0 || static_cast<size_t>(tab) >= tabs.size())
+        return 0;
+    const auto& target = tabs[static_cast<size_t>(tab)].target;
+    const int subset = material < 0 ? -1 : material;
+    if (action == 1 || action == 2) {
+        target.setShown(model, subset, action == 1);
+    } else if (model->renderClass() != mme::kSasOrderStandard) {
+        return -1; // the dialog does not offer it either
+    } else if (action == 3) {
+        target.reset(model, subset);
+    } else {
+        const std::string file = path != nullptr ? mme::MmeWideToAnsi(path) : std::string();
+        const size_t dot = file.find_last_of('.');
+        if (dot != std::string::npos && _stricmp(file.c_str() + dot, ".emd") == 0) {
+            if (subset >= 0)
+                return -1;
+            if (!mme::MmeEmdLoad(file.c_str(), std::vector<mme::ModelData*>(1, model), target))
+                return -2;
+        } else {
+            if (!file.empty()) {
+                const auto loaded = mme::MmeEngineLoadEffectFile(context->device(), file.c_str());
+                if (loaded == nullptr)
+                    return -2;
+                if (loaded->effect == nullptr) {
+                    const std::string error = loaded->errorText;
+                    mme::MmeEngineUnloadEffectFile(file.c_str(), loaded);
+                    mme::MmeLogEffectError(file, error);
+                    return -2;
+                }
+                if (mme::SasGetScriptOrder(loaded->sas) != mme::kSasOrderStandard)
+                    return -1;
+            }
+            target.assign(model, subset, file);
+        }
+    }
+    mme::MmeDlgRefreshAssignments(true);
+    return 1;
 }
 
 void __cdecl MmeHostReloadEffects(void)

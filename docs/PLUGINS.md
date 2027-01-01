@@ -102,9 +102,11 @@ cmake --build build --config Release
 | キー | ボーン・モーフ・カメラの読み書きと削除（`bone_keys` `set_bone_keys` `delete_bone_keys` など） |
 | 描画 | `render` に `IDirect3DDevice9*` が渡る |
 | ファイル（API 2） | `open_file` `new_project` `modified` |
-| エフェクト（API 2） | `set_effect` `effect_info` `reload_effects` `effect_log` |
+| エフェクト（API 2） | `set_effect` `effect_info` `reload_effects` `effect_log`、割り当て画面のタブごとの `effect_tab` `tab_effect` `set_tab_effect` |
+| エフェクトの検証（API 2） | `check_effect` `describe_effect` `read_texture` `redraw` |
+| 照明（API 2） | `light` `set_light`（キーには登録しない） |
 | 再生・視点・画像（API 2） | `play` `view` `set_view` `save_picture` `saving_picture` |
-| アクセサリー（API 2） | `accessories` `accessory_info` |
+| アクセサリー（API 2） | `accessories` `accessory_info` `accessory_state` `set_accessory_state` |
 | 通知 | `event`：フレームの変更、再生の開始と停止、モデルの増減、選択の変更、言語の変更 |
 
 照明・セルフ影・重力・アクセサリー・表示 / IK のキーは、まだ呼び出せません（解析中）。

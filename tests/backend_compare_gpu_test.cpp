@@ -188,6 +188,7 @@ void DrawEffectSet(Fixture& f, mdl::ModelRecord& model, Recorder& out) {
 // Post effects in the usual MME form: the scene goes to a texture, passes over
 // the whole screen follow.  Every texture has its own depth buffer: with
 // multisampling DX9 draws nothing into a texture beside the screen's depth buffer.
+// The loops are written out: d3dx9_32 (x86) does not unroll them and refuses tex2D inside.
 Path WritePostEffect(Fixture& f, bool mipmaps) {
     const Path path = f.directory / (mipmaps ? "post_mips.fx" : "post_blur.fx");
     std::ofstream file(path);
@@ -215,15 +216,23 @@ VsOut VS(float4 pos : POSITION, float2 uv : TEXCOORD0) { VsOut o; o.pos=pos; o.u
 VsOut HalfVS(float4 pos : POSITION, float2 uv : TEXCOORD0) { VsOut o; o.pos=pos; o.uv=uv+TexelHalf*2; return o; }
 float4 BlurPS(float2 uv : TEXCOORD0) : COLOR {
  float4 c=0;
- for (int i=-4;i<=4;i++) c+=tex2D(SceneSampler,uv+float2(i*2,0)/ViewportSize)/9;
+)FX";
+    for (int i = -4; i <= 4; ++i)
+        file << " c+=tex2D(SceneSampler,uv+float2(" << i * 2 << ",0)/ViewportSize)/9;\n";
+    file << R"FX(
  return c;
 }
 float4 FinalPS(float2 uv : TEXCOORD0) : COLOR {
  float4 c=tex2D(SceneSampler,uv);
 )FX";
-    file << (mipmaps ? " c.rgb=lerp(c.rgb,tex2Dlod(SceneSampler,float4(uv,0,3)).rgb,0.5);\n"
-                     : " float4 b=0; for (int i=-4;i<=4;i++) b+=tex2D(BlurSampler,uv+float2(0,i*2)/ViewportSize)/9;\n"
-                       " c.rgb=lerp(c.rgb,b.rgb,0.5);\n");
+    if (mipmaps) {
+        file << " c.rgb=lerp(c.rgb,tex2Dlod(SceneSampler,float4(uv,0,3)).rgb,0.5);\n";
+    } else {
+        file << " float4 b=0;\n";
+        for (int i = -4; i <= 4; ++i)
+            file << " b+=tex2D(BlurSampler,uv+float2(0," << i * 2 << ")/ViewportSize)/9;\n";
+        file << " c.rgb=lerp(c.rgb,b.rgb,0.5);\n";
+    }
     file << R"FX(
  return float4(c.rgb*(1-0.4*uv.y*uv.x),1);
 }

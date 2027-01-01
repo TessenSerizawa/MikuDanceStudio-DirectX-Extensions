@@ -62,6 +62,16 @@ void AssignEffectFile(mdl::ModelRecord* model, const wchar_t* path);
 // SetEffect is false while effects are off.  EffectState: see MmeHostEffectState.
 bool SetEffect(const void* object, int material, const wchar_t* path);
 int EffectState(const void* object, int material, wchar_t* path, int capacity);
+// The tabs of the effect assignment: see MmeHostEffectTab and the two after it.
+int EffectTab(int tab, const void** owner, wchar_t (&name)[128], wchar_t (&description)[260],
+              wchar_t (&defaults)[520]);
+int TabEffect(int tab, const void* object, int material, int* shown, wchar_t (&path)[260]);
+int SetTabEffect(int tab, const void* object, int material, int action, const wchar_t* path);
+// See MmeHostDescribeEffect, MmeHostCheckEffect and MmeHostReadTexture.
+int DescribeEffect(int tab, const void* object, int material, wchar_t* text, int capacity);
+int CheckEffect(const wchar_t* path, int* compiled, wchar_t* text, int capacity);
+int ReadTexture(int tab, const void* object, int material, const wchar_t* name, int level, int face, int* width,
+                int* height, wchar_t (*format)[32], float* rgba, int capacity);
 void ReloadEffects();
 const char* EffectLog();
 

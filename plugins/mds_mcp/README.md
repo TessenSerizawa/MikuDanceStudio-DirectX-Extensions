@@ -52,12 +52,22 @@ python C:\Users\donim\MikuDanceStudio-DirectX-Extensions\out\ci\build\Release\pl
 | `app_logs` | 本体のログと、最近のクラッシュダンプの一覧（本体が動いていなくても読める） |
 | `open_file` `new_project` | ファイルを開く（ドロップと同じ）、新規作成 |
 | `set_effect` `reload_effects` `effect_log` | エフェクトの割り当て、再読み込み、コンパイルエラーの取得 |
+| `effect_tabs` | 割り当て画面のタブ（Main とオフスクリーン描画先）と、各タブでの割り当ての一覧 |
+| `check_effect` | 割り当てずにコンパイルだけを試す |
+| `effect_details` | エフェクトのテクニックと、パラメーターに渡っている値の一覧 |
+| `read_texture` | エフェクトの描画先やテクスチャの中身（画像、最小・最大・平均、画素の値、NaN の数） |
+| `set_accessory` `set_light` | アクセサリーの X・Y・Z・Rx・Ry・Rz・Si・Tr と表示、照明の色と向き |
+| `compare_pictures` | 2 枚の画像の差（DX9 と DX12 の比較や、修正前後の比較） |
 | `render_picture` | 画像出力と同じ描画結果を撮る |
 | `capture_window` | パネルやダイアログを含む画面を撮る |
 | `set_frame` `set_view` `play` | フレームと視点の移動、再生とフレームレートの計測 |
 | `list_names` `set_bone` `set_morph` | ボーンとモーフ |
 | `menu` `dialogs` `press` | メニューの実行、ダイアログの確認とボタン操作 |
 
+* `set_effect` の `tab` にタブの名前か番号を指定すると、そのタブで割り当てます。`shown` で表示と非表示を切り替え、`reset` で既定に戻します。
+* 視点、アクセサリー、照明の値はキーには登録しません。フレームを変えると、キーの値に戻ります。
+* `read_texture` は、圧縮形式（DXT）と深度のテクスチャを読めません。
+* 視点の値は、カメラのパネルに表示される値と同じです。距離は正の数で、角度は度です。
 * 保存していない変更があるときは、`discard_changes` を指定しない限り、プロジェクトを開く操作を断ります。
 * モデルを開いたときの「モデル情報」は OK で閉じ、その文章をツールの結果として返します。
 * `capture_window` で描画部分が黒くなるときは、`screen` を指定します。本体を一時的に前面に出し、画面から写し取ります。

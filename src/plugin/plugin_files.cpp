@@ -226,6 +226,209 @@ int32_t MDS_CALL EffectInfo(const MdsHost*, int32_t object, int32_t slot, int32_
     return MDS_OK;
 }
 
+int32_t MDS_CALL EffectTab(const MdsHost*, int32_t tab, MdsEffectTab* info) {
+    if (info != nullptr && info->size < sizeof(MdsEffectTab))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    MdsEffectTab found{};
+    const void* owner = nullptr;
+    const int32_t count = mme::EffectTab(tab, &owner, found.name, found.description, found.defaults);
+    if (info == nullptr)
+        return count;
+    if (tab < 0 || tab >= count)
+        return MDS_E_NOT_FOUND;
+    found.size = info->size;
+    found.owner = found.owner_slot = -1;
+    for (const int32_t object : {MDS_OBJECT_MODEL, MDS_OBJECT_ACCESSORY}) {
+        int32_t materials = 0;
+        const int32_t slots = object == MDS_OBJECT_MODEL ? kModelSlotCount : mdl::kAccessorySlotCount;
+        for (int32_t slot = 0; owner != nullptr && slot < slots; ++slot)
+            if (ObjectAt(g_Block, object, slot, &materials) == owner) {
+                found.owner = object;
+                found.owner_slot = slot;
+            }
+    }
+    *info = found;
+    return count;
+}
+
+int32_t MDS_CALL TabEffect(const MdsHost*, int32_t tab, int32_t object, int32_t slot, int32_t material,
+                           MdsTabEffect* info) {
+    if (info == nullptr || info->size < sizeof(MdsTabEffect))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    const void* const target = ObjectAt(g_Block, object, slot, &materials);
+    if (target == nullptr || material >= materials)
+        return MDS_E_NOT_FOUND;
+    MdsTabEffect found{};
+    found.size = info->size;
+    int shown = 0;
+    const int loaded = mme::TabEffect(tab, target, material, &shown, found.path);
+    if (loaded < 0)
+        return MDS_E_NOT_FOUND;
+    found.shown = shown;
+    found.loaded = loaded;
+    *info = found;
+    return MDS_OK;
+}
+
+int32_t MDS_CALL SetTabEffect(const MdsHost* host, int32_t tab, int32_t object, int32_t slot, int32_t material,
+                              int32_t action, const wchar_t* path) {
+    if (action < MDS_EFFECT_ASSIGN || action > MDS_EFFECT_DEFAULT)
+        return MDS_E_ARGUMENT;
+    if (tab == 0 && action == MDS_EFFECT_ASSIGN)
+        return SetEffect(host, object, slot, material, path);
+    if (const int32_t result = Editable(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    const void* const target = ObjectAt(g_Block, object, slot, &materials);
+    if (target == nullptr || material >= materials)
+        return MDS_E_NOT_FOUND;
+    if (action == MDS_EFFECT_ASSIGN && path != nullptr && *path != L'\0' &&
+        GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return MDS_E_NOT_FOUND;
+    if (!mme::EffectsActive())
+        return MDS_E_BUSY;
+    const int result = mme::SetTabEffect(tab, target, material, action, path);
+    if (result <= 0)
+        return result == 0 ? MDS_E_NOT_FOUND : result == -1 ? MDS_E_ARGUMENT : MDS_E_FAILED;
+    g_Block->MessageSeen() = 1;
+    g_Block->SceneModified() = 1;
+    return MDS_OK;
+}
+
+int32_t MDS_CALL DescribeEffect(const MdsHost*, int32_t tab, int32_t object, int32_t slot, int32_t material,
+                                wchar_t* text, int32_t capacity) {
+    if (capacity < 0 || (text == nullptr && capacity != 0))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    const void* const target = ObjectAt(g_Block, object, slot, &materials);
+    if (target == nullptr || material >= materials)
+        return MDS_E_NOT_FOUND;
+    const int length = mme::DescribeEffect(tab, target, material, text, capacity);
+    return length > 0 ? length : MDS_E_NOT_FOUND;
+}
+
+int32_t MDS_CALL CheckEffect(const MdsHost*, const wchar_t* path, int32_t* compiled, wchar_t* text, int32_t capacity) {
+    if (path == nullptr || compiled == nullptr || capacity < 0 || (text == nullptr && capacity != 0))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Editable(g_Block); result != MDS_OK)
+        return result;
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+        return MDS_E_NOT_FOUND;
+    if (!mme::EffectsActive())
+        return MDS_E_BUSY;
+    int good = 0;
+    const int length = mme::CheckEffect(path, &good, text, capacity);
+    *compiled = good;
+    return length > 0 ? length : MDS_E_FAILED;
+}
+
+int32_t MDS_CALL ReadTexture(const MdsHost*, int32_t tab, int32_t object, int32_t slot, int32_t material,
+                             const wchar_t* name, int32_t level, int32_t face, MdsTexture* info, float* rgba,
+                             int32_t capacity) {
+    if (name == nullptr || info == nullptr || info->size < sizeof(MdsTexture))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    const void* const target = ObjectAt(g_Block, object, slot, &materials);
+    if (target == nullptr || material >= materials)
+        return MDS_E_NOT_FOUND;
+    MdsTexture found{};
+    found.size = info->size;
+    int width = 0, height = 0;
+    const int result = mme::ReadTexture(tab, target, material, name, level, face, &width, &height, &found.format, rgba,
+                                        capacity);
+    found.width = width;
+    found.height = height;
+    if (result == 0)
+        return MDS_E_NOT_FOUND;
+    *info = found;
+    return result > 0 ? MDS_OK : MDS_E_FAILED;
+}
+
+int32_t MDS_CALL Redraw(const MdsHost*) {
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    g_Block->MessageSeen() = 1;
+    return MDS_OK;
+}
+
+bool AllFinite(const float* values, int count) {
+    return std::all_of(values, values + count, [](float v) { return std::isfinite(v); });
+}
+
+int32_t MDS_CALL AccessoryState(const MdsHost*, int32_t slot, MdsAccessoryState* state) {
+    if (state == nullptr || state->size < sizeof(MdsAccessoryState))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    if (ObjectAt(g_Block, MDS_OBJECT_ACCESSORY, slot, &materials) == nullptr)
+        return MDS_E_NOT_FOUND;
+    const auto& a = *g_Block->AccessorySlot(slot);
+    std::memcpy(state->position, a.position, sizeof(a.position));
+    std::memcpy(state->rotation, a.rotation, sizeof(a.rotation));
+    state->scale = a.scale;
+    state->opacity = a.opacity;
+    state->visible = a.visible != 0 ? 1 : 0;
+    state->shadow = a.shadowEnabled != 0 ? 1 : 0;
+    return MDS_OK;
+}
+
+int32_t MDS_CALL SetAccessoryState(const MdsHost*, int32_t slot, const MdsAccessoryState* state) {
+    if (state == nullptr || state->size < sizeof(MdsAccessoryState) || !AllFinite(state->position, 3) ||
+        !AllFinite(state->rotation, 3) || !std::isfinite(state->scale) || !std::isfinite(state->opacity))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Editable(g_Block); result != MDS_OK)
+        return result;
+    int32_t materials = 0;
+    if (ObjectAt(g_Block, MDS_OBJECT_ACCESSORY, slot, &materials) == nullptr)
+        return MDS_E_NOT_FOUND;
+    auto& a = *g_Block->AccessorySlot(slot);
+    std::memcpy(a.position, state->position, sizeof(a.position));
+    std::memcpy(a.rotation, state->rotation, sizeof(a.rotation));
+    a.scale = state->scale;
+    a.opacity = (std::min)((std::max)(state->opacity, 0.0f), 1.0f);
+    a.visible = state->visible != 0 ? 1 : 0;
+    a.shadowEnabled = state->shadow != 0 ? 1 : 0;
+    SyncAccessoryEditPanel(g_Block);
+    g_Block->MessageSeen() = 1;
+    return MDS_OK;
+}
+
+int32_t MDS_CALL Light(const MdsHost*, MdsLight* light) {
+    if (light == nullptr || light->size < sizeof(MdsLight))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Ready(g_Block); result != MDS_OK)
+        return result;
+    std::memcpy(light->color, g_Block->LightColor(), sizeof(light->color));
+    std::memcpy(light->direction, g_Block->LightDirection(), sizeof(light->direction));
+    return MDS_OK;
+}
+
+int32_t MDS_CALL SetLight(const MdsHost*, const MdsLight* light) {
+    if (light == nullptr || light->size < sizeof(MdsLight) || !AllFinite(light->color, 3) ||
+        !AllFinite(light->direction, 3))
+        return MDS_E_ARGUMENT;
+    if (const int32_t result = Editable(g_Block); result != MDS_OK)
+        return result;
+    for (int i = 0; i < 3; ++i) { // the ranges of the sliders
+        g_Block->LightColor()[i] = (std::min)((std::max)(light->color[i], 0.0f), 1.0f);
+        g_Block->LightDirection()[i] = (std::min)((std::max)(light->direction[i], -1.0f), 1.0f);
+    }
+    g_Block->ApplyTimelineLightState();
+    SyncLightPanel(*g_Block);
+    g_Block->MessageSeen() = 1;
+    return MDS_OK;
+}
+
 int32_t MDS_CALL ReloadEffects(const MdsHost*) {
     if (const int32_t result = Editable(g_Block); result != MDS_OK)
         return result;
@@ -307,6 +510,17 @@ void FillPluginFileApi(MdsHost* host) {
     host->effect_log = EffectLog;
     host->save_picture = SavePicture;
     host->saving_picture = SavingPictureNow;
+    host->effect_tab = EffectTab;
+    host->tab_effect = TabEffect;
+    host->set_tab_effect = SetTabEffect;
+    host->describe_effect = DescribeEffect;
+    host->check_effect = CheckEffect;
+    host->read_texture = ReadTexture;
+    host->redraw = Redraw;
+    host->accessory_state = AccessoryState;
+    host->set_accessory_state = SetAccessoryState;
+    host->light = Light;
+    host->set_light = SetLight;
 }
 
 } // namespace mikudancestudio

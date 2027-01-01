@@ -108,8 +108,23 @@ float4 Flake_PS(FLAKE_OUT In) : SV_Target
     return float4(FLAKE_COLOR, saturate(a * 2.0) * Opacity);
 }
 
-float4 Present_VS(float4 pos : POSITION) : SV_Position { return pos; }
-float4 Present_PS(float4 pos : SV_Position) : SV_Target { return ScnMap.Load(int3(pos.xy, 0)); }
+// The picture does not start at pixel 0 of the window when there are black bars
+// beside it, so the pixel comes from the position in the picture, not SV_Position.
+struct SCREEN {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+SCREEN Present_VS(float4 pos : POSITION) {
+    SCREEN o;
+    o.pos = pos;
+    o.uv = pos.xy * float2(0.5, -0.5) + 0.5;
+    return o;
+}
+float4 Present_PS(SCREEN In) : SV_Target {
+    uint width, height;
+    ScnMap.GetDimensions(width, height);
+    return ScnMap.Load(int3(In.uv * float2(width, height), 0));
+}
 
 technique Snow <
     string Script =

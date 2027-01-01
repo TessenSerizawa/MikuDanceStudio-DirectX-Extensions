@@ -87,12 +87,23 @@ void CS(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint3 id : SV_
 }
 
 // ---- copy OutMap to the screen ---------------------------------------------
-float4 VS(float4 pos : POSITION) : SV_Position {
-    return pos;
+// The picture does not start at pixel 0 of the window when there are black bars
+// beside it, so the pixel comes from the position in the picture, not SV_Position.
+struct SCREEN {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+SCREEN VS(float4 pos : POSITION) {
+    SCREEN o;
+    o.pos = pos;
+    o.uv = pos.xy * float2(0.5, -0.5) + 0.5;
+    return o;
 }
 
-float4 PS(float4 pos : SV_Position) : SV_Target {
-    return float4(OutMap.Load(int3(pos.xy, 0)).rgb, 1);
+float4 PS(SCREEN In) : SV_Target {
+    uint width, height;
+    OutMap.GetDimensions(width, height);
+    return float4(OutMap.Load(int3(In.uv * float2(width, height), 0)).rgb, 1);
 }
 
 technique SoftFocus <

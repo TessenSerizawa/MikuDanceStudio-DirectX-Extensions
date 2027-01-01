@@ -248,11 +248,19 @@ def app_start(renderer=None, file=None):
     return open_file(file) if file else app_status()
 
 
-@tool("Version, renderer, frame, view, models, accessories and their effects, and open dialogs. An effect with "
-      "loaded=false is broken or was not drawn yet.", read_only=True)
+def panel_view(view):
+    """The view in the units of the camera panel, which set_view takes as well."""
+    x, y, z = (round(math.degrees(angle), 4) + 0.0 for angle in view["rotation"])
+    return {**view, "rotation": [-x + 0.0, y, z], "distance": -view["distance"] + 0.0}
+
+
+@tool("Version, renderer, frame, view (as set_view takes it), models, accessories and their effects, and open dialogs. "
+      "An effect with loaded=false is broken or was not drawn yet.", read_only=True)
 def app_status():
     status = app.raw("status")
     if "waiting" not in status:
+        if "view" in status:
+            status["view"] = panel_view(status["view"])
         status["dialogs"] = app.call("dialogs")["dialogs"]
     status["process"] = app.process
     return status
@@ -329,15 +337,49 @@ def new_project(discard_changes=False):
     return app_status()
 
 
-@tool("Assigns an effect to a model or an accessory and reports whether it compiled, with the compiler's messages.",
-      {"slot": SLOT, "path": text(description=".fx / .fxsub, or .emd (whole object only); empty removes the effect"),
+@tool("The tabs of MMEffect's assignment window: Main and the off-screen render targets of the effects in use (e.g. "
+      "ObjectLuminousMap), each with the effect's default rules and what every model and accessory uses there. "
+      "Materials are listed when they differ from their object.", read_only=True)
+def effect_tabs():
+    return app.call("tabs")
+
+
+def find_tab(wanted):
+    tabs = app.call("tabs")["tabs"]
+    if isinstance(wanted, int) or str(wanted).isdigit():
+        found = [t for t in tabs if t["tab"] == int(wanted)]
+    else:
+        found = [t for t in tabs if t["name"] == wanted] or [t for t in tabs if t["name"].lower() == wanted.lower()]
+    names = ", ".join(f"{t['tab']}: {t['name']}" for t in tabs)
+    if not found:
+        raise Failure(f"There is no tab {wanted}. The tabs are {names}.")
+    if len(found) > 1:
+        raise Failure(f"Several effects have a tab {wanted}; pass its number. The tabs are {names}.")
+    return found[0]["tab"]
+
+
+@tool("Assigns an effect to a model or an accessory and reports whether it compiled, with the compiler's messages. "
+      "`tab` chooses the tab of the assignment window; `shown` and `reset` are its check box and its reset button.",
+      {"slot": SLOT, "path": text(description=".fx / .fxsub, or .emd (whole object only); empty removes the effect; "
+                                              "leave it out to change only `shown` or to reset"),
        "object": OBJECT,
-       "material": text("integer", "Material number from 0; -1 for the whole object", default=-1, minimum=-1)},
-      ["slot", "path"])
-def set_effect(slot, path, object="model", material=-1):
+       "material": text("integer", "Material number from 0; -1 for the whole object", default=-1, minimum=-1),
+       "tab": {"type": ["string", "integer"], "default": "Main",
+               "description": "Name or number of the tab, from effect_tabs. Post-effects can only be used in Main."},
+       "shown": text("boolean", "Draw the object into this tab's render target or hide it there"),
+       "reset": text("boolean", "Back to the default of this tab", default=False)},
+      ["slot"])
+def set_effect(slot, path=None, object="model", material=-1, tab="Main", shown=None, reset=False):
+    if path is None and shown is None and not reset:
+        raise Failure("Pass path, shown or reset.")
+    if reset and (path is not None or shown is not None):
+        raise Failure("Pass reset alone.")
     kind = {"model": 0, "accessory": 1}[object]
     before = app.call("log", 0)["length"]
     full = absolute(path) if path else ""
+    number = tab_number(tab)
+    if number or path is None or shown is not None:
+        return set_tab_effect(number, kind, slot, material, None if path is None else full, shown, reset, before)
     app.call("effect", kind, slot, material, full)
 
     def applied():
@@ -345,6 +387,41 @@ def set_effect(slot, path, object="model", material=-1):
         return full.lower().endswith(".emd") or os.path.normcase(now) == os.path.normcase(full)
 
     return effect_result(before, settle(applied, 15), kind, slot, material)
+
+
+def set_tab_effect(tab, kind, slot, material, full, shown, reset, before):
+    steps = [(3, "")] if reset else []
+    if full is not None:
+        steps.append((0, full))
+    if shown is not None:
+        steps.append((1 if shown else 2, ""))
+    messages, failed = [], False
+    for action, path in steps:
+        reply = app.raw("tab", tab, kind, slot, material, action, path)
+        while "waiting" in reply:  # a box for an error
+            found, left = effect_messages(reply["dialogs"])
+            messages += found
+            if left:
+                return {**reply, "messages": messages}
+            reply = app.raw("wait")
+        if "error" in reply:
+            raise Failure(reply["error"])
+        failed = "failed" in reply
+        if failed:
+            break
+    later, left = settle()
+    result = effect_result(before, (messages + later, left))
+    if failed:
+        result["failed"] = "the effect was not assigned"
+    if left:
+        return result
+    name = ("model", "accessory")[kind]
+    for t in app.call("tabs")["tabs"]:
+        if t["tab"] == tab:
+            row = next((o for o in t["objects"] if (o["object"], o["slot"]) == (name, slot)), {})
+            one = next((m for m in row.get("materials", []) if m["material"] == material), row)
+            result.update(tab=t["name"], **{k: one[k] for k in ("shown", "path", "loaded") if k in one})
+    return result
 
 
 def effect_result(before, settled, kind=None, slot=0, material=-1):
@@ -389,6 +466,114 @@ def reload_effects():
       read_only=True)
 def effect_log(start=0):
     return app.call("log", start)
+
+
+TAB = {"type": ["string", "integer"], "default": "Main", "description": "Name or number of the tab, from effect_tabs"}
+
+
+def tab_number(tab):
+    return 0 if tab in ("Main", "main", 0, "0") else find_tab(tab)
+
+
+def draw_again():
+    """An effect that was just assigned is loaded in one frame and drawn in the next."""
+    for _ in range(2):
+        app.call("redraw")
+        app.next_frames(2)
+
+
+def narrowed(effect, find):
+    if find:
+        effect["parameters"] = [p for p in effect.get("parameters", [])
+                                if find.lower() in p["name"].lower() or find.lower() in p.get("semantic", "").lower()]
+    return effect
+
+
+@tool("What the effect of a model or accessory contains and receives: techniques (MMDPass, subsets, usable on this GPU), "
+      "and every parameter with its type, semantic and value at the last draw, controller, or texture size and format. "
+      "Arrays longer than 64 numbers are cut.",
+      {"slot": SLOT, "object": OBJECT, "material": text("integer", "Material number; -1 for the whole object", default=-1,
+                                                        minimum=-1), "tab": TAB,
+       "find": text(description="Only parameters whose name or semantic contains this")}, ["slot"], read_only=True)
+def effect_details(slot, object="model", material=-1, tab="Main", find=""):
+    draw_again()
+    return narrowed(app.call("describe", tab_number(tab), {"model": 0, "accessory": 1}[object], slot, material), find)
+
+
+@tool("Compiles an effect file with the current renderer without assigning it, and returns the errors, or its techniques "
+      "and parameters with the values from the file.",
+      {"path": text(description=".fx / .fxsub"), "find": text(description="Only parameters that contain this")}, ["path"],
+      read_only=True)
+def check_effect(path, find=""):
+    reply = app.call("check", absolute(path))
+    return {"compiled": reply["compiled"], **narrowed(reply["effect"], find)}
+
+
+@tool("Shows a texture of an effect, e.g. one of its render targets, as it is after the last frame: a picture, the range "
+      "and the mean of R, G, B, A, the number of NaN / infinite values, and single pixels. Channels that the format does "
+      "not have are 0.",
+      {"slot": SLOT, "name": text(description="Name of the texture parameter, from effect_details"), "object": OBJECT,
+       "material": text("integer", "Material number; -1 for the whole object", default=-1, minimum=-1), "tab": TAB,
+       "channel": text(description="Show one channel in grey", enum=["rgb", "r", "g", "b", "a"], default="rgb"),
+       "range": text("array", "Values shown as black and white (default 0, 1)", items={"type": "number"}, minItems=2,
+                     maxItems=2),
+       "pixels": text("array", "[x, y] of pixels whose values are wanted",
+                      items={"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}, maxItems=100),
+       "level": text("integer", "Mipmap level", default=0, minimum=0),
+       "face": text("integer", "Face of a cube map: +X -X +Y -Y +Z -Z", default=0, minimum=0, maximum=5),
+       "max_side": SIZE}, ["slot", "name"], read_only=True)
+def read_texture(slot, name, object="model", material=-1, tab="Main", channel="rgb", range=(0, 1), pixels=(), level=0,
+                 face=0, max_side=LONGEST_SIDE):
+    if range[0] == range[1]:
+        raise Failure("The two values of range are equal.")
+    draw_again()
+    with tempfile.TemporaryDirectory(prefix="mds_mcp") as folder:
+        target = os.path.join(folder, "texture.png")
+        note = app.call("texture", tab_number(tab), {"model": 0, "accessory": 1}[object], slot, material, name, level, face,
+                        target, max_side, range[0], range[1], {"rgb": -1, "r": 0, "g": 1, "b": 2, "a": 3}[channel],
+                        ";".join(f"{x},{y}" for x, y in pixels))
+        note.pop("ok", None)
+        return [image(target), {"type": "text", "text": json.dumps(note)}]
+
+
+@tool("Compares two picture files of the same size, e.g. from render_picture with save_as on two renderers or before and "
+      "after a change. Returns numbers and a brightened picture of the differences.",
+      {"first": text(), "second": text(),
+       "threshold": text("integer", "Differences up to this (of 255) do not count", default=0, minimum=0, maximum=254),
+       "max_side": SIZE}, ["first", "second"], read_only=True)
+def compare_pictures(first, second, threshold=0, max_side=LONGEST_SIDE):
+    with tempfile.TemporaryDirectory(prefix="mds_mcp") as folder:
+        target = os.path.join(folder, "difference.png")
+        result = app.call("compare", absolute(first), absolute(second), target, max_side, threshold)
+        return [image(target), {"type": "text", "text": json.dumps(result)}]
+
+
+def three(values):
+    return [None] * 3 if values is None else values
+
+
+@tool("Changes the values of an accessory as its panel does, without setting a key. Most effects are controlled by these: "
+      "Si, Tr, X Y Z, Rx Ry Rz. What is left out stays as it is. Changing the frame brings back the keys.",
+      {"slot": SLOT, "position": text("array", "X, Y, Z", items={"type": "number"}, minItems=3, maxItems=3),
+       "rotation": text("array", "Rx, Ry, Rz in degrees", items={"type": "number"}, minItems=3, maxItems=3),
+       "si": text("number", "Size"), "tr": text("number", "Opacity", minimum=0, maximum=1),
+       "visible": text("boolean", "Shown"), "shadow": text("boolean", "Draws a shadow")}, ["slot"])
+def set_accessory(slot, position=None, rotation=None, si=None, tr=None, visible=None, shadow=None):
+    app.call("accessory", slot, *three(position), *three(rotation), si, tr, None if visible is None else int(visible),
+             None if shadow is None else int(shadow))
+    app.next_frames()
+    return next((a for a in app.call("status")["accessories"] if a["slot"] == slot), {})
+
+
+@tool("Changes the light without setting a key. What is left out stays as it is. Changing the frame brings back the keys.",
+      {"color": text("array", "R, G, B from 0 to 256, as the light panel shows them (default 154)", items={"type": "number"},
+                     minItems=3, maxItems=3),
+       "direction": text("array", "X, Y, Z from -1 to 1 (default -0.5, -1, 0.5)", items={"type": "number"}, minItems=3,
+                         maxItems=3)})
+def set_light(color=None, direction=None):
+    app.call("light", *three(color), *three(direction))
+    app.next_frames()
+    return app.call("status").get("light", {})
 
 
 def image(path):
@@ -464,7 +649,7 @@ def play(seconds=3, keep=False):
       {"center": text("array", "x, y, z that the camera looks at", items={"type": "number"}, minItems=3, maxItems=3),
        "rotation": text("array", "x, y, z in degrees, as the camera panel shows them", items={"type": "number"},
                         minItems=3, maxItems=3),
-       "distance": text("number", "Distance from the centre; larger is farther away"),
+       "distance": text("number", "As the camera panel shows it: larger is farther away, e.g. 45"),
        "fov": text("number", "Field of view in degrees", minimum=1, maximum=179)})
 def set_view(center=None, rotation=None, distance=None, fov=None):
     angles = [None] * 3
@@ -472,7 +657,7 @@ def set_view(center=None, rotation=None, distance=None, fov=None):
         angles = [-math.radians(rotation[0]), math.radians(rotation[1]), math.radians(rotation[2])]
     app.call("view", *(center or [None] * 3), *angles, None if distance is None else -distance, fov)
     app.next_frames()
-    return app.call("status")["view"]
+    return panel_view(app.call("status")["view"])
 
 
 @tool("Names of the bones and morphs of a model, and the morph values.",
@@ -546,8 +731,10 @@ def press(control, window=None, write=None):
 INSTRUCTIONS = (
     "Operates MikuDanceStudio DirectX Extensions on this PC to check effects and features on the real GPU. Usual "
     "steps: app_start (or app_status when it runs), open_file, set_effect, render_picture; after editing an effect "
-    "file reload_effects and render_picture again. When a reply says that a dialog is open, read it with dialogs and "
-    "answer it with press. Do not save over the user's projects or answer questions about unsaved changes without "
+    "file reload_effects and render_picture again. To find out why a picture is wrong: effect_details (values that "
+    "the effect received), read_texture (its render targets), effect_tabs (what is drawn into which target). When a "
+    "reply says that a dialog is open, read it with dialogs and answer it with press. Do not save over the user's "
+    "projects or answer questions about unsaved changes without "
     "asking the user.")
 
 

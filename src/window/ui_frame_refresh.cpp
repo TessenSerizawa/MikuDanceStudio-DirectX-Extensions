@@ -93,10 +93,13 @@ void RefreshLightPanel(MMDApp* app) {
     const auto* keys = app->LightKeys();
     timeline::ApplyLight(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
     TraceSceneLightState(app, "timeline-light-refresh");
+    SyncLightPanel(*app);
+}
 
-    const HWND main = app->MainWindow();
-    const float* color = app->LightColor();
-    const float* direction = app->LightDirection();
+void SyncLightPanel(MMDApp& app) {
+    const HWND main = app.MainWindow();
+    const float* color = app.LightColor();
+    const float* direction = app.LightDirection();
     for (int i = 0; i < 3; ++i)
         SendDlgItemMessageA(main, panel::kLightColorSliderR + i, TBM_SETPOS, TRUE,
                             static_cast<int>(color[i] * 256.0f));
