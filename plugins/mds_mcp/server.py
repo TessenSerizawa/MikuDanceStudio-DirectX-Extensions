@@ -243,6 +243,7 @@ def app_start(renderer=None, file=None):
             raise Failure("The application runs but does not accept commands. Is plugins\\mds_mcp\\mds_mcp.dll "
                           "installed and enabled, or is a message open on the screen?")
         time.sleep(0.3)
+    app.disconnect()  # from an application that was closed before
     app.process = started.pid
     # Not on the command line: the notes of a model would hold up the start.
     return open_file(file) if file else app_status()
