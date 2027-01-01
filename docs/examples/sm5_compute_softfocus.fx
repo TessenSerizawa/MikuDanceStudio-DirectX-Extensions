@@ -28,7 +28,7 @@ float Script : STANDARDSGLOBAL <
 
 float Strength : CONTROLOBJECT < string name = "(self)"; string item = "Tr"; >;
 
-float4 ClearColor = {0, 0, 0, 0};
+float4 ClearColor = {1, 1, 1, 0};   // background; {0, 0, 0, 0} for a black one
 float ClearDepth = 1.0;
 
 Texture2D DepthBuffer : RENDERDEPTHSTENCILTARGET <
